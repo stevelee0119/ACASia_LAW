@@ -1104,6 +1104,15 @@
       "merged_on": "2026-12-04",
       "deployed_on": "2026-12-04",
       "deployed_sha": "a5ce84704c92d69bf3b1f40ef271d59459fadb34"
+    },
+    "TK-257": {
+      "status": "deployed",
+      "priority": "P1",
+      "kind": "defect",
+      "note": "EVI.BEYOND_PERCEPTION 판정 상태 일관성(SUSPICIOUS 일원화) 및 정당한 유보·상대방 전언 배제 가드 보완. PR #485로 Steve_ACASiaLAW(d8cfd51) 병합 완료, v0.32.1(1990212b) main 배포 완료.",
+      "merged_on": "2026-12-04",
+      "deployed_on": "2026-12-04",
+      "deployed_sha": "1990212b753dc62ec05a4e8607f9252bfd793516"
     }
   },
   "updated_on": "2026-12-04"
