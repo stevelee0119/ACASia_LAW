@@ -3,6 +3,7 @@
     "Added: 복합 결함 원자 분해 및 표↔본문·이자/지체상금/변제충당 검산(Phase 1 #478)",
     "Added·Fixed: 관형절/지시어·EVI-LOGIC/OVR·OCR 문맥 정규화 및 TK-256 상대방 전언 귀속 오탐 방지(Phase 2 #479)",
     "Added: 오프라인 법령·사건번호 불변식 및 AIGEN 이종 다중 구조 교차 승격(Phase 3 #480)",
+    "Fixed·Performance(0.32.1): TK-257(#485) EVI.BEYOND_PERCEPTION 판정 상태 SUSPICIOUS 일원화 및 유보·전언 배제 가드 — dev v2 47/56→48/56, sealed_20261008b 54.6→56.0 (오탐 0)",
     "평가·미측정: dev 89.7 · holdout 87.5 · 은퇴 5세트 평균 58.00(합산 RER 0.0%, 오탐 0, 필수 CI 전수 통과), 온라인 실측(TK-256 N5 해소 확인) 및 격리 봉인은 배포 후 시행"
   ],
   "0.31": [
