@@ -987,5 +987,36 @@
   "decided_by": "Antigravity 평가 세션 (/aegis-autonomous-releasing)",
   "decided_at": "2026-12-04",
   "from": "0.31.1"
+ },
+ {
+  "version": "0.32.1",
+  "level": "patch",
+  "basis": [
+   "fixed",
+   "performance_patch"
+  ],
+  "measured_commit": "d8cfd51",
+  "conditions": {
+   "network": false,
+   "os": "Linux",
+   "python": "3.11",
+   "tesseract": "5.3.4 / 5.5.0",
+   "baseline_commit": "a5ce84704c92d69bf3b1f40ef271d59459fadb34",
+   "scoring": "scripts/scorecard.py(dev 89.7, holdout 87.5) 및 scripts/retired_compare.py(56.5/56.0/63.8/59.4/55.7), PR #485 필수 CI 전수 통과."
+  },
+  "evidence": {
+   "M1": "dev 89.7(v2 48/56, 85.7%, +1), holdout 87.5(v2 45/54, 83.3%); 확인 오탐·A등급 오탐 0, 인젝션 방어 유지. 회귀 0.",
+   "M2": "격리 봉인 세트 원격 VM 미보유로 NOT_MEASURED(배포 후 온라인 점검 시행).",
+   "M3": "은퇴 5세트 평균 58.28(+0.28, 56.5/56.0/63.8/59.4/55.7, sealed_20261008b 54.6→56.0 · v2 28/54→29/54, 전 세트 오탐 0·A등급 0·후퇴 0).",
+   "M4": "포함 PR #485(TK-257): EVI.BEYOND_PERCEPTION 판정 상태를 SUSPICIOUS로 일원화하고 정당한 유보·상대방 전언 배제 가드 추가.",
+   "CI": "PR #485 필수 CI(점수 하락 게이트, 은퇴 세트 비교, CodeQL 새 경고 0건, Docker OCR readiness, SQLite, PostgreSQL, Redis, Sourcery review) 전수 통과.",
+   "open_p1_regression": 0,
+   "unmeasured": "격리 봉인 세트, 배포 후 운영 온라인 실측.",
+   "record": "docs/scorecards/release_0321_candidate_20261204.md"
+  },
+  "rer": 0.007,
+  "decided_by": "Antigravity 평가 세션 (/aegis-autonomous-releasing)",
+  "decided_at": "2026-12-04",
+  "from": "0.32.0"
  }
 ]
