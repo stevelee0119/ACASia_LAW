@@ -30,6 +30,7 @@ from packages.llm_router.providers import LLMRequest
 from packages.document_engine.reading_text import build_reading_text
 
 from .ai_residue import scan_residue
+from .authorship import GENERATOR_METADATA_RE
 
 ENGINE_NAME = "verification_engine.ai_document_detector"
 
@@ -229,11 +230,14 @@ def _rule_based_ai_detection(
     }
     struct_families = {_STRUCT_FAMILIES[r.category] for r in residues if r.category in _STRUCT_FAMILIES}
     struct_cats = {r.category for r in residues if r.category in _STRUCT_FAMILIES}
-    if metadata_indications:
+    has_generator_metadata = bool(
+        doc.metadata and any(GENERATOR_METADATA_RE.search(str(v)) for v in doc.metadata.values() if v)
+    )
+    if has_generator_metadata:
         struct_families.add("G2_PROVENANCE")
     if len(impossible) >= 1:
         struct_families.add("G5_SYNTHETIC_CITE")
-    heterogeneous_structural = len(struct_families) >= 2 and (len(struct_cats) >= 2 or (len(struct_cats) >= 1 and (metadata_indications or len(impossible) >= 1)))
+    heterogeneous_structural = len(struct_families) >= 2 and (len(struct_cats) >= 2 or (len(struct_cats) >= 1 and (has_generator_metadata or len(impossible) >= 1)))
     signals["structural_families"] = sorted(struct_families)
     signals["heterogeneous_structural_corroboration"] = heterogeneous_structural
     if heterogeneous_structural and objective_hits == 0:
@@ -257,7 +261,7 @@ def _rule_based_ai_detection(
         else:
             reasons.append("객관적 작성 흔적을 찾지 못해 판단을 유보함(흔적이 없다는 것이 사람 작성의 근거는 아님)")
 
-    signals["involvement"] = "TRACES_FOUND" if (objective_hits or heterogeneous_structural) else "NO_OBJECTIVE_TRACES"
+    signals["involvement"] = "TRACES_FOUND" if objective_hits else "NO_OBJECTIVE_TRACES"
     signals["scope"] = _scope_for_verdict(verdict)
     signals["evidence_strength"] = _evidence_strength(
         objective_hits, bool(stylometry.get("stylometry_alert", False)), synthetic_cluster, used_llm=False
