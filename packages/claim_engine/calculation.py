@@ -760,8 +760,10 @@ class CalculationEngine:
         findings.extend(self._verify_percentages(doc, findings))
         findings.extend(self._verify_sentence_percentages(doc))
         from .claim_amounts import claim_amount_findings
+        from .interest_formulas import interest_formula_findings
 
         findings.extend(claim_amount_findings(doc))
+        findings.extend(interest_formula_findings(doc))
         return findings
 
     def _deduplicate_totals(self, findings: List[Finding]) -> List[Finding]:
@@ -769,7 +771,12 @@ class CalculationEngine:
         calc_findings: List[Finding] = []
         other_findings: List[Finding] = []
         for f in findings:
-            if f.type == FindingType.ARITHMETIC_MISMATCH and (f.confidence_features or {}).get("stated"):
+            feats = f.confidence_features or {}
+            if (
+                f.type == FindingType.ARITHMETIC_MISMATCH
+                and feats.get("stated")
+                and feats.get("kind") not in ("FORMULA", "QUANTITY_FORMULA")
+            ):
                 calc_findings.append(f)
             else:
                 other_findings.append(f)
@@ -801,10 +808,11 @@ class CalculationEngine:
                 ex_page = existing.page
                 ex_rows = set(ex_feat.get("rows_used") or [])
 
-                # 1) 같은 페이지에서 동일한 stated 금액을 검산한 경우 -> 중복
+                # 1) 같은 페이지에서 동일한 stated 금액을 검산한 경우 -> 단, 사용한 행(rows_used)이 서로 완전히 다르면 별개 단락/표이므로 보존
                 if cand_page == ex_page and cand_stated == ex_stated:
-                    duplicate = True
-                    break
+                    if not (cand_rows and ex_rows and cand_rows.isdisjoint(ex_rows)):
+                        duplicate = True
+                        break
                 # 2) rows_used가 서로 포함관계(subset)인 경우 -> 부분 판정이므로 이미 더 큰 쪽이 채택됨
                 if cand_page == ex_page and cand_rows and ex_rows:
                     if cand_rows.issubset(ex_rows) or ex_rows.issubset(cand_rows):
@@ -1137,7 +1145,7 @@ class CalculationEngine:
                     continue
                 result = _check_statement_formula(sentence)
                 if result is not None:
-                    key = (block.page, result["stated"], result["computed"])
+                    key = (block.block_id, block.page, result["formula"], result["stated"], result["computed"])
                     if key in seen_checks:
                         continue
                     seen_checks.add(key)
@@ -1154,28 +1162,25 @@ class CalculationEngine:
         text = block.text
         if not TOTAL_LABEL_RE.search(text):
             return []
-        amounts = parse_amounts(text, block_id=block.block_id, page=block.page)
-        if len(amounts) < 3:
-            return []
-        total_match = TOTAL_LABEL_RE.search(text)
-        assert total_match is not None
-        after = [a for a in amounts if a.start >= total_match.start()]
-        before = [a for a in amounts if a.start < total_match.start()]
-        # 합계가 속한 문단(직전 빈 줄 이후)으로 묶음을 한정하여 무관한 앞 문단(청구취지 등)을 합산하지 않는다
-        prefix = text[:total_match.start()]
-        last_break = prefix.rfind("\n\n")
-        section_start = (last_break + 2) if last_break != -1 else 0
-        section_before = [a for a in before if a.start >= section_start]
-        if not after or len(section_before) < 2:
-            return []
-        # 뺄셈·곱셈 서술('…에서 …을 빼면 실지급액은 …')은 합계가 아니다 — 산식 검산(_verify_prose_formulas)이 맡는다(평가 측 보완 N2)
-        if re.search(f"{_SUB_PRED}|{_MUL_PRED}", text[section_start:total_match.start()]):
-            return []
-        stated = after[0]
-        check = check_sum(section_before, stated)
-        if check.matches:
-            return []
-        return [self._mismatch_finding(doc, check, block.block_id, block.page, text[section_start:])]
+        out: List[Finding] = []
+        offset = 0
+        for section in text.split("\n\n"):
+            sec_len = len(section)
+            if TOTAL_LABEL_RE.search(section):
+                amounts = parse_amounts(section, block_id=block.block_id, page=block.page)
+                if len(amounts) >= 3:
+                    total_match = TOTAL_LABEL_RE.search(section)
+                    assert total_match is not None
+                    after = [a for a in amounts if a.start >= total_match.start()]
+                    before = [a for a in amounts if a.start < total_match.start()]
+                    if after and len(before) >= 2:
+                        if not re.search(f"{_SUB_PRED}|{_MUL_PRED}", section[:total_match.start()]):
+                            stated = after[0]
+                            check = check_sum(before, stated)
+                            if not check.matches:
+                                out.append(self._mismatch_finding(doc, check, block.block_id, block.page, section))
+            offset += sec_len + 2
+        return out
 
     def _verify_cell_tables(self, doc: NormalizedDocument) -> Tuple[List[Finding], set]:
         """셀 단위 표: 모든 금액 열에 대해 세로 합산(지급총액, 공제계, 합계 등)과 실지급액 산식을 검산한다."""

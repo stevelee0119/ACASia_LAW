@@ -1845,13 +1845,13 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
             branches.setdefault((row["party"], row["number"]), set()).update(row["branches"])
     for (party, number), present in sorted(branches.items()):
         missing = [b for b in range(1, max(present) + 1) if b not in present]
-        if missing:
-            labels = ", ".join(f"{party} 제{number}호증의 {b}" for b in missing)
+        for b in missing:
+            label = f"{party} 제{number}호증의 {b}"
             out.append(_finding(doc, FindingType.EVIDENCE_NUMBERING_GAP, EvidenceGrade.B, Severity.MEDIUM,
-                                f"가지번호가 비어 있다: {labels} 결번",
+                                f"가지번호가 비어 있다: {label} 결번",
                                 "같은 호증의 가지번호가 1부터 이어지지 않는다. 누락된 증거가 있는지 확인해야 한다.",
-                                ", ".join(f"{party} 제{number}호증의 {b}" for b in sorted(present)),
-                                features={"party": party, "number": number, "missing_branches": missing}))
+                                ", ".join(f"{party} 제{number}호증의 {p_b}" for p_b in sorted(present)),
+                                features={"party": party, "number": number, "missing_branches": [b], "exhibit": label}))
     # 당사자별 결번 판정: 목록 구역이 있으면 구역 번호로만, 구역 최소 번호부터 결번 산출 (TK-67)
     has_any_section = any(r.get("in_section", not r.get("from_lines", False)) for r in rows)
     for party, numbers in listed.items():
@@ -1880,14 +1880,16 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
             )
             base_exc = ", ".join(f"{party} 제{n}호증" for n in sorted(target_nums))
             full_exc = f"{base_exc} — {omitted_snippets}" if omitted_snippets else base_exc
-            gap_features: Dict[str, Any] = {"party": party, "missing": gaps}
-            if omitted_snippets:
-                gap_features["missing_labels"] = [f"{party} 제{g}호증" for g in gaps]
-            out.append(_finding(doc, FindingType.EVIDENCE_NUMBERING_GAP, EvidenceGrade.B, Severity.MEDIUM,
-                                f"호증 번호가 비어 있다: {party} 제{', '.join(map(str, gaps))}호증 결번",
-                                "증거 목록의 번호가 연속하지 않는다. 누락된 증거가 있는지 확인해야 한다.",
-                                full_exc,
-                                features=gap_features))
+            for g in gaps:
+                lbl = f"{party} 제{g}호증"
+                gap_features: Dict[str, Any] = {"party": party, "missing": [g], "exhibit": lbl}
+                if omitted_snippets:
+                    gap_features["missing_labels"] = [lbl]
+                out.append(_finding(doc, FindingType.EVIDENCE_NUMBERING_GAP, EvidenceGrade.B, Severity.MEDIUM,
+                                    f"호증 번호가 비어 있다: {lbl} 결번",
+                                    "증거 목록의 번호가 연속하지 않는다. 누락된 증거가 있는지 확인해야 한다.",
+                                    full_exc,
+                                    features=gap_features))
     text = build_reading_text(doc).text
     # 목록 밖 인용에서 뺄 것(E1): 목록이 N번부터 시작하면 그보다 작은 번호(앞 서면에서 낸 호증),
     # 같은 문장에 앞서 제출·추후 제출 표지가 있는 인용.
@@ -1914,19 +1916,19 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
     # E2: 가지번호까지 적은 인용이 목록의 같은 호증 가지번호 최댓값보다 크다(중간 결번은 위 가지번호 결번 판정이 맡는다)
     branch_missing = sorted((p, n, b) for p, n, b in branch_mentions
                             if (p, n) in branches and b > max(branches[(p, n)]))
-    if branch_missing:
-        labels = ", ".join(f"{p} 제{n}호증의 {b}" for p, n, b in branch_missing)
+    for p, n, b in branch_missing:
+        label = f"{p} 제{n}호증의 {b}"
         out.append(_finding(doc, FindingType.EVIDENCE_LIST_MISMATCH, EvidenceGrade.B, Severity.MEDIUM,
-                            f"본문이 언급한 가지번호가 증거 목록에 없다: {labels}",
-                            "본문에서 입증 근거로 든 가지번호 호증이 증거 목록의 같은 호증 가지번호에 없다.", labels,
+                            f"본문이 언급한 가지번호가 증거 목록에 없다: {label}",
+                            "본문에서 입증 근거로 든 가지번호 호증이 증거 목록의 같은 호증 가지번호에 없다.", label,
                             features={"rule_id": "EVI.BRANCH_REFERENCE_MISSING", "defect_code": "BRANCH_REFERENCE_MISSING",
-                                      "missing_from_list": [f"{p} 제{n}호증의 {b}" for p, n, b in branch_missing]}))
-    if missing:
-        labels = ", ".join(f"{p} 제{n}호증" for p, n in missing)
+                                      "exhibit": label, "missing_from_list": [label]}))
+    for p, n in missing:
+        label = f"{p} 제{n}호증"
         out.append(_finding(doc, FindingType.EVIDENCE_LIST_MISMATCH, EvidenceGrade.B, Severity.MEDIUM,
-                            f"본문이 언급한 증거가 증거 목록에 없다: {labels}",
-                            "본문에서 입증 근거로 든 호증이 증거 목록에 없다.", labels,
-                            features={"missing_from_list": [f"{p} 제{n}호증" for p, n in missing]}))
+                            f"본문이 언급한 증거가 증거 목록에 없다: {label}",
+                            "본문에서 입증 근거로 든 호증이 증거 목록에 없다.", label,
+                            features={"exhibit": label, "missing_from_list": [label]}))
     return out
 
 
@@ -2366,8 +2368,8 @@ def check_evidence_numbering_mismatches(
         n2 = int(m.group("n2"))
         if n2 > n1 + 1:
             missing_nums = [k for k in range(n1 + 1, n2) if (p1, k) not in list_keys]
-            if missing_nums:
-                missing_lbl = f"{p1} 제{missing_nums[0]}호증"
+            for m_num in missing_nums:
+                missing_lbl = f"{p1} 제{m_num}호증"
                 ctx_start = max(0, text.rfind(".", 0, m.start()) + 1)
                 ctx_end = text.find(".", m.end())
                 ctx_end = len(text) if ctx_end == -1 else ctx_end + 1
@@ -2408,8 +2410,8 @@ def check_evidence_numbering_mismatches(
             p_nums = sorted([k[1] for k in list_keys if k[0] == p])
             if len(p_nums) >= 2:
                 missing_in_p = [k for k in range(p_nums[0], p_nums[-1] + 1) if (p, k) not in list_keys]
-                if missing_in_p:
-                    m_lbl = f"{p} 제{missing_in_p[0]}호증"
+                for m_num in missing_in_p:
+                    m_lbl = f"{p} 제{m_num}호증"
                     if not any(
                         f.confidence_features.get("defect_code") == "CONTINUOUS_RANGE_GAP"
                         and f.confidence_features.get("exhibit") == m_lbl

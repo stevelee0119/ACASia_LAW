@@ -129,9 +129,16 @@ def deduplicate_findings_by_graph(
             continue
         ftype = str(getattr(getattr(finding, "type", ""), "value", getattr(finding, "type", "")))
         feats = getattr(finding, "confidence_features", None) or {}
+        _VAL_KEYS = (
+            "compared", "stated", "exhibit", "rule_id", "sub_rule", "defect_code",
+            "stated_date", "written_date", "from_date", "to_date", "cause_date", "effect_date",
+            "send_date", "event_date", "year", "month", "day", "anchor_key",
+            "inconsistency_type", "words_value", "digits_value", "claim_amount",
+            "table_column", "row_idx",
+        )
         val_key = (
-            (feats.get("compared"), feats.get("stated"), feats.get("exhibit"))
-            if any(feats.get(k) is not None for k in ("compared", "stated", "exhibit"))
+            tuple(feats.get(k) for k in _VAL_KEYS)
+            if any(feats.get(k) is not None for k in _VAL_KEYS)
             else None
         )
         f_block = getattr(finding, "block_id", None)

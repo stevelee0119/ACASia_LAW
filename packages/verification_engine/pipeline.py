@@ -2216,11 +2216,23 @@ class VerificationPipeline:
                 candidates.extend(verify_project_fact_triples([(d, extract_fact_triples(d)) for d in readable]))
         findings, seen = [], set()
         for finding in candidates:
-            features = finding.confidence_features
+            features = finding.confidence_features or {}
             locations = sorted((source.get("document_id") or "", source.get("block_id") or "",
                                 tuple(source.get("span") or ()))
                                for source in features.get("sources", []))
-            key = json.dumps([locations, features.get("differences")], sort_keys=True)
+            if not locations and features.get("differences") is None:
+                key = json.dumps([
+                    str(finding.type),
+                    finding.document_id or "",
+                    finding.block_id or "",
+                    features.get("rule_id") or "",
+                    features.get("entity_type") or "",
+                    features.get("anchor") or "",
+                    features.get("other_document_id") or "",
+                    finding.title or "",
+                ], sort_keys=True, ensure_ascii=False)
+            else:
+                key = json.dumps([locations, features.get("differences")], sort_keys=True)
             if key not in seen:
                 seen.add(key)
                 findings.append(finding)

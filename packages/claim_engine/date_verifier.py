@@ -1895,7 +1895,13 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                             h_prefix = f"[{eff_h}] " if eff_h else ""
 
                             # 중복 방지
-                            if not any(f.title.startswith("발송/통지일 선후 역전") and f.page == window_blocks[0].page for f in findings):
+                            if not any(
+                                f.title.startswith("발송/통지일 선후 역전")
+                                and f.page == window_blocks[0].page
+                                and (f.confidence_features or {}).get("send_date") == str(send_date)
+                                and (f.confidence_features or {}).get("event_date") == str(evt_date)
+                                for f in findings
+                            ):
                                 findings.append(
                                     Finding.create(
                                         type=FindingType.TIMELINE_CONTRADICTION,
