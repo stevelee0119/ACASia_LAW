@@ -1565,7 +1565,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
 
     from packages.document_engine.ocr import normalize_ocr_legal_tokens
 
-    _raw_ocr_pages = (doc.structure or {}).get("ocr_pages")
+    _raw_ocr_pages = (getattr(doc, "structure", None) or {}).get("ocr_pages")
     ocr_pages = set(_raw_ocr_pages) if isinstance(_raw_ocr_pages, (list, tuple, set)) else set()
     # 문서 흐름상 직전 소제목/목차 추적
     current_heading: Optional[str] = None

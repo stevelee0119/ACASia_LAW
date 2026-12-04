@@ -452,9 +452,25 @@ async def verify_argument_validity(
         qa_info = q_rev.get("quote_attribution") or {}
         if not qa_info:
             from .quote_attribution import assess_reported_quote_attribution
+            _ctx = getattr(citation, "context", "") or ""
+            _raw_c = getattr(citation, "raw_text", "") or ""
+            _cnum = getattr(citation, "case_number", "") or ""
+            _pos = _ctx.find(_raw_c) if _raw_c else -1
+            if _pos < 0 and _cnum:
+                _pos = _ctx.find(_cnum)
+            if _pos >= 0:
+                _c_start = max(_ctx.rfind(",", 0, _pos), _ctx.rfind(";", 0, _pos))
+                _c_start = _c_start + 1 if _c_start >= 0 else 0
+                _c_end_comma = _ctx.find(",", _pos)
+                _c_end_semi = _ctx.find(";", _pos)
+                _c_ends = [x for x in (_c_end_comma, _c_end_semi) if x >= 0]
+                _c_end = min(_c_ends) if _c_ends else len(_ctx)
+                _ctx_scoped = _ctx[_c_start:_c_end].strip()
+            else:
+                _ctx_scoped = _ctx
             qa_info = assess_reported_quote_attribution(
-                getattr(citation, "context", "") or "",
-                raw_text=getattr(citation, "raw_text", "") or "",
+                _ctx_scoped,
+                raw_text=_raw_c,
                 quoted_text=getattr(citation, "quoted_text", "") or "",
             )
         is_reported_opponent = bool(
@@ -842,7 +858,7 @@ async def verify_argument_validity(
         )
 
         if not is_pending_row:
-            if is_rep_opp:
+            if is_rep_opp and (contradiction or mismatch or finding_severity == Severity.HIGH):
                 feats["reported_opponent_quote"] = True
                 result.findings.append(
                     Finding.create(

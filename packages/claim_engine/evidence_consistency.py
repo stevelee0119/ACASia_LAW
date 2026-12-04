@@ -110,7 +110,7 @@ _PERCEPTION_PATTERNS = {
     "INCAPACITATED": "잠들었거나 의식이 없던 동안 지각했다고 한다",
     "ELSEWHERE_SAME_TIME": "다른 장소에 있었다고 하면서 같은 시각 그 장소의 일을 지각했다고 한다",
     "SOUND_ONLY_VISUAL": "소리만 들었다고 하면서 눈으로 볼 내용을 직접 확인했다고 한다",
-    "VISUAL_BLOCKED_DETAIL": "시야가 차단되거나 암흑 상태라고 하면서 미세한 시각 정보를 직접 보았다고 한다",
+    "VISUAL_BLOCKED_DETAIL": "시야가 차단되거나 암흑 상태라고 하면서 미세한 시각 정보를 육안으로 확인했다고 한다",
     "VISUAL_ONLY_AUDITORY": "소리 없는 영상·사진만 보았다고 하면서 대화·발언 내용을 직접 들었다고 한다",
     "ARRIVED_AFTER_EVENT": "사건 발생 이후에 도착했다고 하면서 사건 당시 장면을 직접 목격했다고 한다",
 }

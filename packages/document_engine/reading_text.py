@@ -276,7 +276,7 @@ def build_reading_text(
     chosen = list(blocks) if blocks is not None else [
         b for b in doc.body_blocks() if b.block_type not in ("table", "table_line", RUNNING_HEAD)]
     pages = {p.page_number: p for p in doc.pages}
-    _raw_ocr_pages = (doc.structure or {}).get("ocr_pages")
+    _raw_ocr_pages = (getattr(doc, "structure", None) or {}).get("ocr_pages")
     ocr_pages = set(_raw_ocr_pages) if isinstance(_raw_ocr_pages, (list, tuple, set)) else set()
     right_edges = _right_edges(chosen, pages)
     # 왼쪽 맞춤 쪽: 오른쪽 끝에 닿지 않은 채 다음 어절이 넘어간 줄이 2번 이상이면 그 쪽은 어절 단위로 줄을 바꾼다.
