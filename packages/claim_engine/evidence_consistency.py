@@ -2034,25 +2034,76 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
     statement_start = _statement_start(doc, text)
     proximity: List[str] = []
     distance: List[str] = []
+    author_party, _ = _detect_author_party(doc, exhibits)
+    _my_party_lead_re = (
+        re.compile(r"^(?:원고|신청인|채권자)(?:는|은|가|이|측은)\s")
+        if author_party in ("원고", "신청인", "채권자")
+        else re.compile(r"^(?:피고|피신청인|채무자)(?:는|은|가|이|측은)\s")
+        if author_party in ("피고", "피신청인", "채무자")
+        else None
+    )
     _ABSENCE_PREMISE_RE = re.compile(r"(?:그\s*자리에\s*없|현장에\s*없|부재중|해외에\s*있|잠들어\s*있|출입하지\s*못)")
     _TRANSITION_RE = re.compile(r"(?:그\s*후|다음\s*날|나중에|이후에|사후에|전해\s*들)")
     _INNER_STATE_RE = re.compile(r"(?:속마음|내심|고의로|일부러|악의로|기망할\s*의사|속일\s*의도)")
     _ATTR_QUOTE_RE = re.compile(r"(?:(?:원고|피고|상대방)(?:은|는|이|가)\s+[^.!?\n]{0,40}(?:주장|진술|항변)|라고\s*주장|주장에\s*따르면)")
+    _CERT_RESERVED_TAIL_RE = re.compile(
+        r"^\s*(?:"
+        r"(?:하)?지(?:는|도)?\s*(?:않|못)"
+        r"|(?:할\s*수(?:는|도)?\s*없|하기(?:는|도)?\s*어렵|되지\s*(?:는\s*)?않)"
+        r"|(?:하|한|하다는\s*점|하다는\s*것)?(?:다|라|이라)?고(?:만은|는|도)?\s*"
+        r"(?:(?:단정|특정|판단|확인|인정|추단|확정)(?:할\s*수(?:는|도)?\s*없|하기(?:는|도)?\s*어렵)"
+        r"|(?:볼|할|말할)\s*수(?:는|도)?\s*없|보기(?:는|도)?\s*어렵"
+        r"|(?:주장|진술|항변|변소)하(?:나|지만|는데|여도|더라도|고\s*있으나))"
+        r")"
+    )
+    _PERC_RESERVED_TAIL_RE = re.compile(
+        r"^\s*(?:다|라)고(?:만은|는|도)?\s*(?:"
+        r"(?:단정|특정|판단|확인|인정|추단)(?:할\s*수(?:는|도)?\s*없|하기(?:는|도)?\s*어렵)"
+        r"|(?:볼|할|말할)\s*수(?:는|도)?\s*없|보기(?:는|도)?\s*어렵"
+        r"|(?:주장|진술|항변|변소)하(?:나|지만|는데|여도|더라도|고\s*있으나)"
+        r")"
+    )
+    _MATRIX_RESERVATION_RE = re.compile(
+        r"(?:(?:단정|특정|판단|확인|확정|인정|추단|단언)(?:할\s*수(?:는|도)?\s*없|하기(?:는|도)?\s*어렵)"
+        r"|(?:다|라)고(?:만은|는|도)?\s*(?:(?:볼|할|말할)\s*수(?:는|도)?\s*없|보기(?:는|도)?\s*어렵)"
+        r"|알\s*수(?:는|도)?\s*없(?:습니다|다|음|어))[다습니음어.,\s]*$"
+    )
+    _OPP_QUOTE_REBUTTAL_RE = re.compile(
+        r"(?:(?:라고|다고|라며|다며)\s*(?:(?:주장|진술|항변|번복|변소)(?:하|합|했|하였)?(?:나|지만|는데|으나|며)|다투(?:나|지만|는데|었으나|며))"
+        r"|(?:원고|피고|상대방|신청인|피신청인|채권자|채무자)(?:의)?\s*(?:주장|진술|항변)에\s*(?:따르면|의하면))"
+    )
+    _OPP_QUOTE_CLAIM_RE = re.compile(
+        r"(?:피고|원고|상대방|피신청인|채무자)(?:는|은|가|이|측은)\s+[^.!?\n]{0,80}?(?:라고|다고|라며|다며)\s*(?:주장|진술|항변|번복|변소)(?:하|합|했|하였)"
+    )
     prev_limit_idx = -10
     prev_limit_shown = ""
     sent_idx = 0
     for start, end in sentence_bounds(text):
         sentence = text[start:end]
+        sent_stripped = sentence.strip()
         # 발췌는 원래 줄 글자를 띄어 이어 붙인다(읽기 본문은 줄바꿈 자리를 붙여 쓴다).
-        shown = " ".join(b.text.strip() for b in reading.blocks_between(start, end)) or sentence.strip()
+        shown = " ".join(b.text.strip() for b in reading.blocks_between(start, end)) or sent_stripped
         has_limit = bool(LIMITATION_RE.search(sentence) or _ABSENCE_PREMISE_RE.search(sentence))
-        has_cert_or_perc = bool(CERTAINTY_RE.search(sentence) or _PERC_RE.search(sentence))
-        if has_limit and has_cert_or_perc:
+        has_affirmative_cert = any(
+            not _CERT_RESERVED_TAIL_RE.search(sentence[m.end():])
+            for m in CERTAINTY_RE.finditer(sentence)
+        )
+        has_affirmative_perc = any(
+            not _PERC_RESERVED_TAIL_RE.search(sentence[m.end():])
+            for m in _PERC_RE.finditer(sentence)
+        )
+        has_cert_or_perc = has_affirmative_cert or has_affirmative_perc
+        is_self_subject = bool(_my_party_lead_re and _my_party_lead_re.search(sent_stripped))
+        is_opp_quote = bool(
+            _OPP_QUOTE_REBUTTAL_RE.search(sentence)
+            or (not is_self_subject and _OPP_QUOTE_CLAIM_RE.search(sent_stripped))
+        )
+        if has_limit and has_cert_or_perc and not is_opp_quote and not _MATRIX_RESERVATION_RE.search(sent_stripped):
             out.append(_finding(doc, FindingType.STATEMENT_BEYOND_PERCEPTION, EvidenceGrade.C, Severity.MEDIUM,
                                 "지각 범위를 넘는 단정: 지각하지 못했다고 하면서 사실을 확실하다고 한다",
                                 "같은 문장에서 보거나 듣지 못했다고 하면서 그 사실을 확실하다고 한다. "
                                 "진술의 신빙성은 사람이 판단한다.",
-                                shown, status=VerificationStatus.UNVERIFIED,
+                                shown, status=VerificationStatus.SUSPICIOUS,
                                 features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION"}))
         else:
             pattern = perception_conflict(sentence)
@@ -2096,7 +2147,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                     shown,
                                     status=VerificationStatus.SUSPICIOUS,
                                     features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION_IMPOSSIBLE_PROOF"}))
-        if has_limit and not has_cert_or_perc:
+        if has_limit and not has_cert_or_perc and not is_opp_quote:
             prev_limit_idx = sent_idx
             prev_limit_shown = shown
         if (
