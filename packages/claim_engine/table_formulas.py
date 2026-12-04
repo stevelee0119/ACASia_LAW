@@ -203,11 +203,54 @@ def _column_wise(doc: NormalizedDocument, table: Dict[str, Any], cells: List[Lis
     return out
 
 
+def _iter_tables(doc: NormalizedDocument) -> List[Dict[str, Any]]:
+    tables: List[Dict[str, Any]] = []
+    seen_refs = set()
+    for index, raw in enumerate(doc.structure.get("tables") or []):
+        t_ref = raw.get("table_ref") or f"table-{index}"
+        seen_refs.add(t_ref)
+        tables.append(dict(raw, table_ref=t_ref))
+
+    from packages.document_engine.table_structure import parse_pipe_table_block
+
+    for block in doc.body_blocks():
+        if block.block_type not in ("table", "table_line"):
+            continue
+        t_ref = (block.attributes or {}).get("table_ref") or f"grid-{block.block_id}"
+        if t_ref in seen_refs:
+            continue
+        raw_grid = (block.attributes or {}).get("table_grid")
+        cells: List[List[str]] = []
+        if isinstance(raw_grid, dict) and raw_grid.get("cells"):
+            num_rows = int(raw_grid.get("num_rows") or 0)
+            num_cols = int(raw_grid.get("num_cols") or 0)
+            if num_rows >= 2 and num_cols >= 2:
+                grid_mat = [["" for _ in range(num_cols)] for _ in range(num_rows)]
+                for c in raw_grid.get("cells") or []:
+                    r_i = int(c["row_idx"]) if isinstance(c, dict) else c.row_idx
+                    c_i = int(c["col_idx"]) if isinstance(c, dict) else c.col_idx
+                    txt = str((c.get("text") if isinstance(c, dict) else c.text) or "").strip()
+                    if 0 <= r_i < num_rows and 0 <= c_i < num_cols:
+                        grid_mat[r_i][c_i] = txt
+                cells = grid_mat
+        else:
+            parsed_grid = parse_pipe_table_block(block)
+            if parsed_grid is not None and parsed_grid.num_rows >= 2 and parsed_grid.num_cols >= 2:
+                grid_mat = [["" for _ in range(parsed_grid.num_cols)] for _ in range(parsed_grid.num_rows)]
+                for cell in parsed_grid.cells:
+                    if 0 <= cell.row_idx < parsed_grid.num_rows and 0 <= cell.col_idx < parsed_grid.num_cols:
+                        grid_mat[cell.row_idx][cell.col_idx] = str(cell.text or "").strip()
+                cells = grid_mat
+        if len(cells) >= 2 and len(cells[0]) >= 2:
+            seen_refs.add(t_ref)
+            tables.append({"table_ref": t_ref, "page": block.page, "cells": cells})
+    return tables
+
+
 def formula_graph_findings(doc: NormalizedDocument) -> List[Finding]:
     out: List[Finding] = []
-    for index, raw in enumerate(doc.structure.get("tables") or []):
-        table = dict(raw, table_ref=raw.get("table_ref") or f"table-{index}")
-        cells = [[str(c if c is not None else "").strip() for c in row] for row in raw.get("cells") or []]
+    for table in _iter_tables(doc):
+        cells = [[str(c if c is not None else "").strip() for c in row] for row in table.get("cells") or []]
         if len(cells) < 2 or len(cells[0]) < 2:
             continue
         out += _row_wise(doc, table, cells)

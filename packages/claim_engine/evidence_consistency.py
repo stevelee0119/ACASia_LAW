@@ -2421,34 +2421,35 @@ def check_evidence_numbering_mismatches(
         if n2 > n1 + 1:
             missing_nums = [k for k in range(n1 + 1, n2) if (p1, k) not in list_keys]
             if missing_nums:
-                missing_lbl = f"{p1} 제{missing_nums[0]}호증"
                 ctx_start = max(0, text.rfind(".", 0, m.start()) + 1)
                 ctx_end = text.find(".", m.end())
                 ctx_end = len(text) if ctx_end == -1 else ctx_end + 1
                 excerpt = text[ctx_start:ctx_end].strip()
-                if not any(
-                    f.confidence_features.get("defect_code") == "CONTINUOUS_RANGE_GAP"
-                    and f.confidence_features.get("exhibit") == missing_lbl
-                    for f in out
-                ):
-                    has_range_finding = True
-                    out.append(
-                        _finding(
-                            doc,
-                            FindingType.EVIDENCE_LIST_MISMATCH,
-                            EvidenceGrade.B,
-                            Severity.MEDIUM,
-                            f"연속 제출 선언 내 중간 호증이 목록에서 누락되었다: {missing_lbl}",
-                            f"{p1} 제{n1}호증부터 제{n2}호증까지 연속 제출을 선언하였으나 중간의 {missing_lbl}이 목록에 없다.",
-                            excerpt or missing_lbl,
-                            features={
-                                "rule_id": "EVI.CONTINUOUS_RANGE_GAP",
-                                "defect_code": "CONTINUOUS_RANGE_GAP",
-                                "exhibit": missing_lbl,
-                                "range": f"{p1} 제{n1}호증 ~ 제{n2}호증",
-                            },
+                for missing_num in missing_nums:
+                    missing_lbl = f"{p1} 제{missing_num}호증"
+                    if not any(
+                        f.confidence_features.get("defect_code") == "CONTINUOUS_RANGE_GAP"
+                        and f.confidence_features.get("exhibit") == missing_lbl
+                        for f in out
+                    ):
+                        has_range_finding = True
+                        out.append(
+                            _finding(
+                                doc,
+                                FindingType.EVIDENCE_LIST_MISMATCH,
+                                EvidenceGrade.B,
+                                Severity.MEDIUM,
+                                f"연속 제출 선언 내 중간 호증이 목록에서 누락되었다: {missing_lbl}",
+                                f"{p1} 제{n1}호증부터 제{n2}호증까지 연속 제출을 선언하였으나 중간의 {missing_lbl}이 목록에 없다.",
+                                excerpt or missing_lbl,
+                                features={
+                                    "rule_id": "EVI.CONTINUOUS_RANGE_GAP",
+                                    "defect_code": "CONTINUOUS_RANGE_GAP",
+                                    "exhibit": missing_lbl,
+                                    "range": f"{p1} 제{n1}호증 ~ 제{n2}호증",
+                                },
+                            )
                         )
-                    )
 
     # 범위 선언이 없더라도 연속 키워드 선언이 명시된 경우 목록 순번 간격 확인
     if not has_range_finding and _CONTINUOUS_KEYWORD_RE.search(text):
@@ -2462,8 +2463,8 @@ def check_evidence_numbering_mismatches(
             p_nums = sorted([k[1] for k in list_keys if k[0] == p])
             if len(p_nums) >= 2:
                 missing_in_p = [k for k in range(p_nums[0], p_nums[-1] + 1) if (p, k) not in list_keys]
-                if missing_in_p:
-                    m_lbl = f"{p} 제{missing_in_p[0]}호증"
+                for missing_num in missing_in_p:
+                    m_lbl = f"{p} 제{missing_num}호증"
                     if not any(
                         f.confidence_features.get("defect_code") == "CONTINUOUS_RANGE_GAP"
                         and f.confidence_features.get("exhibit") == m_lbl
