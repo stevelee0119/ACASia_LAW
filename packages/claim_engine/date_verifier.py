@@ -138,7 +138,8 @@ CLAUSE_DELIMITER_RE = re.compile(
     r"(?:한|된|받은|보낸|마친|끝난)\s*(?:후|뒤|다음)(?:에|는|,|\s)?)|"
     r"(?:(?<=\.)|(?<=\d)|\s+)이(?:고|며|나|지만|인데)|"
     r"(?:(?<=\.)|(?<=\d)|\s+)에\s*대한|"
-    r"(?<=[가-힣])(?:내린|처분한|결정한|신청한|청구한|제출한|발송한|송부한|체결한|약정한|작성한)\s+(?=[가-힣]{2,})|"
+    r"(?<=[가-힣])(?:내린|처분한|결정한|신청한|청구한|제출한|발송한|송부한|체결한|약정한|작성한|"
+    r"체결된|약정된|작성된|발송된|통지된|송달된|부과된|발령된|접수된|개최된)\s+(?=[가-힣]{2,})|"
     r"(?<=[가-힣])(?:다가|자마자|자)\s+"
     r")\s*"
 )
@@ -343,11 +344,11 @@ EVENT_ORDER_RULES: List[Dict[str, Any]] = [
     # 3. 체결 -> 해지/해제/이행/통지/도달 (민법 제543조·제536조)
     {
         "cause_kind": "체결",
-        "effect_kinds": ("해지", "이행", "통지", "도달"),
+        "effect_kinds": ("해지", "이행", "통지", "도달", "신청"),
         "rule_id": "ANAPHORIC_TARGET_INVERSION",
         "statute": "민법 제543조·제536조",
         "require_target_match": True,
-        "description": "계약 체결일보다 계약 해제·해지·이행 또는 해제 통지·도달일이 앞서 기재됨",
+        "description": "계약 체결일보다 계약 해제·해지·이행·청구 또는 해제 통지·도달일이 앞서 기재됨",
     },
     # 4. 입사/채용 -> 퇴사/해고 (근로기준법 제2조·제23조)
     {
@@ -670,11 +671,12 @@ _CAUSAL_NP_WITH_DATE_RE = re.compile(
     r"(?:자\s+|(?P<adv>(?:[가-힣0-9]{1,12}\s+){0,2})"
     r"(?P<mod>(?<!에\s)(?<!로\s)(?:(?<!대)(?<!관)(?<!인)(?<!기)[가-힣]{1,10}(?:된|한|진|린|던|났던|았던|었던|였던)|"
     r"맺은|받은|보낸|거친|마친|끝난|일어난|드러난|나타난|열린|내린)\s+))"
-    r"(?P<np_head>(?:[가-힣0-9]{1,12}\s+){0,3}[가-힣0-9]{1,12}?)\s*"
+    r"(?P<np_head>(?:[가-힣0-9]{1,12}\s+){0,3}[가-힣0-9]{1,12}?)"
+    r"(?:\s*\([^)\n]{2,40}\))?\s*"
     r"(?P<link>"
-    r"에\s?(?:따라|따른|근거하여|근거한|기하여|기한|기초하여|기초한)"
-    r"|(?:을|를)\s?(?:사유로|근거로|원인으로|이유로)(?:\s?한)?"
-    r"|의\s?결과로"
+    r"에\s?(?:따라|따른|근거하여|근거한|기하여|기해|기한|기초하여|기초한|터잡아|의거하여|의거한)"
+    r"|(?:을|를)\s?(?:사유로|근거로|원인으로|이유로|전제로|바탕으로)(?:\s?한)?"
+    r"|의\s?결과로|(?:으)?로\s?인하여"
     r")"
 )
 
@@ -1561,6 +1563,10 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                 context_incident_date = d_obj
                 break
 
+    from packages.document_engine.ocr import normalize_ocr_legal_tokens
+
+    _raw_ocr_pages = (doc.structure or {}).get("ocr_pages")
+    ocr_pages = set(_raw_ocr_pages) if isinstance(_raw_ocr_pages, (list, tuple, set)) else set()
     # 문서 흐름상 직전 소제목/목차 추적
     current_heading: Optional[str] = None
 
@@ -1568,6 +1574,8 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
         text = block.text
         if not text:
             continue
+        if getattr(block, "source_layer", None) == "ocr_layer" or block.page in ocr_pages:
+            text, _ = normalize_ocr_legal_tokens(text)
 
         # 블록의 첫 번째 줄이 소제목인지 검사하여 현재 활성 소제목을 갱신한다
         first_line = text.splitlines()[0] if text.splitlines() else ""

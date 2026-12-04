@@ -784,13 +784,32 @@ class LegalVerifier:
                 verdict.review["quote_diff_categories"] = diff_cats
 
         # 다수의견·반대의견 귀속과 판시사항 결론 방향(v3 D3)
+        if "quote_attribution" not in verdict.review:
+            from .quote_attribution import assess_reported_quote_attribution
+            _qa = assess_reported_quote_attribution(
+                citation.context,
+                raw_text=citation.raw_text,
+                quoted_text=citation.quoted_text or "",
+            )
+            if _qa.get("is_reported_opponent_quote"):
+                verdict.review["quote_attribution"] = _qa
+        _is_rep_opp = bool((verdict.review.get("quote_attribution") or {}).get("is_reported_opponent_quote"))
         opinion = self._opinion_findings(citation, official)
         if opinion:
-            verdict.findings.extend(opinion)
-            verdict.levels["opinion"] = "CONTRADICTED" if any(
-                f.status == VerificationStatus.CONTRADICTED for f in opinion) else "SUSPICIOUS"
-            if verdict.levels["opinion"] == "CONTRADICTED":
-                verdict.status = VerificationStatus.CONTRADICTED
+            if _is_rep_opp:
+                for op_f in opinion:
+                    op_f.status = VerificationStatus.PARTIALLY_VERIFIED
+                    op_f.severity = Severity.INFO
+                    op_f.evidence_grade = EvidenceGrade.C
+                    op_f.advisory_only = True
+                verdict.findings.extend(opinion)
+                verdict.levels["opinion"] = "REPORTED_OPPONENT_QUOTE"
+            else:
+                verdict.findings.extend(opinion)
+                verdict.levels["opinion"] = "CONTRADICTED" if any(
+                    f.status == VerificationStatus.CONTRADICTED for f in opinion) else "SUSPICIOUS"
+                if verdict.levels["opinion"] == "CONTRADICTED":
+                    verdict.status = VerificationStatus.CONTRADICTED
 
         if "stage2_nli" not in verdict.review:
             case_claim = str((citation.attributes or {}).get("case_claim") or "").strip()

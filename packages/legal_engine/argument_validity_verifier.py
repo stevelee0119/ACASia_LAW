@@ -444,10 +444,22 @@ async def verify_argument_validity(
         sem_rev = sem_by_cid.get(cid)
         sem_status = str(sem_rev.get("status", "")) if sem_rev and sem_rev.get("source_quotes_validated") else ""
 
-        q_status = (verdict.get("review") or {}).get("quote_diff_status")
-        q_cats = (verdict.get("review") or {}).get("quote_diff_categories") or []
+        q_rev = verdict.get("review") or {}
+        q_status = q_rev.get("quote_diff_status")
+        q_cats = q_rev.get("quote_diff_categories") or []
         level3 = str(levels.get("level3", ""))
         level1 = str(levels.get("level1", ""))
+        qa_info = q_rev.get("quote_attribution") or {}
+        if not qa_info:
+            from .quote_attribution import assess_reported_quote_attribution
+            qa_info = assess_reported_quote_attribution(
+                getattr(citation, "context", "") or "",
+                raw_text=getattr(citation, "raw_text", "") or "",
+                quoted_text=getattr(citation, "quoted_text", "") or "",
+            )
+        is_reported_opponent = bool(
+            qa_info.get("is_reported_opponent_quote") or level3 == "REPORTED_OPPONENT_QUOTE"
+        )
 
         # 1. 미검증/보류 상태 판정 (SC1)
         is_quote_unverified = (
@@ -460,10 +472,11 @@ async def verify_argument_validity(
         # 2. 인용문 불일치(MODIFIED_QUOTE / UNALIGNED_QUOTE) 판정
         is_quote_mismatch = (
             not is_quote_unverified
+            and not is_reported_opponent
             and (
                 level3 in ("CONTRADICTED", "MODIFIED")
                 or q_status in ("MODIFIED_QUOTE", "UNALIGNED_QUOTE")
-                or (bool(q_cats) and level3 not in ("", "VERIFIED", "EXACT_MATCH"))
+                or (bool(q_cats) and level3 not in ("", "VERIFIED", "EXACT_MATCH", "REPORTED_OPPONENT_QUOTE"))
             )
         )
 
@@ -575,6 +588,7 @@ async def verify_argument_validity(
                 "quote_diff_status": q_status,
                 "quote_level3": level3,
                 "is_quote_unverified": is_quote_unverified,
+                "is_reported_opponent": is_reported_opponent,
                 "is_summary_only": is_summary_only,
                 "has_official": has_official,
                 "has_full_text": has_full_text,
@@ -604,13 +618,21 @@ async def verify_argument_validity(
         sem_rev = item.get("sem_review") or {}
         sem_reason = str(sem_rev.get("reason") or "")
 
+        is_rep_opp = bool(item.get("is_reported_opponent"))
         if basis == "FABRICATION_SUSPECTED":
             row = _fabrication_row(c)
             row.item_id = index
             row.citation_id = c.citation_id
             row.context_review = _context_review(item["verdict"], semantic_reviews or [], mask)
             result.rows.append(row)
-            result.findings.append(_fabrication_finding(c, doc))
+            fab_f = _fabrication_finding(c, doc)
+            if is_rep_opp:
+                fab_f.status = VerificationStatus.PARTIALLY_VERIFIED
+                fab_f.severity = Severity.INFO
+                fab_f.evidence_grade = EvidenceGrade.C
+                fab_f.advisory_only = True
+                fab_f.title = f"상대방 원용 인용 참고(반박 문맥): {c.raw_text}"
+            result.findings.append(fab_f)
             continue
 
         statute = c.type in (CitationType.STATUTE, CitationType.ADMIN_RULE)
@@ -820,23 +842,43 @@ async def verify_argument_validity(
         )
 
         if not is_pending_row:
-            result.findings.append(
-                Finding.create(
-                    type=FindingType.LEGAL_ARGUMENT_INVALID,
-                    status=finding_status,
-                    severity=finding_severity,
-                    evidence_grade=EvidenceGrade.B if (contradiction or distinguishable) else EvidenceGrade.C,
-                    title=finding_title,
-                    detail=legal_reason,
-                    confidence=confidence_score(feats),
-                    confidence_features=feats,
-                    document_id=doc.document_id,
-                    page=c.page,
-                    engine=ENGINE_NAME,
-                    tags=finding_tags,
-                    advisory_only=contradiction or distinguishable,
+            if is_rep_opp:
+                feats["reported_opponent_quote"] = True
+                result.findings.append(
+                    Finding.create(
+                        type=FindingType.LEGAL_ARGUMENT_INVALID,
+                        status=VerificationStatus.PARTIALLY_VERIFIED,
+                        severity=Severity.INFO,
+                        evidence_grade=EvidenceGrade.C,
+                        title=f"상대방 원용 인용 참고(반박 문맥): {c.raw_text}",
+                        detail=legal_reason,
+                        confidence=confidence_score(feats),
+                        confidence_features=feats,
+                        document_id=doc.document_id,
+                        page=c.page,
+                        engine=ENGINE_NAME,
+                        tags=finding_tags,
+                        advisory_only=True,
+                    )
                 )
-            )
+            else:
+                result.findings.append(
+                    Finding.create(
+                        type=FindingType.LEGAL_ARGUMENT_INVALID,
+                        status=finding_status,
+                        severity=finding_severity,
+                        evidence_grade=EvidenceGrade.B if (contradiction or distinguishable) else EvidenceGrade.C,
+                        title=finding_title,
+                        detail=legal_reason,
+                        confidence=confidence_score(feats),
+                        confidence_features=feats,
+                        document_id=doc.document_id,
+                        page=c.page,
+                        engine=ENGINE_NAME,
+                        tags=finding_tags,
+                        advisory_only=contradiction or distinguishable,
+                    )
+                )
 
     # 4. AI 교차검토(참고). 판정·심각도는 바꾸지 않는다.
     can_use_llm = bool(router and external_ai_policy != ExternalAIPolicy.LOCAL_ONLY
