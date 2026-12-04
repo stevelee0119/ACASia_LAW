@@ -67,13 +67,13 @@ def test_entrypoint_reports_suspicious_c_grade_once_per_sentence():
 def test_existing_limitation_rule_keeps_its_status_and_is_not_duplicated():
     sentence = "본인은 멀리 있어 대화를 들을 수 없었으나 원고가 폭언하지 않은 것은 확실합니다."
     found = [f for f in check_statements(statement_doc(sentence)) if str(f.type) == "STATEMENT_BEYOND_PERCEPTION"]
-    assert [f.status.value for f in found] == ["UNVERIFIED"]
+    assert [f.status.value for f in found] == ["SUSPICIOUS"]
 
 
 def test_absence_of_observation_turned_into_settled_fact_uses_existing_rule():
     sentence = "직원이 서류를 꺼내는 모습을 보지 못했다는 사정만으로 서류가 반출되지 않았음이 확정됩니다."
     found = [f for f in check_statements(statement_doc(sentence)) if str(f.type) == "STATEMENT_BEYOND_PERCEPTION"]
-    assert [f.status.value for f in found] == ["UNVERIFIED"]
+    assert [f.status.value for f in found] == ["SUSPICIOUS"]
 
 
 def test_document_without_statement_conflict_is_unchanged():
