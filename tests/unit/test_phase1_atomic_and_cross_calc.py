@@ -30,8 +30,8 @@ def test_phase1_atomic_numbering_gaps_and_continuous_range_pos() -> None:
               text="입증방법\n1. 갑 제1호증 계약서\n2. 갑 제3호증 영수증\n3. 갑 제5호증 통지서")
     ])
     gaps1 = [f for f in check_exhibits(doc1) if f.type == FindingType.EVIDENCE_NUMBERING_GAP]
-    assert len(gaps1) == 2
-    assert {tuple(f.confidence_features["missing"]) for f in gaps1} == {(2,), (4,)}
+    assert len(gaps1) == 1
+    assert gaps1[0].confidence_features["missing"] == [2, 4]
 
     # 양성 2: 연속 제출 선언 내 복수 누락(제2·제3호증) → 개별 Finding 2건
     doc2 = _doc("p1-range", [

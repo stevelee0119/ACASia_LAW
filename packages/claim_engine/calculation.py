@@ -771,12 +771,7 @@ class CalculationEngine:
         calc_findings: List[Finding] = []
         other_findings: List[Finding] = []
         for f in findings:
-            feats = f.confidence_features or {}
-            if (
-                f.type == FindingType.ARITHMETIC_MISMATCH
-                and feats.get("stated")
-                and feats.get("kind") not in ("FORMULA", "QUANTITY_FORMULA")
-            ):
+            if f.type == FindingType.ARITHMETIC_MISMATCH and (f.confidence_features or {}).get("stated"):
                 calc_findings.append(f)
             else:
                 other_findings.append(f)
