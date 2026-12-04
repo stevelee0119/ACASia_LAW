@@ -271,8 +271,17 @@ def _compare_asserted_content(verdict, provision):
     """직접 인용문이 없을 때, 문서가 조문에 대해 풀어 쓴 주장(claim_text)을 조문 본문과 대조한다(v2 R5)."""
     from .provision_content import compare_claim_to_provision
 
+    from .quote_attribution import assess_reported_quote_attribution
+
     citation = verdict.citation
     claim = (citation.attributes or {}).get("claim_text")
+    qa = assess_reported_quote_attribution(
+        citation.context or claim or "",
+        raw_text=citation.raw_text,
+        quoted_text=citation.quoted_text or "",
+    )
+    if qa.get("is_reported_opponent_quote"):
+        verdict.review["quote_attribution"] = qa
     outcome = compare_claim_to_provision(
         claim, provision.get("text") or "",
         numbers_only=(citation.attributes or {}).get("claim_mode") == "PARENTHETICAL_BASIS",
@@ -281,6 +290,11 @@ def _compare_asserted_content(verdict, provision):
     status = outcome["status"]
     verdict.levels["content"] = status
     if status != "CONTRADICTED":
+        return
+    if qa.get("is_reported_opponent_quote"):
+        if verdict.status == VerificationStatus.VERIFIED:
+            verdict.status = VerificationStatus.PARTIALLY_VERIFIED
+        verdict.levels["content"] = "REPORTED_OPPONENT_QUOTE"
         return
     verdict.status = VerificationStatus.CONTRADICTED
     exact_version = verdict.levels.get("temporal") == "VERIFIED"

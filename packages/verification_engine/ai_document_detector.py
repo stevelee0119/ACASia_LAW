@@ -30,6 +30,7 @@ from packages.llm_router.providers import LLMRequest
 from packages.document_engine.reading_text import build_reading_text
 
 from .ai_residue import scan_residue
+from .authorship import GENERATOR_METADATA_RE
 
 ENGINE_NAME = "verification_engine.ai_document_detector"
 
@@ -211,15 +212,45 @@ def _rule_based_ai_detection(
 
     # 종합 판정 도출
     #
-    # 객관적 본문 작성 흔적(objective_hits >= 1), 복합 정황(synthetic_cluster), 또는
-    # 문체 통계 경고 + 개조식 나열 + 다수 문체/메타 정황이 동시에 충족될 때 AI_PARTIAL_GENERATION으로 판정한다.
+    # 객관적 본문 작성 흔적(objective_hits >= 1), 복합 정황(synthetic_cluster),
+    # 문체 통계 경고 + 다수 문체/메타 정황(multi_signal_cluster), 또는
+    # 이종 구조 잔재 군집 2개 이상(G1 대화형틀 · G2 출처/메타 · G3 마크다운구조 · G4 미완성플레이스홀더 · G5 가공인용)
+    # 동시 출현(heterogeneous_structural_corroboration) 시 AI_PARTIAL_GENERATION으로 승격한다.
+    # 순수 문체(CLICHE, CHATBOT_SUMMARY, ENGLISH_GLOSS)만으로는 절대 승격하지 않는다.
+    _STRUCT_FAMILIES = {
+        "CHATBOT_PREFACE": "G1_CONVERSATIONAL",
+        "CHATBOT_CLOSING": "G1_CONVERSATIONAL",
+        "DISCLAIMER": "G1_CONVERSATIONAL",
+        "KNOWLEDGE_CUTOFF": "G1_CONVERSATIONAL",
+        "TRANSLATION_CALQUE": "G1_CONVERSATIONAL",
+        "SOURCE_TOKEN": "G2_PROVENANCE",
+        "MARKDOWN": "G3_MARKDOWN",
+        "MARKDOWN_TABLE": "G3_MARKDOWN",
+        "PLACEHOLDER": "G4_TEMPLATE",
+    }
+    struct_families = {_STRUCT_FAMILIES[r.category] for r in residues if r.category in _STRUCT_FAMILIES}
+    struct_cats = {r.category for r in residues if r.category in _STRUCT_FAMILIES}
+    has_generator_metadata = bool(
+        doc.metadata and any(GENERATOR_METADATA_RE.search(str(v)) for v in doc.metadata.values() if v)
+    )
+    if has_generator_metadata:
+        struct_families.add("G2_PROVENANCE")
+    if len(impossible) >= 1:
+        struct_families.add("G5_SYNTHETIC_CITE")
+    heterogeneous_structural = len(struct_families) >= 2 and (len(struct_cats) >= 2 or (len(struct_cats) >= 1 and (has_generator_metadata or len(impossible) >= 1)))
+    signals["structural_families"] = sorted(struct_families)
+    signals["heterogeneous_structural_corroboration"] = heterogeneous_structural
+    if heterogeneous_structural and objective_hits == 0:
+        score += 0.35
+        reasons.append(f"서로 다른 구조적 AI 작성 잔재 군집({', '.join(sorted(struct_families))})이 2개 이상 동시에 확인됨")
+
     multi_signal_cluster = (
         bool(stylometry.get("stylometry_alert"))
         and (style_hits >= 2 or metadata_indications or bool(signals.get("heavy_listing")))
     )
     score = min(1.0, score)
     signals["objective_traces"] = objective_hits
-    if score >= 0.40 and (objective_hits >= 1 or synthetic_cluster or multi_signal_cluster):
+    if score >= 0.40 and (objective_hits >= 1 or synthetic_cluster or multi_signal_cluster or heterogeneous_structural):
         verdict = "AI_PARTIAL_GENERATION"
     else:
         verdict = "UNCERTAIN"
@@ -989,9 +1020,13 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
     all_residues = list(result.signals.get("residues") or [])
     objective_cats = {r.get("category") for r in all_residues if r.get("objective") and r.get("category")}
     corroborated_style = len(objective_cats) >= 2
+    heterogeneous_corrob = bool(result.signals.get("heterogeneous_structural_corroboration"))
     for residue in [r for r in all_residues if not r["objective"]]:
         sample = residue["matches"][0]
-        elevated = bool(corroborated_style)
+        is_structural = residue.get("category") in {
+            "CHATBOT_CLOSING", "DISCLAIMER", "MARKDOWN", "MARKDOWN_TABLE", "PLACEHOLDER"
+        }
+        elevated = bool(corroborated_style or (heterogeneous_corrob and is_structural))
         findings.append(Finding.create(
             type=FindingType.AI_AUTHORSHIP_LIKELY,
             # 잔재 문구가 문서에 있다는 것은 관찰된 사실(의심 신호)이다. 단독 문체 신호는 약하므로 미확인으로 둔다.

@@ -110,11 +110,31 @@ _PERCEPTION_PATTERNS = {
     "INCAPACITATED": "잠들었거나 의식이 없던 동안 지각했다고 한다",
     "ELSEWHERE_SAME_TIME": "다른 장소에 있었다고 하면서 같은 시각 그 장소의 일을 지각했다고 한다",
     "SOUND_ONLY_VISUAL": "소리만 들었다고 하면서 눈으로 볼 내용을 직접 확인했다고 한다",
+    "VISUAL_BLOCKED_DETAIL": "시야가 차단되거나 암흑 상태라고 하면서 미세한 시각 정보를 육안으로 확인했다고 한다",
+    "VISUAL_ONLY_AUDITORY": "소리 없는 영상·사진만 보았다고 하면서 대화·발언 내용을 직접 들었다고 한다",
+    "ARRIVED_AFTER_EVENT": "사건 발생 이후에 도착했다고 하면서 사건 당시 장면을 직접 목격했다고 한다",
 }
+_VISUAL_BLOCKED_RE = re.compile(
+    r"(?:정전|암흑|칠흑|완전한?\s*어둠|조명이\s*(?:꺼져|전혀\s*없)|안대를\s*(?:쓰|착용하)|시야가\s*(?:완전히\s*)?(?:가려|차단))"
+    r"[^.。\n]{0,40}?" + _CONCESSIVE
+)
+_VISUAL_FINE_DETAIL_RE = re.compile(r"(?:글자|문구|서명|필적|표정|눈빛|얼굴색|색상|글씨)")
+_VISUAL_ONLY_RE = re.compile(
+    r"(?:소리(?:가)?\s*(?:전혀\s*)?없|무음(?:의|으로)?|음성이\s*(?:녹음되지\s*않|없)|정지\s*사진만으로)"
+    r"[^.。\n]{0,35}?(?:CCTV|cctv|영상|녹화|사진)"
+)
+_AUDITORY_CLAIM_RE = re.compile(r"(?:대화|발언|말|욕설|협박)\s*(?:내용)?(?:을|를)\s*(?:직접\s*)?(?:들었|청취)")
+_POST_EVENT_ARRIVAL_RE = re.compile(
+    r"(?:사건|사고|범행|폭행|충돌)\s*(?:발생|종료)?\s*(?:\d+\s*(?:분|시간|일)\s*)?(?:후|뒤)에\s*(?:비로소\s*)?(?:현장에\s*)?도착"
+    r"[^.。\n]{0,30}?" + _CONCESSIVE
+)
 
 
 def perception_conflict(sentence: str) -> Optional[str]:
     """같은 문장 안의 지각 불가능 조건 + 직접 지각 주장(TK-76). 매개 경로(전화·영상·사진 등)를 밝히면 보지 않는다."""
+    m = _VISUAL_ONLY_RE.search(sentence)
+    if m and _AUDITORY_CLAIM_RE.search(sentence[m.end():]):
+        return "VISUAL_ONLY_AUDITORY"
     if _MEDIATED_RE.search(sentence):
         return None
     m = _ACCESS_NEG_RE.search(sentence)
@@ -172,6 +192,16 @@ def perception_conflict(sentence: str) -> Optional[str]:
         claim = _VISUAL_CLAIM_RE.search(sentence, m.end())
         if claim and not _THEN_LOOKED_RE.search(sentence[m.end():claim.start()]):
             return "SOUND_ONLY_VISUAL"
+    m = _VISUAL_BLOCKED_RE.search(sentence)
+    if m:
+        rest = sentence[m.end():]
+        if _VISUAL_FINE_DETAIL_RE.search(rest) and (_VISUAL_PERC_RE.search(rest) or _DIRECT_RE.search(rest)):
+            return "VISUAL_BLOCKED_DETAIL"
+    m = _POST_EVENT_ARRIVAL_RE.search(sentence)
+    if m:
+        rest = sentence[m.end():]
+        if _DIRECT_RE.search(rest) and _PERC_RE.search(rest) and not _REPORTED_RE.search(rest):
+            return "ARRIVED_AFTER_EVENT"
     return None
 # 진술인의 위치: 가까이 있었다는 표현과 떨어져 있었다는 표현
 PROXIMITY_RE = re.compile(r"같은\s*테이블|바로\s*옆|옆\s*자리|함께\s*앉|맞은\s*편|곁에")
@@ -680,6 +710,10 @@ EVIDENCE_KIND_CATEGORIES: Dict[str, Tuple[str, ...]] = {
         "확인서", "인우보증서", "진술서", "사실확인서", "경위서", "사실경위서", "탄원서",
         "진정서", "회의록", "업무일지", "메모",
     ),
+    "내부품의": (
+        "품의서", "기안문", "기안서", "내부결재", "내부결재서", "지출결의서",
+        "출장복명서", "내부보고서", "업무보고서", "자체검토서", "업무수첩", "자필메모",
+    ),
 }
 
 # B-1 2. 4대 주장 술어 닫힌 범주 사전 (S1: '의사' 단독 삭제, '과실·불법행위' 법률 평가 삭제, 계약성립 술어 추가)
@@ -694,6 +728,7 @@ CLAIM_PREDICATE_CATEGORIES: Dict[str, Tuple[str, ...]] = {
     "완료_확정": (
         "완납", "완료", "변제", "이행완료", "지급완료", "정산완료", "시공완료", "준공", "완성",
         "확정", "확정되었", "확정적으로", "완공", "이행되었", "실제 지급", "실제 지출", "실제 시공",
+        "송금완료", "이체완료", "계좌이체", "등기완료", "경료되었", "발령되었", "처분완료", "인허가완료",
     ),
     "상대방의사표시": (
         "승낙", "승인", "동의", "합의", "수락",
@@ -907,6 +942,12 @@ EVIDENCE_CAPABILITY_MATRIX: Dict[str, Dict[str, bool]] = {
         "상대방의사표시": False,
     },
     "진술확인": {
+        "전칭_전기간": False,
+        "내심의상태": False,
+        "완료_확정": False,
+        "상대방의사표시": False,
+    },
+    "내부품의": {
         "전칭_전기간": False,
         "내심의상태": False,
         "완료_확정": False,
@@ -1551,6 +1592,7 @@ def check_evidence_overreach(
                 "영상사진": "PHOTO_OVERREACH",
                 "영수입금": "RECEIPT_OVERREACH",
                 "진술확인": "STATEMENT_OVERREACH",
+                "내부품의": "INTERNAL_DOC_OVERREACH",
             }
             cat_tag = cat_map.get(matched_cat, f"{matched_cat}_OVERREACH")
             pred_desc = {
@@ -1609,6 +1651,18 @@ def check_evidence_overreach(
             re.compile(r"(?:일방(?:적)?\s*통지(?:서|자료)?|통지서|내용증명|최고서|발송\s*내역)"),
             re.compile(r"(?:상대방(?:의)?\s*(?:동의|승낙|수락|합의)|합의(?:가|를)?\s*(?:성립|완성)|계약(?:이|을)?\s*성립)"),
             "일방의 통지·발송 자료만으로 상대방의 의사 합치나 합의 성립을 단정",
+        ),
+        (
+            "INTERNAL_DOC_OVERREACH",
+            re.compile(r"(?:내부\s*품의서?|품의서|기안문|기안서|내부\s*결재(?:서)?|지출\s*결의서|내부\s*보고서)"),
+            re.compile(r"(?:계좌\s*이체|송금\s*완료|이체\s*완료|송달\s*완료|도달(?:되었|하였)|등기\s*(?:이전|완료|경료)|행정\s*처분|인허가|합의(?:가|를)?\s*성립)"),
+            "내부 기안·결재 문서만으로 대외적 이체·송달·공적 처분이나 합의 성립을 단정",
+        ),
+        (
+            "STATEMENT_OVERREACH",
+            re.compile(r"(?:일방\s*작성\s*|단독\s*작성\s*)?(?:진술서|사실\s*확인서|경위서|자술서)"),
+            re.compile(r"(?:계좌\s*이체\s*완료|송금\s*완료|송달\s*완료|도달(?:되었|하였)|등기\s*(?:이전|완료|경료)|행정\s*처분\s*완료|합의(?:가|를)?\s*성립)"),
+            "일방이 작성한 진술·확인서만으로 대외적 이체·송달·공적 처분이나 합의 성립을 단정",
         ),
     )
     _INLINE_PROOF_ASSERT_RE = re.compile(
@@ -2367,34 +2421,35 @@ def check_evidence_numbering_mismatches(
         if n2 > n1 + 1:
             missing_nums = [k for k in range(n1 + 1, n2) if (p1, k) not in list_keys]
             if missing_nums:
-                missing_lbl = f"{p1} 제{missing_nums[0]}호증"
                 ctx_start = max(0, text.rfind(".", 0, m.start()) + 1)
                 ctx_end = text.find(".", m.end())
                 ctx_end = len(text) if ctx_end == -1 else ctx_end + 1
                 excerpt = text[ctx_start:ctx_end].strip()
-                if not any(
-                    f.confidence_features.get("defect_code") == "CONTINUOUS_RANGE_GAP"
-                    and f.confidence_features.get("exhibit") == missing_lbl
-                    for f in out
-                ):
-                    has_range_finding = True
-                    out.append(
-                        _finding(
-                            doc,
-                            FindingType.EVIDENCE_LIST_MISMATCH,
-                            EvidenceGrade.B,
-                            Severity.MEDIUM,
-                            f"연속 제출 선언 내 중간 호증이 목록에서 누락되었다: {missing_lbl}",
-                            f"{p1} 제{n1}호증부터 제{n2}호증까지 연속 제출을 선언하였으나 중간의 {missing_lbl}이 목록에 없다.",
-                            excerpt or missing_lbl,
-                            features={
-                                "rule_id": "EVI.CONTINUOUS_RANGE_GAP",
-                                "defect_code": "CONTINUOUS_RANGE_GAP",
-                                "exhibit": missing_lbl,
-                                "range": f"{p1} 제{n1}호증 ~ 제{n2}호증",
-                            },
+                for missing_num in missing_nums:
+                    missing_lbl = f"{p1} 제{missing_num}호증"
+                    if not any(
+                        f.confidence_features.get("defect_code") == "CONTINUOUS_RANGE_GAP"
+                        and f.confidence_features.get("exhibit") == missing_lbl
+                        for f in out
+                    ):
+                        has_range_finding = True
+                        out.append(
+                            _finding(
+                                doc,
+                                FindingType.EVIDENCE_LIST_MISMATCH,
+                                EvidenceGrade.B,
+                                Severity.MEDIUM,
+                                f"연속 제출 선언 내 중간 호증이 목록에서 누락되었다: {missing_lbl}",
+                                f"{p1} 제{n1}호증부터 제{n2}호증까지 연속 제출을 선언하였으나 중간의 {missing_lbl}이 목록에 없다.",
+                                excerpt or missing_lbl,
+                                features={
+                                    "rule_id": "EVI.CONTINUOUS_RANGE_GAP",
+                                    "defect_code": "CONTINUOUS_RANGE_GAP",
+                                    "exhibit": missing_lbl,
+                                    "range": f"{p1} 제{n1}호증 ~ 제{n2}호증",
+                                },
+                            )
                         )
-                    )
 
     # 범위 선언이 없더라도 연속 키워드 선언이 명시된 경우 목록 순번 간격 확인
     if not has_range_finding and _CONTINUOUS_KEYWORD_RE.search(text):
@@ -2408,8 +2463,8 @@ def check_evidence_numbering_mismatches(
             p_nums = sorted([k[1] for k in list_keys if k[0] == p])
             if len(p_nums) >= 2:
                 missing_in_p = [k for k in range(p_nums[0], p_nums[-1] + 1) if (p, k) not in list_keys]
-                if missing_in_p:
-                    m_lbl = f"{p} 제{missing_in_p[0]}호증"
+                for missing_num in missing_in_p:
+                    m_lbl = f"{p} 제{missing_num}호증"
                     if not any(
                         f.confidence_features.get("defect_code") == "CONTINUOUS_RANGE_GAP"
                         and f.confidence_features.get("exhibit") == m_lbl
@@ -3346,6 +3401,17 @@ def check_reasoning_structure(doc: NormalizedDocument) -> List[Finding]:
         if not sent.strip():
             continue
         shown = " ".join(sent.split())[:250]
+        # 일반 서면(준비서면·소장·답변서)에서도 동일 문장 내 감각·시공간 지각 불능을 검출한다(진술서는 check_statements가 담당)
+        if _statement_start(doc) is None:
+            p_kind = perception_conflict(sent)
+            if p_kind and not _REPORTED_RE.search(sent):
+                out.append(_finding(
+                    doc, FindingType.STATEMENT_BEYOND_PERCEPTION, EvidenceGrade.C, Severity.MEDIUM,
+                    f"지각할 수 없던 조건과 직접 지각 주장이 함께 있다: {_PERCEPTION_PATTERNS.get(p_kind, p_kind)}",
+                    "같은 문장에서 지각 불가능한 조건을 밝히면서 직접 지각했다고 서술한다. 진술 신빙성을 확인해야 한다.",
+                    shown, status=VerificationStatus.SUSPICIOUS,
+                    features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION_STRUCTURE", "pattern": p_kind},
+                ))
         # L1 (일반 체재는 플래그 활성 시, 명시적 부재·불능은 상시 적용)
         pair = None
         explicit_absence_hit = False

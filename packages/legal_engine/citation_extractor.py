@@ -1569,7 +1569,7 @@ def extract_citations(doc: NormalizedDocument) -> List[Citation]:
 
     ensure_running_heads(doc)
     meta_ids = meta_checklist_block_ids(doc)
-    reading = build_reading_text(doc)
+    reading = build_reading_text(doc, normalize_ocr_tokens=True)
     out: List[Citation] = []
     seen: set = set()
     quotes_seen: dict = {}

@@ -26,7 +26,8 @@ ENGINE_NAME = "verification_engine.authorship"
 
 # Editable AI tool labels, not verified provenance or signatures.
 GENERATOR_METADATA_RE = re.compile(
-    r"(chatgpt|openai|gpt-[45]|claude|anthropic|gemini|bard|copilot|llama|mistral|"
+    r"(chatgpt|openai|gpt-(?:3\.5|4o?|[456])|\bo[134]\b|claude|anthropic|gemini|bard|copilot|"
+    r"perplexity|wrtn|뤼튼|clova|hyperclova|deepseek|grok|llama|mistral|"
     r"stable\s*diffusion|midjourney)",
     re.IGNORECASE,
 )
