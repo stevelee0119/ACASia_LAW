@@ -1047,3 +1047,67 @@ def reset_ocr_adapter() -> None:
     _adapter = None
 
 
+_OCR_GLYPH_MAP = str.maketrans({
+    "O": "0", "o": "0", "Q": "0", "D": "0",
+    "I": "1", "l": "1", "|": "1",
+    "Z": "2", "z": "2",
+    "S": "5", "s": "5",
+    "B": "8",
+})
+_OCR_DATE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"([12][0-9OoQDlI|]{3})(\s*[.\-년]\s*)([0-9OoQDlI|]{1,2})(\s*[.\-월]\s*)([0-9OoQDlI|SsBZz]{1,2})"
+    r"(?=(?:\s*[.,일])?(?![A-Za-z0-9]))"
+)
+_OCR_CASE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"([12][0-9OoQDlI|]{3}|[0-9OoQDlI|]{2})(\s*)(헌[가-힣]|[가-힣]{1,3})(\s*)([0-9OoQDlI|SsBZz]{1,6})"
+    r"(?=\s*(?:판결|결정|명령|선고|자\b|전원합의체|사건)|\b)"
+)
+_OCR_ARTICLE_TOKEN_RE = re.compile(
+    r"(제\s*)([0-9OoQDlI|SsBZz]{1,4})(\s*(?:조|항|호))(?:\s*(의\s*)([0-9OoQDlI|SsBZz]{1,3}))?"
+)
+
+
+def _has_digit(s: str) -> bool:
+    return any(ch.isdigit() for ch in s)
+
+
+def normalize_ocr_legal_tokens(text: str) -> Tuple[str, List[Tuple[str, str, int, int]]]:
+    """OCR 레이어 전용 길이 불변 문맥 치환(날짜·사건번호·조문번호).
+
+    일반 영문자·식별자는 건드리지 않고, 한국 법률 문맥 틀(날짜/사건번호/제N조) 내부의
+    숫자 혼동 글리프만 1:1 치환하여 span 오프셋을 100% 보존한다.
+    """
+    if not text:
+        return text, []
+    chars = list(text)
+    changes: List[Tuple[str, str, int, int]] = []
+
+    def _apply_span(start: int, end: int) -> None:
+        orig = "".join(chars[start:end])
+        fixed = orig.translate(_OCR_GLYPH_MAP)
+        if fixed != orig:
+            chars[start:end] = list(fixed)
+            changes.append((orig, fixed, start, end))
+
+    for m in _OCR_DATE_TOKEN_RE.finditer(text):
+        y, m_s, d = m.group(1), m.group(3), m.group(5)
+        if _has_digit(y) or _has_digit(m_s) or _has_digit(d):
+            for g in (1, 3, 5):
+                _apply_span(m.start(g), m.end(g))
+
+    for m in _OCR_CASE_TOKEN_RE.finditer(text):
+        yr, ser = m.group(1), m.group(5)
+        if _has_digit(yr) or _has_digit(ser):
+            _apply_span(m.start(1), m.end(1))
+            _apply_span(m.start(5), m.end(5))
+
+    for m in _OCR_ARTICLE_TOKEN_RE.finditer(text):
+        _apply_span(m.start(2), m.end(2))
+        if m.group(5) is not None:
+            _apply_span(m.start(5), m.end(5))
+
+    return "".join(chars), changes
+
+

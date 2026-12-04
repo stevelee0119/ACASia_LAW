@@ -264,11 +264,20 @@ def _word_wrap_pages(blocks: List[Block], pages: Dict[int, Any], right_edges: Di
     return {page for page, count in counts.items() if count >= 2 and page not in mid_word}
 
 
-def build_reading_text(doc: NormalizedDocument, blocks: Optional[Iterable[Block]] = None) -> ReadingText:
+def build_reading_text(
+    doc: NormalizedDocument,
+    blocks: Optional[Iterable[Block]] = None,
+    *,
+    normalize_ocr_tokens: bool = False,
+) -> ReadingText:
     """본문 블록(표·머리글 제외)을 읽는 순서대로 이어 하나의 본문으로 만든다."""
+    from .ocr import normalize_ocr_legal_tokens
+
     chosen = list(blocks) if blocks is not None else [
         b for b in doc.body_blocks() if b.block_type not in ("table", "table_line", RUNNING_HEAD)]
     pages = {p.page_number: p for p in doc.pages}
+    _raw_ocr_pages = (getattr(doc, "structure", None) or {}).get("ocr_pages")
+    ocr_pages = set(_raw_ocr_pages) if isinstance(_raw_ocr_pages, (list, tuple, set)) else set()
     right_edges = _right_edges(chosen, pages)
     # 왼쪽 맞춤 쪽: 오른쪽 끝에 닿지 않은 채 다음 어절이 넘어간 줄이 2번 이상이면 그 쪽은 어절 단위로 줄을 바꾼다.
     # 그런 쪽에서는 오른쪽 끝까지 찬 줄도 어절 경계에서 끊긴 것이므로 공백으로 잇는다.
@@ -282,6 +291,8 @@ def build_reading_text(doc: NormalizedDocument, blocks: Optional[Iterable[Block]
         # 줄바꿈 없는 공백(U+00A0 등)은 같은 길이의 일반 공백으로 바꾼다(위치표는 그대로). PDF 서면은 단어 사이를
         # NBSP로 채우는 경우가 많아, 그대로 두면 법령명·재판유형 같은 같은 말이 서로 다르게 비교된다.
         text = _normalize_spaces((block.text or "").strip())
+        if normalize_ocr_tokens and (getattr(block, "source_layer", None) == "ocr_layer" or block.page in ocr_pages):
+            text, _ = normalize_ocr_legal_tokens(text)
         if not text:
             continue
         if previous is not None:

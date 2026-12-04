@@ -517,16 +517,33 @@ def verify_fact_triples(
                 )
             )
 
-    # 2. 동일 대상의 인과 단계 선후 역전 (DRAFT <= SEND <= RECEIVE, CONTRACT <= TERMINATE, WORK_START <= WORK_END)
+    # 2. 동일 대상의 인과 단계 선후 역전 (DRAFT <= SEND <= RECEIVE, CONTRACT <= TERMINATE, WORK_START <= WORK_END 등)
+    # 괄호 약칭('매매계약(이하 '이 사건 계약')') 및 지시어('이 사건 계약') 바인딩 (AUTHOR/사실 진술 한정)
+    alias_to_canonical: Dict[str, str] = {}
+    _ALIAS_DEF_RE = re.compile(
+        r"(?P<base>[가-힣]{2,12}(?:계약|합의|약정|통지|처분|사건))\s*\(\s*이하\s*['\"‘“]?(?P<alias>[^'\"’”)\n]{2,18})['\"’”]?(?:\s*이라\s*한다)?\s*\)"
+    )
+    for t in active_all:
+        for m_al in _ALIAS_DEF_RE.finditer(t.excerpt or ""):
+            alias_clean = re.sub(r"^(?:이\s*사건|본건|위|해당|동)\s+", "", m_al.group("alias").strip())
+            base_clean = m_al.group("base").strip()
+            if alias_clean and base_clean:
+                alias_to_canonical[alias_clean] = base_clean
+
     by_target: Dict[str, List[FactTriple]] = defaultdict(list)
     for t in active_all:
         if t.target_object and t.date_iso and not t.is_partial_or_mod:
-            by_target[t.target_object].append(t)
+            canon_target = alias_to_canonical.get(t.target_object, t.target_object)
+            by_target[canon_target].append(t)
 
     _CAUSAL_PAIRS = (
         ("DRAFT", "SEND"),
         ("SEND", "RECEIVE"),
         ("CONTRACT", "TERMINATE"),
+        ("CONTRACT", "PAY"),
+        ("CONTRACT", "DELIVER"),
+        ("CONTRACT", "SUBMIT"),
+        ("OCCUR", "SUBMIT"),
         ("WORK_START", "WORK_END"),
     )
     for target, group in by_target.items():

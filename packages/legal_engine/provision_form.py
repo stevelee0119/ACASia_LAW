@@ -20,7 +20,7 @@ BASIS = "법제처 「법령 입안·심사 기준」(가지번호는 조·호�
 
 
 def provision_form_findings(doc: NormalizedDocument) -> List[Finding]:
-    text = build_reading_text(doc).text
+    text = build_reading_text(doc, normalize_ocr_tokens=True).text
     out: List[Finding] = []
     seen = set()
     for violation in provision_form_violations(text):
