@@ -227,7 +227,7 @@ def interest_formula_findings(doc: NormalizedDocument) -> List[Finding]:
                             doc,
                             "CALC.INTEREST_MISMATCH",
                             f"이자 산식 계산 오류: 기재 {stated:,}원 (정산 범위 {low:,}~{high:,}원)",
-                            f"원금 {p:,}원 × 연 {rate}% × {days}일 ÷ {denom}일 계산값({low:,}~{high:,}원)과 기재액({stated:,}원)이 맞지 않는다.",
+                            f"원금 {p:,}원 × 연 {rate}% × {days}일 ÷ {denom}일 계산값({low:,}~{high:,}원)과 기재액({stated:,}원)이 불일치한다.",
                             stated, low, high, block.block_id, block.page, m.group(0),
                         )
                     )
