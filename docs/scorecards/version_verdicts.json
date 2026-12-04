@@ -956,5 +956,36 @@
   "decided_by": "Claude Code 평가 세션",
   "decided_at": "2026-11-28",
   "from": "0.31.0"
+ },
+ {
+  "version": "0.32.0",
+  "level": "minor",
+  "basis": [
+   "added",
+   "fixed"
+  ],
+  "measured_commit": "b9532f6",
+  "conditions": {
+   "network": false,
+   "os": "Linux",
+   "python": "3.11",
+   "tesseract": "5.3.4 / 5.5.0",
+   "baseline_commit": "5626ecb75620a87efd433a995873924ef26bb13d",
+   "scoring": "scripts/scorecard.py(dev 89.7, holdout 87.5) 및 scripts/retired_compare.py(56.5/54.6/63.8/59.4/55.7), PR #478·#479·#480 필수 CI 전수 통과."
+  },
+  "evidence": {
+   "M1": "dev 89.7(v2 47/56, 83.9%), holdout 87.5(v2 45/54, 83.3%)(0.31.1과 동일); 확인 오탐·A등급 오탐 0, 인젝션 방어 유지. 회귀 0.",
+   "M2": "격리 봉인 세트 원격 VM 미보유로 NOT_MEASURED(배포 후 온라인 점검 시행).",
+   "M3": "은퇴 5세트 평균 58.00(56.5/54.6/63.8/59.4/55.7, 전 세트 오탐 0·A등급 0·후퇴 0, sealed_20261008b 미판정 17→16).",
+   "M4": "포함 PR #478(Phase 1: 복합 결함 원자 분해 및 표↔본문·이자/지체상금/변제충당 검산 interest_formulas.py·table_formulas.py), #479(Phase 2: 관형절/지시어·EVI-LOGIC/OVR, OCR 문맥 정규화, TK-256 상대방 전언 귀속 오탐 방지), #480(Phase 3: 오프라인 법령·사건번호 불변식 및 AIGEN 이종 다중 구조 교차 승격).",
+   "CI": "PR #478·#479·#480 전량 필수 CI(점수 하락 게이트, 평가 세트 문구 대조, 은퇴 세트 비교, CodeQL 새 경고 0건, Docker OCR readiness, SQLite, PostgreSQL, Redis) 통과.",
+   "open_p1_regression": 0,
+   "unmeasured": "격리 봉인 세트, 배포 후 운영 온라인 실측(TK-256 N5 재현 해소 및 Phase 1~3 온라인 효과).",
+   "record": "docs/scorecards/release_0320_candidate_20261204.md"
+  },
+  "rer": 0.0,
+  "decided_by": "Antigravity 평가 세션 (/aegis-autonomous-releasing)",
+  "decided_at": "2026-12-04",
+  "from": "0.31.1"
  }
 ]
