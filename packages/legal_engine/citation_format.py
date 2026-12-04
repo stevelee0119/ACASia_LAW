@@ -105,7 +105,7 @@ def _court_code_violations(citation: Any, code: str, year: int,
     constitutional = table.get("constitutional_codes") or {}
     if written == "헌법재판소" and constitutional and code not in constitutional:
         # 헌법재판소 사건은 「헌법재판소 사건의 접수에 관한 규칙」 제8조 제3항의 부호(헌가·헌나·…)만 쓴다. 민사·형사 일반 부호가
-        # 사건부호표에 없더라도(unknown) 헌법재판소 표시와 '헌' 부호가 아닌 조합은 이 규칙만으로 성립할 수 없다.
+        # 사건부호표에 없더라도(unknown) 헌법재판소 표시와 '헌' 부호가 아닌 조합은 이 규칙만으로 성립이 불가능하다.
         basis = table.get("constitutional_source") or {}
         return [_with_actual_court({
             "rule_id": "FMT.COURT_CODE_MISMATCH", "field": "court", "value": f"{citation.court} {code}",
@@ -251,7 +251,7 @@ def format_violations(citation: Any, *, today: Optional[date] = None,
         if full_year < min_year or (decided and decided.year < min_year):
             out.append({
                 "rule_id": "FMT.BEFORE_COURT_ESTABLISHED", "kind": "YEAR", "field": "case_number", "value": year,
-                "reason": f"{est_label} 이전 시점({full_year if full_year < min_year else decided.year}년)의 재판·사건번호는 성립할 수 없다",
+                "reason": f"{est_label} 이전 시점({full_year if full_year < min_year else decided.year}년)의 재판·사건번호는 성립이 불가능하다",
             })
     if decided and decided.year < full_year and not confirmed:
         out.append({"rule_id": "FMT.DECIDED_BEFORE_FILED", "kind": "YEAR", "field": "date", "value": written,
