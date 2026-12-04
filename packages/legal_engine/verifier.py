@@ -213,8 +213,15 @@ class LegalVerifier:
             else:
                 verdict = CitationVerdict(citation, VerificationStatus.SKIPPED)
                 verdict.notes.append("이 인용 유형의 공식 원문 검증 어댑터는 아직 지원하지 않습니다")
-            # 형식상 성립할 수 없는 표기는 DB 조회 결과와 무관하게 확정한다(v2 Phase 2).
-            violations = format_violations(citation, official_record=verdict.official_record)
+            _filing_raw = (citation.attributes or {}).get("filing_date")
+            _filing_dt = None
+            if isinstance(_filing_raw, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", _filing_raw):
+                _y, _m, _d = (int(x) for x in _filing_raw.split("-"))
+                try:
+                    _filing_dt = date(_y, _m, _d)
+                except ValueError:
+                    _filing_dt = None
+            violations = format_violations(citation, official_record=verdict.official_record, filing_date=_filing_dt)
             if violations:
                 # 번호 형식만 본 이전 판단(B등급)은 이 확정 판정(A등급)에 흡수한다.
                 verdict.findings = [f for f in verdict.findings
@@ -1017,17 +1024,16 @@ class LegalVerifier:
                                             incident_date=incident_date, current_date=current_date)
             _clear_range_exceeded = range_error is not None
             if verdict.status == VerificationStatus.UNVERIFIED and (form_impossible or _clear_range_exceeded):
-                if form_impossible:
-                    verdict.status = VerificationStatus.CONTRADICTED
+                verdict.status = VerificationStatus.CONTRADICTED
                 rule_id = form_impossible[0]["rule_id"] if form_impossible else range_error["rule_id"]
                 detail_msg = form_impossible[0]["reason"] if form_impossible else range_error["message"]
                 feats = {"deterministic_rule": True, "statute_range_exceeded": bool(range_error), "rule_id": rule_id}
                 verdict.findings.append(
                     Finding.create(
                         type=FindingType.LAW_CITATION_ERROR,
-                        status=VerificationStatus.CONTRADICTED if form_impossible else VerificationStatus.NOT_FOUND,
+                        status=VerificationStatus.CONTRADICTED,
                         severity=Severity.HIGH,
-                        evidence_grade=EvidenceGrade.B,
+                        evidence_grade=EvidenceGrade.A if form_impossible else EvidenceGrade.B,
                         title=f"법령 조문 범위·형식 성립 불가: {citation.raw_text}",
                         detail=detail_msg,
                         confidence=confidence_score(feats),
@@ -1056,7 +1062,7 @@ class LegalVerifier:
         if response.status != AdapterStatus.READY:
             _outage_statuses = (AdapterStatus.TIMEOUT, AdapterStatus.RATE_LIMITED, AdapterStatus.ERROR)
             if form_impossible or (range_error is not None and response.status not in _outage_statuses):
-                verdict.status = VerificationStatus.CONTRADICTED if form_impossible else VerificationStatus.NOT_FOUND
+                verdict.status = VerificationStatus.CONTRADICTED
                 rule_id = form_impossible[0]["rule_id"] if form_impossible else range_error["rule_id"]
                 detail_msg = form_impossible[0]["reason"] if form_impossible else range_error["message"]
                 feats = {"deterministic_rule": True, "statute_range_exceeded": bool(range_error), "rule_id": rule_id}
@@ -1065,7 +1071,7 @@ class LegalVerifier:
                         type=FindingType.LAW_CITATION_ERROR,
                         status=verdict.status,
                         severity=Severity.HIGH,
-                        evidence_grade=EvidenceGrade.B,
+                        evidence_grade=EvidenceGrade.A if form_impossible else EvidenceGrade.B,
                         title=f"법령 조문 범위·형식 성립 불가: {citation.raw_text}",
                         detail=detail_msg,
                         confidence=confidence_score(feats),

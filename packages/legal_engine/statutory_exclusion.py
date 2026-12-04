@@ -21,7 +21,8 @@ from .polarity import (ASSERTED, polarity, CLAUSE_BREAK_RE, NEGATION_RE, OPPONEN
 TARGET_RE = re.compile(
     r"소멸\s*시효|제척\s*기간|제소\s*기간|불변\s*기간|법정\s*기간|"
     r"(?:법률상|법률이\s*정한|법정)\s*(?:성립\s*)?요건|"
-    r"(?:면책|책임\s*한도|한도)\s*규정"
+    r"(?:면책|책임\s*한도|한도)\s*규정|"
+    r"(?:강행\s*규정|편면적\s*강행\s*규정|최고\s*이자율\s*(?:제한|규정)|임차인\s*보호\s*규정)"
 )
 TARGET_ROLE_RE = re.compile(
     r"\s*(?:규정|제도)?\s*(?:의\s*적용)?\s*[이가은는을를](?=\s|$)"
