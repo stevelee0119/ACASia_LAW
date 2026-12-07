@@ -25,11 +25,11 @@ jobs:
       PYTHONHASHSEED: "0"
       LV_CANONICAL_CHART: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
           token: ${{ secrets.README_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: 성능 그래프 고정 렌더러 준비

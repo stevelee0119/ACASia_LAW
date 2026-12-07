@@ -59,9 +59,9 @@ jobs:
       LV_REQUIRE_AUDIT_TRIGGER: "1"
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -127,9 +127,9 @@ jobs:
       LV_REQUIRE_AUDIT_TRIGGER: "1"
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -189,7 +189,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Build production image and verify OCR
         run: docker build --tag acas-law-ocr-check --file docker/Dockerfile .
       - name: Verify OCR as production user without network
