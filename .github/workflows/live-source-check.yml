@@ -58,9 +58,9 @@ jobs:
       LV_PSEUDONYM_SECRET: live-check-only
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -79,7 +79,7 @@ jobs:
 
       - name: 결과 아티팩트 업로드
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: live-source-check
           path: live-source-check.json
