@@ -16,7 +16,7 @@
 | `LV_RAG_ANTHROPIC_THINKING` | `adaptive` | 사고를 끄지 않는다 |
 | `LV_RAG_UNLIMITED_OUTPUT` / `LV_LLM_MAX_OUTPUT_TOKENS` | `1` / `128000` | 출력 한도 미적용(2026-12-12 사용자 지시 "측정 중에는 사고 수준을 낮추지 않고 출력 한도가 적용되지 않도록 해"). OpenAI·Gemini는 한도 값을 보내지 않아 모델 최대치, Anthropic은 필수 값이라 모델 최대 출력 128,000을 보낸다. 전역 상한은 예산 예약이 막지 않게 같은 값으로 올린다. 비교 측정에서는 사고 수준을 낮추거나 빼는 재시도를 하지 않는다 |
 | `LV_RAG_LLM_TIMEOUT_SECONDS` | `1800` | 긴 사고가 대기 시간 초과로 끊기지 않게 한다 |
-| `LV_RAG_UNIFORM_PROFILE` | `1` | 모든 공급자에 같은 한국어 법률 검토 지시문 |
+| `LV_RAG_UNIFORM_PROFILE` | `1` | ~~모든 공급자에 같은 한국어 법률 검토 지시문~~ **정정(2026-12-12 측정 중): 적용하지 않음.** 운영 `korean_law_review_profile=False`라 어느 공급자도 한국어 지시문을 받지 않아 효과가 없고, 운영과 같은 조건을 유지하려고 켜지 않았다. [결과 4절](rag_model_measurement_20261212.md) |
 | `LV_RAG_CLAIM_BUDGET_SECONDS` / `LV_RAG_CLAIM_BUDGET_USD` | `1800` / `20` | 주장 대조 단계 예산(240초·$1)이 모델 속도·단가 차이로 대조 범위를 다르게 자르지 않게 한다 |
 
 - 각 모델 3회. 모델 사이에는 `LV_RAG_PROVIDER`·`LV_RAG_MODEL`만 바꾼다.
