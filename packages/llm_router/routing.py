@@ -44,6 +44,9 @@ def task_provider(provider, role, request, settings):
     return selected
 
 
+_RAG_OVERRIDES: dict = {}
+
+
 GEMINI_LEVELS = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH", "xhigh": "XHIGH", "max": "XHIGH"}
 
 
@@ -54,9 +57,15 @@ def rag_provider_override(provider, request, settings):
     model = getattr(settings, "rag_model", "")
     if (model and provider.name == getattr(settings, "rag_provider", "")
             and type(provider) in PROVIDER_CLASSES.values() and model != provider.config.model):
-        selected = copy(provider)
-        selected.config = replace(provider.config, model=model)
-        provider = selected
+        # 같은 공급자·모델에는 같은 사본을 쓴다(모델이 temperature를 거절한 상태 등을 호출 사이에 유지).
+        key = (id(provider), model)
+        cached = _RAG_OVERRIDES.get(key)
+        if cached is None or cached[0] is not provider:
+            selected = copy(provider)
+            selected.config = replace(provider.config, model=model)
+            _RAG_OVERRIDES[key] = (provider, selected)
+            cached = _RAG_OVERRIDES[key]
+        provider = cached[1]
     effort = getattr(settings, "rag_effort", "")
     if effort and provider.name == "gemini":
         request = replace(request, metadata={**(request.metadata or {}), "thinking_level": GEMINI_LEVELS[effort]})

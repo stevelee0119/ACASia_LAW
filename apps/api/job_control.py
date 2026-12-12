@@ -130,7 +130,10 @@ def execution_settings_snapshot():
             "ocr_psm", "ocr_dpi", "ocr_min_confidence", "ocr_max_pages", "ocr_timeout_seconds", "independent_ocr_pages",
             "independent_ocr_mode", "seal_meta_message_content", "allow_sealed_reveal",
             "rag_drive_folder_id", "rag_sync_seconds", "rag_max_files", "rag_download_mb",
-            "rag_inventory_max_files", "rag_metadata_first")},
+            "rag_inventory_max_files", "rag_metadata_first",
+            # TK-258: RAG 비교 측정 설정. 대기열 작업이 제출 때와 다른 설정으로 돌지 않게 함께 고정한다.
+            "rag_provider", "rag_model", "rag_effort", "rag_anthropic_thinking", "rag_uniform_profile",
+            "rag_max_tokens", "rag_llm_timeout_seconds")},
     }
 
 

@@ -20,6 +20,14 @@ def is_rag_request(request) -> bool:
     return (getattr(request, "metadata", None) or {}).get("stage") in RAG_STAGES
 
 
+def rag_comparison(settings, request) -> bool:
+    """TK-258: RAG 요청이고 비교 측정 설정(공급자·모델·effort 중 하나)이 켜져 있다.
+
+    이때는 설정한 사고 수준을 조용히 바꾸거나 출력 한도를 넘겨 다시 부르지 않는다(공정 비교).
+    """
+    return is_rag_request(request) and any(getattr(settings, name, "") for name in ("rag_provider", "rag_model", "rag_effort"))
+
+
 def rag_timeout(settings, request) -> float:
     """TK-258: RAG 대조 호출에 따로 정한 응답 대기 상한(초). 없으면 0(호출자 기본값 사용)."""
     return float(getattr(settings, "rag_llm_timeout_seconds", 0) or 0) if is_rag_request(request) else 0.0
@@ -422,6 +430,9 @@ class GeminiProvider(LLMProvider):
         started = time.time()
         url = f"{self.config.base_url}/models/{self.config.model}:generateContent"
         quirks = self._quirks.setdefault(self.config.model, set())
+        if rag_comparison(self.settings, request):
+            # TK-258: 다른 호출이 남긴 '사고 설정 거절' 기록으로 설정한 사고 수준을 빼지 않는다(이 호출에만 쓰는 사본).
+            quirks = {q for q in quirks if not q.startswith("no_thinking")}
 
         def body() -> Dict[str, Any]:
             gen_cfg: Dict[str, Any] = {
@@ -454,6 +465,9 @@ class GeminiProvider(LLMProvider):
                         break
                     message = response.text.lower()
                     thinking_cfg = gen_cfg.get("thinkingConfig") or {}
+                    if "thinking" in message and thinking_cfg and rag_comparison(self.settings, request):
+                        # TK-258: 설정한 사고 수준을 빼고 다시 보내면 다른 조건의 결과가 같은 조건으로 기록된다. 실패로 남긴다.
+                        break
                     if "thinking" in message and thinking_cfg:
                         if "thinkingBudget" in thinking_cfg and "no_thinking_budget" not in quirks:
                             quirks.add("no_thinking_budget")
