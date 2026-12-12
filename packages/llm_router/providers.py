@@ -13,6 +13,18 @@ from typing import Any, Dict, Optional
 from packages.common.config import ProviderConfig, get_settings
 
 
+RAG_STAGES = frozenset({"drive_rag_advisory", "claim_rag_advisory"})
+
+
+def is_rag_request(request) -> bool:
+    return (getattr(request, "metadata", None) or {}).get("stage") in RAG_STAGES
+
+
+def rag_timeout(settings, request) -> float:
+    """TK-258: RAG 대조 호출에 따로 정한 응답 대기 상한(초). 없으면 0(호출자 기본값 사용)."""
+    return float(getattr(settings, "rag_llm_timeout_seconds", 0) or 0) if is_rag_request(request) else 0.0
+
+
 @dataclass
 class LLMRequest:
     system: str
@@ -82,8 +94,8 @@ class LLMProvider(ABC):
         request.user = wrap_untrusted(document, request.user)
         return await self.generate(request)
 
-    def _timeout(self) -> float:
-        return self.settings.http_timeout * 3
+    def _timeout(self, request=None) -> float:
+        return rag_timeout(self.settings, request) or self.settings.http_timeout * 3
 
 
 UNTRUSTED_HEADER = (
@@ -206,11 +218,15 @@ class OpenAIProvider(LLMProvider):
                 payload["temperature"] = request.temperature
             if request.schema:
                 payload["response_format"] = {"type": "json_object"}
+            effort = getattr(self.settings, "rag_effort", "") if is_rag_request(request) else ""
+            if effort:
+                # TK-258: 거절돼도 빼고 다시 보내지 않는다(측정·운영에서 드러나게).
+                payload["reasoning_effort"] = "xhigh" if effort == "max" else effort
             return payload
 
         started = time.time()
         try:
-            async with httpx.AsyncClient(timeout=self._timeout()) as client:
+            async with httpx.AsyncClient(timeout=self._timeout(request)) as client:
                 for _ in range(3):
                     response = await client.post(
                         f"{self.config.base_url}/chat/completions",
@@ -277,10 +293,19 @@ class AnthropicProvider(LLMProvider):
             if getattr(self.settings, "llm_prompt_caching", False) and request.system:
                 payload["system"] = [{"type": "text", "text": request.system,
                                       "cache_control": {"type": "ephemeral"}}]
+            # TK-258: RAG 대조 단계에만 사고 수준을 지정한다. 공급자가 거절해도(예: Sonnet 5.5의
+            # disabled) 빼고 다시 보내지 않고 HTTP 오류로 남긴다.
+            if is_rag_request(request):
+                effort = getattr(self.settings, "rag_effort", "")
+                thinking = getattr(self.settings, "rag_anthropic_thinking", "")
+                if effort:
+                    payload["output_config"] = {"effort": effort}
+                if thinking:
+                    payload["thinking"] = {"type": thinking}
             return payload
 
         try:
-            async with httpx.AsyncClient(timeout=self._timeout()) as client:
+            async with httpx.AsyncClient(timeout=self._timeout(request)) as client:
                 headers = {
                     "x-api-key": self.config.api_key or "",
                     "anthropic-version": "2023-06-01",
@@ -416,7 +441,7 @@ class GeminiProvider(LLMProvider):
             }
 
         try:
-            async with httpx.AsyncClient(timeout=self._timeout()) as client:
+            async with httpx.AsyncClient(timeout=self._timeout(request)) as client:
                 for _ in range(3):
                     payload = body()
                     gen_cfg = payload["generationConfig"]
@@ -510,7 +535,7 @@ class LocalLLMProvider(LLMProvider):
         headers = {"Authorization": f"Bearer {self.config.api_key}"} if getattr(self.config, "api_key", None) else None
         started = time.time()
         try:
-            async with httpx.AsyncClient(timeout=self._timeout()) as client:
+            async with httpx.AsyncClient(timeout=self._timeout(request)) as client:
                 response = await client.post(
                     f"{self.config.base_url.rstrip('/')}/chat/completions",
                     headers=headers,

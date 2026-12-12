@@ -1,53 +1,60 @@
-# RAG 대조 사고 수준·모델 확인 실측 계획 (2026-12-12, 사용자 승인 "운영 측정으로 진행")
+# RAG 대조 모델 비교 운영 실측 계획 (2026-12-12)
 
-- **사용자 원문**: "… AI API 사용 비용을 최소화하면서 상대적으로 우수한 성능을 발휘할 수 있는 대안도 모색해 주면 좋겠어. … 각 모델을 실제 실측해보고 정확한 데이터를 기초로 판단하여야 하고"(2026-12-12), "운영 측정으로 진행해"(2026-12-12)
-- **개선 등급**: 비용 '추정 개선', 품질 '미확인'(AGENT_ROLES 2.1). 그래서 구현 전에 확인 실측을 한다.
-- **단가**(공식 표, 캐시 2026-11-03, https://platform.claude.com/docs/en/about-claude/pricing):
-  - Sonnet 5.5 $2/$10, 캐시 읽기 $0.10
-  - Haiku 5.5 $0.10/$0.50(프롬프트 10만 토큰 이하)
-- **선행요건**:
-  1. TK-258이 운영에 배포됨(측정 손잡이). 현재 미충족이다.
-  2. 처리 대기 작업이 없음. 두 변수는 실행 설정 스냅샷에 들어가므로, 바꾸면 대기 작업이 `EXECUTION_SETTINGS_CHANGED`로 다시 시도된다.
-  3. 기존 운영 설정 유지: `LV_LLM_PROMPT_CACHING=1`. `LV_ANTHROPIC_REVIEW_MODEL`은 미설정(Haiku 실측 뒤 제거 권고)인지 먼저 확인한다.
+- **사용자 원문**:
+  - "비용/효율 판단을 임의로 추정하지 말고 프로그램 운영 평가를 통해 실측해서 정확한 데이터에 기초해서 분석하고 최적의 방안을 제안해. 그리고 모델 변경에 따른 영향을 정확하게 평가하기 위해 effort는 모두 medium 기준으로 설정해서 평가하고, 사고 토큰은 제한하지 않은 상태로 설정해서 모든 모델을 공정한 기준에서 평가해. haiku, sonnet도 정확하게 실행결과에 따라 품질을 평가할 수 있도록 해줘."(2026-12-12)
+  - 측정 모델: Sonnet 5.5·Haiku 5.5·gpt-6.2-sol·gemini-4-hydrogen·gpt-6-luna·gemini-3.8-flash(2026-12-12 선택)
+- **원칙**: 비용·품질 판단은 이 측정의 원장(REPORTED)·채점 결과로만 한다. 추정값은 쓰지 않는다.
+- **선행요건**: TK-258 배포(측정 손잡이). 처리 대기 작업이 없을 때 환경변수를 바꾼다(실행 설정 스냅샷이 바뀌면 대기 작업은 `EXECUTION_SETTINGS_CHANGED`로 다시 시도된다).
 
-## 1. 왜 이 측정인가
-- RAG 두 단계가 실행 비용의 약 95%다(0.31.0 기준, [rag_cost_analysis_20261128.md](rag_cost_analysis_20261128.md)). 캐시 적용 뒤 RAG 비용은 실행당 $0.92다(0.31.1).
-- 출력 토큰이 RAG 비용의 약 42%다. 그런데 Anthropic 호출은 사고 수준을 지정하지 않아 공급자 기본값(Sonnet effort `high` + 적응형 사고)으로 돈다. 출력에 사고 토큰이 얼마나 섞였는지는 원장에 없다(**미측정**).
-- Haiku 5.5 실측(2026-11-28)은 출력 잘림과 새 CONTRADICTS로 기각됐다. 잘림은 사고 토큰 때문일 수 있지만 미검증이다. 새 CONTRADICTS는 잘림과 별개의 위험 신호다.
+## 1. 고정 조건 (모든 모델 같음)
+- 입력: case9(`tests/fixtures/case9_state_compensation_google_docs.pdf`, SHA-256 `f79abba4…`), MASKED·STANDARD, 운영 Drive 참고자료 폴더 그대로, 같은 배포 SHA.
+- 공통 Render 환경변수:
 
-## 2. 측정 조건 (같은 판·같은 입력·같은 채점)
-- 입력: case9(`tests/fixtures/case9_state_compensation_google_docs.pdf`, SHA-256 `f79abba4…`), MASKED·STANDARD, 운영 Drive 참고자료 폴더 그대로.
-- 각 조건 3회. 조건 사이에 Render 환경변수만 바꾼다.
-
-| 조건 | Render 환경변수 | 확인할 가설 |
+| 변수 | 값 | 이유 |
 |---|---|---|
-| S0 기준 | 두 변수 미설정 | 같은 판의 Sonnet 기준(이전 판 수치와 섞지 않는다) |
-| S1 | `LV_ANTHROPIC_RAG_THINKING=between_tools` | Sonnet에서 사고를 끄면 출력·비용이 얼마나 줄고 품질이 유지되는가 |
-| S2 | `LV_ANTHROPIC_RAG_EFFORT=low` | 사고를 남기되 깊이만 낮추면 어떤가(S1이 품질 미달일 때의 대안) |
-| H1 | `LV_ANTHROPIC_REVIEW_MODEL=claude-haiku-5-5` + `LV_ANTHROPIC_RAG_THINKING=disabled` | Haiku 잘림이 사고 토큰 때문이었는가, 새 CONTRADICTS가 남는가 |
+| `LV_RAG_EFFORT` | `medium` | 사용자 지시: 모든 모델 effort medium |
+| `LV_RAG_ANTHROPIC_THINKING` | `adaptive` | 사고를 끄지 않는다 |
+| `LV_RAG_MAX_TOKENS` / `LV_LLM_MAX_OUTPUT_TOKENS` | `32000` / `32000` | 사고 토큰을 출력 한도로 자르지 않는다(지금 4,000) |
+| `LV_RAG_LLM_TIMEOUT_SECONDS` | `600` | 긴 사고가 대기 시간 초과로 끊기지 않게 한다 |
+| `LV_RAG_UNIFORM_PROFILE` | `1` | 모든 공급자에 같은 한국어 법률 검토 지시문 |
+| `LV_RAG_CLAIM_BUDGET_SECONDS` / `LV_RAG_CLAIM_BUDGET_USD` | `1800` / `5` | 주장 대조 단계 예산(240초·$1)이 모델 속도·단가 차이로 대조 범위를 다르게 자르지 않게 한다 |
 
-- H1 동안에는 다른 Anthropic 검토 단계도 Haiku로 돈다(사고 설정은 RAG 단계에만 적용). 그래서 측정 시간대를 따로 잡고, 끝나면 두 변수를 지운다.
-- 예상 비용(원장 기준, 추정): S0·S1·S2 회당 약 $0.6~1.0, H1 회당 약 $0.1~0.2. 12회 합계 약 $8~11.
+- 각 모델 3회. 모델 사이에는 `LV_RAG_PROVIDER`·`LV_RAG_MODEL`만 바꾼다.
 
-## 3. 비교 항목과 판정 기준
-| 항목 | 기준 |
+| 조건 | `LV_RAG_PROVIDER` | `LV_RAG_MODEL` |
+|---|---|---|
+| R0 현행 참조(공통 변수도 미설정) | — | — |
+| M1 | anthropic | claude-sonnet-5-5 |
+| M2 | anthropic | claude-haiku-5-5 |
+| M3 | openai | gpt-6.2-sol |
+| M4 | gemini | gemini-4-hydrogen |
+| M5 | openai | gpt-6-luna |
+| M6 | gemini | gemini-3.8-flash |
+
+- R0는 지금 운영 설정의 품질·비용을 같은 배포에서 다시 재는 참조다. M1~M6 사이 비교가 판정의 중심이다.
+- 측정이 끝나면 위 변수를 모두 지워 현행 설정으로 되돌린다.
+
+## 2. 측정 항목 (실행 결과에서만 산출)
+| 항목 | 출처 |
 |---|---|
-| 표준 / RAG 명세 / 건강 | 23/23 · 5/5 · 6/6(3회 모두) |
-| 호출 실패(`OUTPUT_TRUNCATED`·HTTP 400 포함) | 0 |
-| Drive 미대조 자료(83개 중) | 0 |
-| 강한 관계 짝(`SUPPORTS`·`CONTRADICTS`) 일치 | S0 3회 공통 짝 대비 8/10 이상(Sonnet끼리 재현 9/10 수준) |
-| S0 어느 회차에도 없는 새 `CONTRADICTS` | 0 |
-| 근거 대조 탈락(원문에 없는 인용) | S0 이하 |
-| RAG 비용(원장 REPORTED)·호출당 출력 토큰·지연 | 기록. 비용은 S0 대비 비율로 적는다 |
+| 표준 / RAG 명세 / 건강 | `score_report.py` + `case9_state_compensation_online.json` · `pipeline_health_online.json` · `case9_state_compensation_health_online.json` |
+| RAG 호출 수·실패(사유별)·대체 공급자로 넘어간 호출 | 보고서 `model_executions`(단계·공급자·모델·오류) |
+| Drive 미대조 자료 수, 주장 대조 중단 사유 | RAG 검토 결과(`unreviewed_drive_sources`, `claim_coverage.budget`) |
+| 관찰 수·관계 분포(SUPPORTS·CONTRADICTS·CONTEXT 등) | RAG 관찰 |
+| 강한 관계 짝 일치 | (참고자료, 관계) 짝. 기준은 M1 3회 공통 짝, 모델 내 재현성도 함께 적는다 |
+| 기준에 없는 새 CONTRADICTS | M1 어느 회차에도 없는 (참고자료, CONTRADICTS) |
+| 근거 대조 탈락 | 원문 인용 검사에서 탈락한 관찰 수 |
+| RAG 비용 | 원장 REPORTED 합계(입력·캐시·출력 토큰 × `config/pricing.json` 단가). 실행 총비용도 함께 |
+| 지연 | RAG 호출 평균·최대 지연, 실행 전체 소요 시간 |
 
-- **판정**:
-  - 품질 기준을 모두 충족한 조건 가운데 RAG 비용이 가장 낮은 것을 권고한다. 운영 기본값을 바꾸는 것은 Render 설정만으로 된다(코드 변경 없음).
-  - H1이 충족하면 RAG 단계만 Haiku로 배정하는 별도 티켓을 낸다(지금의 `LV_ANTHROPIC_REVIEW_MODEL`은 다른 단계까지 바꾸므로 그대로 운영에 쓰지 않는다).
-  - 어느 조건도 충족하지 못하면 S0(현행)을 유지하고, Gemini 4 Hydrogen 측정 여부를 사용자에게 묻는다(공급자 순서 변경 코드가 먼저 필요하다).
-- **측정하지 못하는 것**: 실무 법률 정확도 전반(EVALUATION_V2 미측정 항목), case9 밖 서면에서의 일반화. 결과를 적을 때 함께 밝힌다.
+## 3. 판정
+- **품질 하한**(모두 충족해야 후보): 표준 23/23 · RAG 5/5 · 건강 6/6(3회 모두), RAG 호출 실패 0, 미대조 자료 0, 새 CONTRADICTS 0, 강한 관계 짝 일치 8/10 이상.
+- 하한을 충족한 모델 가운데 RAG 비용 실측치가 가장 낮은 모델을 권고한다. 비용 차이가 3회 변동폭 안이면 품질 지표가 나은 쪽을 권고한다.
+- 권고 모델을 운영에 쓰려면 RAG 단계 모델 배정을 정식 설정으로 옮기는 후속 작업이 필요하다(지금 변수는 측정용). 그 범위는 결과와 함께 사용자에게 묻는다.
+- **측정하지 못하는 것**: 실무 법률 정확도 전반(EVALUATION_V2 미측정 항목), case9 밖 서면에서의 일반화. 결과에 함께 적는다.
 
 ## 4. 기록
-- 결과는 `rag_effort_measurement_20261212.md`(측정일에 맞춰 이름 조정)에 조건별 표로 적고, DAILY_TREND·HISTORY에 한 줄씩 남긴다.
+- 결과: `rag_model_measurement_20261212.md`(측정일에 맞춰 이름 조정), DAILY_TREND·HISTORY 한 줄씩.
 - 측정 프로젝트는 끝나면 휴지통으로 옮긴다(purge 0).
 
 Agent: evaluator

@@ -44,6 +44,25 @@ def task_provider(provider, role, request, settings):
     return selected
 
 
+GEMINI_LEVELS = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH", "xhigh": "XHIGH", "max": "XHIGH"}
+
+
+def rag_provider_override(provider, request, settings):
+    """TK-258: RAG 대조 단계의 모델·Gemini 사고 수준을 설정대로 맞춘다(설정이 없으면 그대로)."""
+    from .providers import PROVIDER_CLASSES
+
+    model = getattr(settings, "rag_model", "")
+    if (model and provider.name == getattr(settings, "rag_provider", "")
+            and type(provider) in PROVIDER_CLASSES.values() and model != provider.config.model):
+        selected = copy(provider)
+        selected.config = replace(provider.config, model=model)
+        provider = selected
+    effort = getattr(settings, "rag_effort", "")
+    if effort and provider.name == "gemini":
+        request = replace(request, metadata={**(request.metadata or {}), "thinking_level": GEMINI_LEVELS[effort]})
+    return provider, request
+
+
 def request_key(request, provider, role, policy, expected_task):
     # The cache is scoped to a single pipeline run and never persisted.
     payload = [provider.name, provider.config.model, str(role), str(policy), expected_task,

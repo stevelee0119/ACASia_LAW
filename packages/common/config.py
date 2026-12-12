@@ -19,6 +19,15 @@ DATA_DIR = data_dir()
 
 
 FALSE_VALUES = {"0", "false", "no", "off", ""}
+RAG_PROVIDERS = {"anthropic", "openai", "gemini"}
+RAG_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+RAG_ANTHROPIC_THINKING = {"adaptive", "between_tools", "disabled"}
+
+
+def _choice(name: str, allowed: set) -> str:
+    """허용 값 중 하나만 받는다. 미설정·오타는 빈 값(=적용하지 않음, 지금 동작 유지)."""
+    raw = (os.getenv(name) or "").strip().lower()
+    return raw if raw in allowed else ""
 
 
 def _flag(name: str, default: bool) -> bool:
@@ -169,6 +178,23 @@ class Settings:
     # Stateless claim prompts change each time; automatic cache writes can add 25%
     # without hits. Run-local exact reuse requires efficient routing; API caching is opt-in.
     llm_prompt_caching: bool = field(default_factory=lambda: _flag("LV_LLM_PROMPT_CACHING", False))
+    # TK-258: RAG 대조(drive/claim) 단계에만 적용하는 모델 비교 설정. 모두 미설정이면 지금 동작과 같다.
+    # rag_provider: 먼저 시도할 공급자(실패하면 기존 순서로 넘어간다). rag_model: 그 공급자의 모델.
+    rag_provider: str = field(default_factory=lambda: _choice("LV_RAG_PROVIDER", RAG_PROVIDERS))
+    rag_model: str = field(default_factory=lambda: (os.getenv("LV_RAG_MODEL") or "").strip())
+    # 사고 수준: Anthropic output_config.effort, OpenAI reasoning_effort, Gemini thinkingLevel로 옮긴다.
+    rag_effort: str = field(default_factory=lambda: _choice("LV_RAG_EFFORT", RAG_EFFORTS))
+    # Anthropic thinking 형식(adaptive|between_tools|disabled). 빈 값이면 보내지 않는다.
+    rag_anthropic_thinking: str = field(
+        default_factory=lambda: _choice("LV_RAG_ANTHROPIC_THINKING", RAG_ANTHROPIC_THINKING))
+    # 한국어 법률 검토 지시문을 공급자와 관계없이 적용한다(공급자 간 같은 지시문으로 비교).
+    rag_uniform_profile: bool = field(default_factory=lambda: _flag("LV_RAG_UNIFORM_PROFILE", False))
+    # 출력 상한(사고 토큰 포함). 기본 4000은 지금 값. LV_LLM_MAX_OUTPUT_TOKENS보다 크면 예산 단계에서 막히므로 함께 올린다.
+    rag_max_tokens: int = field(default_factory=lambda: max(1000, min(64000,
+        int(os.getenv("LV_RAG_MAX_TOKENS", "4000")))))
+    # 호출 한 건의 응답 대기 상한(초). 0이면 지금처럼 LV_HTTP_TIMEOUT×3.
+    rag_llm_timeout_seconds: float = field(default_factory=lambda: max(0.0, min(1800.0,
+        float(os.getenv("LV_RAG_LLM_TIMEOUT_SECONDS", "0")))))
     llm_review_sample_percent: int = field(default_factory=lambda: max(0, min(100,
         int(os.getenv("LV_LLM_REVIEW_SAMPLE_PERCENT", "10")))))
     llm_routing: Dict[str, Any] = field(default_factory=dict)
@@ -224,7 +250,9 @@ class Settings:
         identity = json.dumps({"routing": self.llm_routing, "efficient": self.llm_efficient_routing,
             "overrides": self.llm_model_overrides, "model_defaults": self.llm_default_models,
             "cross_check": self.llm_cross_check, "sample": self.llm_review_sample_percent,
-            "cache": self.llm_prompt_caching}, sort_keys=True)
+            "cache": self.llm_prompt_caching, "rag": [self.rag_provider, self.rag_model, self.rag_effort,
+                self.rag_anthropic_thinking, self.rag_uniform_profile, self.rag_max_tokens,
+                self.rag_llm_timeout_seconds]}, sort_keys=True)
         return ("|".join(active) or "none") + "|routing:" + hashlib.sha256(identity.encode()).hexdigest()[:12]
 
 

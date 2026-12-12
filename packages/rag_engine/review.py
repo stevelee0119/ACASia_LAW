@@ -921,7 +921,7 @@ def review_document(result, library, router, context, pii):
                     system=RAG_REVIEW_SYSTEM_PROMPT,
                     user=json.dumps({"document": doc_chunk, "untrusted_references": [
                         {k: s[k] for k in ("source_id", "title", "text", "page")} for s in s_batch]}, ensure_ascii=False),
-                    schema=ENVELOPE_SCHEMA, max_tokens=4000, metadata={"stage": "drive_rag_advisory", "batch": batch_no},
+                    schema=ENVELOPE_SCHEMA, max_tokens=getattr(settings, "rag_max_tokens", 4000), metadata={"stage": "drive_rag_advisory", "batch": batch_no},
                     input_contract="reference_review_v1")
                 if context.external_ai_policy != ExternalAIPolicy.ORIGINAL and has_real_store:
                     from packages.llm_router.token_attestation import bind_masked_tokens
@@ -1321,7 +1321,7 @@ def review_document(result, library, router, context, pii):
                     user=json.dumps(claim_payload, ensure_ascii=False),
                     schema=ENVELOPE_SCHEMA,
                     input_contract="claim_review_v1",
-                    max_tokens=4000,
+                    max_tokens=getattr(settings, "rag_max_tokens", 4000),
                     metadata={"stage": "claim_rag_advisory", "claim_id": c_id},
                 )
                 if context.external_ai_policy != ExternalAIPolicy.ORIGINAL and has_real_store:
