@@ -271,9 +271,13 @@ class LLMRouter:
         return self.pick(LLMRole.PRIMARY_REASONER, policy=policy)
 
     def pick(self, role: LLMRole, *, policy: ExternalAIPolicy = ExternalAIPolicy.MASKED,
-             exclude: Optional[List[str]] = None) -> Optional[LLMProvider]:
+             exclude: Optional[List[str]] = None, prefer: str = "") -> Optional[LLMProvider]:
         exclude = exclude or []
-        for name in ROLE_PREFERENCE.get(role, list(self.providers)):
+        order = list(ROLE_PREFERENCE.get(role, list(self.providers)))
+        if prefer and prefer in order:
+            # TK-258: RAG 대조 비교 측정용. 선호 공급자를 먼저 시도하고 나머지는 기존 순서를 지킨다.
+            order = [prefer] + [name for name in order if name != prefer]
+        for name in order:
             if name in exclude:
                 continue
             provider = self.providers.get(name)
@@ -419,16 +423,22 @@ class LLMRouter:
     ) -> RouterResult:
         if self.call_guard:
             self.call_guard()
-        provider = self.pick(role, policy=policy, exclude=exclude)
+        from .providers import is_rag_request
+        rag = is_rag_request(request)
+        provider = self.pick(role, policy=policy, exclude=exclude,
+                             prefer=getattr(self.settings, "rag_provider", "") if rag else "")
         if provider is None:
             return RouterResult(note="사용 가능한 Provider가 없어 이 단계는 수행하지 않았다.")
 
-        from .routing import task_provider, request_key
+        from .routing import rag_provider_override, task_provider, request_key
         provider = task_provider(provider, role, request, self.settings)
+        if rag:
+            provider, request = rag_provider_override(provider, request, self.settings)
 
         from packages.rag_engine.review_profile import select_review_profile
         request = select_review_profile(request, provider_name=provider.name, role=role,
-                                        enabled=getattr(self.settings, "korean_law_review_profile", False))
+                                        enabled=getattr(self.settings, "korean_law_review_profile", False),
+                                        any_provider=rag and getattr(self.settings, "rag_uniform_profile", False))
 
         # R8-A (TK-51): SYSTEM_BASE 조립 전 원본 system을 보존하여
         # JSON 구조가 깨지지 않은 상태에서 개인정보 검사를 수행한다.
@@ -567,8 +577,9 @@ class LLMRouter:
                 try:
                     if provider.config.kind == "local" and self.provider_guard:
                         self.provider_guard(provider, policy)
-                    response = await asyncio.wait_for(provider.generate(target_request),
-                                                      timeout=max(0.01, self.settings.http_timeout * 3))
+                    from .providers import rag_timeout
+                    response = await asyncio.wait_for(provider.generate(target_request), timeout=max(
+                        0.01, rag_timeout(self.settings, target_request) or self.settings.http_timeout * 3))
                 except asyncio.TimeoutError:
                     response = LLMResponse(False, provider=provider.name, model=provider.config.model,
                                            error="PROVIDER_TIMEOUT: AI 응답 시간 초과. 해당 검토는 미검증입니다")
@@ -684,8 +695,16 @@ class LLMRouter:
                 min(output_cap, max(request.max_tokens * 2, request.max_tokens + 2048))
                 if output_cap > request.max_tokens else request.max_tokens
             )
+            from .providers import rag_comparison
+            comparison = rag_comparison(self.settings, request)
+            if comparison:
+                # TK-258: 비교 측정에서는 RAG 출력 한도를 넘겨 다시 부르지 않고 사고 수준도 낮추지 않는다.
+                rag_cap = (request.max_tokens if getattr(self.settings, "rag_unlimited_output", False)
+                           else int(getattr(self.settings, "rag_max_tokens", request.max_tokens)))
+                next_max_tokens = min(next_max_tokens, rag_cap)
             cur_level = str((request.metadata or {}).get("thinking_level") or "").strip().upper()
-            can_lower_thinking = provider.name == "gemini" and cur_level not in ("LOW", "MINIMAL")
+            can_lower_thinking = (provider.name == "gemini" and cur_level not in ("LOW", "MINIMAL")
+                                  and not comparison)
             can_raise_tokens = next_max_tokens > request.max_tokens
             if can_lower_thinking or can_raise_tokens:
                 retry_meta = {**(request.metadata or {}), "thinking_level": "LOW"} if can_lower_thinking else request.metadata
