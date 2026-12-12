@@ -1,0 +1,101 @@
+diff --git a/tests/test_tk258_anthropic_rag_effort.py b/tests/test_tk258_anthropic_rag_effort.py
+new file mode 100644
+index 00000000..8c2901d9
+--- /dev/null
++++ b/tests/test_tk258_anthropic_rag_effort.py
+@@ -0,0 +1,95 @@
++"""TK-258: RAG 대조(drive/claim) Anthropic 호출에만 effort·thinking을 지정한다(합성 입력).
++
++미설정이면 요청 본문이 지금과 같아야 하고(공급자 기본값 유지), 다른 단계에는 붙지 않아야 한다.
++"""
++from __future__ import annotations
++
++import asyncio
++import json
++
++import httpx
++import pytest
++
++from packages.common.config import ProviderConfig, Settings
++from packages.llm_router.providers import AnthropicProvider, LLMRequest
++
++
++def _send(settings, request, monkeypatch, response=None):
++    monkeypatch.setenv("TK258_ANTHROPIC_KEY", "synthetic")
++    sent = []
++    reply = response or httpx.Response(200, json={
++        "content": [{"type": "text", "text": "{}"}], "stop_reason": "end_turn",
++        "usage": {"input_tokens": 10, "output_tokens": 2}})
++
++    def handler(req: httpx.Request):
++        sent.append(json.loads(req.content))
++        return reply
++
++    orig = httpx.AsyncClient
++
++    def client(*a, **k):
++        k["transport"] = httpx.MockTransport(handler)
++        return orig(*a, **k)
++    monkeypatch.setattr(httpx, "AsyncClient", client)
++    provider = AnthropicProvider(ProviderConfig(name="anthropic", enabled=True, api_key_env="TK258_ANTHROPIC_KEY",
++                                                model="claude-sonnet-5-5", base_url="https://api.anthropic.test/v1"))
++    provider.settings = settings
++    resp = asyncio.run(provider.generate(request))
++    return sent, resp
++
++
++def _req(stage):
++    return LLMRequest("지시문", "입력", max_tokens=4000, metadata={"stage": stage} if stage else {})
++
++
++@pytest.mark.parametrize("stage", ["drive_rag_advisory", "claim_rag_advisory"])
++def test_tk258_rag_stages_carry_effort_and_thinking(tmp_path, monkeypatch, stage):
++    s = Settings(storage_root=tmp_path, allow_network=True, anthropic_rag_effort="low",
++                 anthropic_rag_thinking="between_tools")
++    sent, resp = _send(s, _req(stage), monkeypatch)
++    assert resp.ok
++    assert sent[-1]["output_config"] == {"effort": "low"}
++    assert sent[-1]["thinking"] == {"type": "between_tools"}
++
++
++@pytest.mark.parametrize("stage", ["whole_doc_select", "claim_search", "", "legal_argument_validity"])
++def test_tk258_other_stages_unchanged(tmp_path, monkeypatch, stage):
++    s = Settings(storage_root=tmp_path, allow_network=True, anthropic_rag_effort="low",
++                 anthropic_rag_thinking="disabled")
++    sent, _ = _send(s, _req(stage), monkeypatch)
++    assert "output_config" not in sent[-1] and "thinking" not in sent[-1]
++
++
++def test_tk258_unset_keeps_request_body(tmp_path, monkeypatch):
++    for name in ("LV_ANTHROPIC_RAG_EFFORT", "LV_ANTHROPIC_RAG_THINKING"):
++        monkeypatch.delenv(name, raising=False)
++    s = Settings(storage_root=tmp_path, allow_network=True)
++    sent, _ = _send(s, _req("drive_rag_advisory"), monkeypatch)
++    assert set(sent[-1]) == {"model", "max_tokens", "system", "messages", "temperature"}
++
++
++def test_tk258_env_values_validated(tmp_path, monkeypatch):
++    monkeypatch.setenv("LV_ANTHROPIC_RAG_EFFORT", " LOW ")
++    monkeypatch.setenv("LV_ANTHROPIC_RAG_THINKING", "Between_Tools")
++    s = Settings(storage_root=tmp_path)
++    assert (s.anthropic_rag_effort, s.anthropic_rag_thinking) == ("low", "between_tools")
++    monkeypatch.setenv("LV_ANTHROPIC_RAG_EFFORT", "lowest")
++    monkeypatch.setenv("LV_ANTHROPIC_RAG_THINKING", "enabled")
++    s = Settings(storage_root=tmp_path)
++    assert (s.anthropic_rag_effort, s.anthropic_rag_thinking) == ("", "")
++
++
++def test_tk258_setting_changes_model_config_version(tmp_path, monkeypatch):
++    for name in ("LV_ANTHROPIC_RAG_EFFORT", "LV_ANTHROPIC_RAG_THINKING"):
++        monkeypatch.delenv(name, raising=False)
++    base = Settings(storage_root=tmp_path).model_config_version()
++    monkeypatch.setenv("LV_ANTHROPIC_RAG_EFFORT", "low")
++    assert Settings(storage_root=tmp_path).model_config_version() != base
++
++
++def test_tk258_provider_rejection_is_not_silently_dropped(tmp_path, monkeypatch):
++    s = Settings(storage_root=tmp_path, allow_network=True, anthropic_rag_thinking="disabled")
++    rejected = httpx.Response(400, json={"error": {"message": "thinking type disabled is not supported"}})
++    sent, resp = _send(s, _req("drive_rag_advisory"), monkeypatch, rejected)
++    assert not resp.ok and resp.error.startswith("HTTP 400")
++    assert all(body.get("thinking") == {"type": "disabled"} for body in sent)
