@@ -699,7 +699,9 @@ class LLMRouter:
             comparison = rag_comparison(self.settings, request)
             if comparison:
                 # TK-258: 비교 측정에서는 RAG 출력 한도를 넘겨 다시 부르지 않고 사고 수준도 낮추지 않는다.
-                next_max_tokens = min(next_max_tokens, int(getattr(self.settings, "rag_max_tokens", request.max_tokens)))
+                rag_cap = (request.max_tokens if getattr(self.settings, "rag_unlimited_output", False)
+                           else int(getattr(self.settings, "rag_max_tokens", request.max_tokens)))
+                next_max_tokens = min(next_max_tokens, rag_cap)
             cur_level = str((request.metadata or {}).get("thinking_level") or "").strip().upper()
             can_lower_thinking = (provider.name == "gemini" and cur_level not in ("LOW", "MINIMAL")
                                   and not comparison)

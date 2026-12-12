@@ -245,3 +245,34 @@ def test_tk258_rag_settings_in_execution_snapshot(tmp_path, monkeypatch):
     for name in ("rag_provider", "rag_model", "rag_effort", "rag_anthropic_thinking", "rag_uniform_profile",
                  "rag_max_tokens", "rag_llm_timeout_seconds"):
         assert saved[name] == getattr(s, name)
+
+
+def test_tk258_unlimited_output_omits_or_maximizes_limit(tmp_path, monkeypatch):
+    # 2026-12-12 사용자 지시: 측정 중 출력 한도 미적용.
+    s = _settings(tmp_path, rag_effort="medium", rag_unlimited_output=True)
+    assert s.rag_output_tokens() == 128000
+    req = replace(_req(), max_tokens=s.rag_output_tokens())
+    sent, _ = _send(OpenAIProvider, "gpt-6.2-sol", s, req, monkeypatch)
+    assert "max_tokens" not in sent[-1] and "max_completion_tokens" not in sent[-1]
+    monkeypatch.setattr(GeminiProvider, "_quirks", {})
+    sent, _ = _send(GeminiProvider, "gemini-4-hydrogen", s, req, monkeypatch)
+    assert "maxOutputTokens" not in sent[-1]["generationConfig"]
+    sent, _ = _send(AnthropicProvider, "claude-haiku-5-5", s, req, monkeypatch)
+    assert sent[-1]["max_tokens"] == 128000
+    # RAG 아닌 단계는 그대로 한도를 보낸다.
+    sent, _ = _send(OpenAIProvider, "gpt-6.2-sol", s, _req("claim_search"), monkeypatch)
+    assert sent[-1]["max_tokens"] == 4000
+    assert _settings(tmp_path).rag_output_tokens() == 4000
+
+
+def test_tk258_unlimited_output_env_and_review_path(monkeypatch):
+    for key, value in (("LV_RAG_PROVIDER", "openai"), ("LV_RAG_EFFORT", "medium"), ("LV_RAG_UNLIMITED_OUTPUT", "1")):
+        monkeypatch.setenv(key, value)
+    router, providers = make_router(False, ("openai",))
+    router.settings = Settings()
+    config._settings = router.settings
+    router.limits["max_output_tokens"] = 128000
+    assert router.settings.rag_unlimited_output
+    result, library, context = inputs(PREMISES[0])
+    review_document(result, library, router, context, pii_engine())
+    assert providers["openai"].requests and all(r.max_tokens == 128000 for r in providers["openai"].requests)

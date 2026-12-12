@@ -21,6 +21,7 @@ DATA_DIR = data_dir()
 FALSE_VALUES = {"0", "false", "no", "off", ""}
 RAG_PROVIDERS = {"anthropic", "openai", "gemini"}
 RAG_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+RAG_UNLIMITED_OUTPUT_TOKENS = 128000  # Claude Sonnet 5.5·Haiku 5.5·Opus 5.5 최대 출력(Anthropic 모델 표)
 RAG_ANTHROPIC_THINKING = {"adaptive", "between_tools", "disabled"}
 
 
@@ -192,6 +193,10 @@ class Settings:
     # 출력 상한(사고 토큰 포함). 기본 4000은 지금 값. LV_LLM_MAX_OUTPUT_TOKENS보다 크면 예산 단계에서 막히므로 함께 올린다.
     rag_max_tokens: int = field(default_factory=lambda: max(1000, min(64000,
         int(os.getenv("LV_RAG_MAX_TOKENS", "4000")))))
+    # 1이면 출력 한도를 두지 않는다(2026-12-12 사용자 지시: 측정 중 출력 한도 미적용). OpenAI·Gemini는 한도 값을 보내지 않아
+    # 모델 최대치가 적용되고, max_tokens가 필수인 Anthropic은 모델 최대 출력(RAG_UNLIMITED_OUTPUT_TOKENS)을 보낸다.
+    # 예산 예약도 이 값으로 하므로 LV_LLM_MAX_OUTPUT_TOKENS를 같은 값 이상으로 올린다.
+    rag_unlimited_output: bool = field(default_factory=lambda: _flag("LV_RAG_UNLIMITED_OUTPUT", False))
     # 호출 한 건의 응답 대기 상한(초). 0이면 지금처럼 LV_HTTP_TIMEOUT×3.
     rag_llm_timeout_seconds: float = field(default_factory=lambda: max(0.0, min(1800.0,
         float(os.getenv("LV_RAG_LLM_TIMEOUT_SECONDS", "0")))))
@@ -245,6 +250,10 @@ class Settings:
             for purpose, model in list(self.llm_routing.items()):
                 self.llm_routing[purpose] = self.llm_model_overrides.get(purpose) or model
 
+    def rag_output_tokens(self) -> int:
+        """RAG 대조 요청의 max_tokens(출력 한도 미적용이면 모델 최대 출력)."""
+        return RAG_UNLIMITED_OUTPUT_TOKENS if self.rag_unlimited_output else self.rag_max_tokens
+
     def model_config_version(self) -> str:
         active = sorted(p.name + ":" + p.model for p in self.providers.values() if p.enabled and p.has_key)
         identity = json.dumps({"routing": self.llm_routing, "efficient": self.llm_efficient_routing,
@@ -252,7 +261,7 @@ class Settings:
             "cross_check": self.llm_cross_check, "sample": self.llm_review_sample_percent,
             "cache": self.llm_prompt_caching, "rag": [self.rag_provider, self.rag_model, self.rag_effort,
                 self.rag_anthropic_thinking, self.rag_uniform_profile, self.rag_max_tokens,
-                self.rag_llm_timeout_seconds]}, sort_keys=True)
+                self.rag_llm_timeout_seconds, self.rag_unlimited_output]}, sort_keys=True)
         return ("|".join(active) or "none") + "|routing:" + hashlib.sha256(identity.encode()).hexdigest()[:12]
 
 

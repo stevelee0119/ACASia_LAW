@@ -28,6 +28,11 @@ def rag_comparison(settings, request) -> bool:
     return is_rag_request(request) and any(getattr(settings, name, "") for name in ("rag_provider", "rag_model", "rag_effort"))
 
 
+def rag_unlimited_output(settings, request) -> bool:
+    """TK-258: 이 RAG 요청에 출력 한도를 두지 않는다(OpenAI·Gemini는 한도 값을 보내지 않는다)."""
+    return is_rag_request(request) and bool(getattr(settings, "rag_unlimited_output", False))
+
+
 def rag_timeout(settings, request) -> float:
     """TK-258: RAG 대조 호출에 따로 정한 응답 대기 상한(초). 없으면 0(호출자 기본값 사용)."""
     return float(getattr(settings, "rag_llm_timeout_seconds", 0) or 0) if is_rag_request(request) else 0.0
@@ -221,7 +226,8 @@ class OpenAIProvider(LLMProvider):
                     {"role": "user", "content": request.user},
                 ],
             }
-            payload["max_completion_tokens" if "completion_tokens" in quirks else "max_tokens"] = request.max_tokens
+            if not rag_unlimited_output(self.settings, request):
+                payload["max_completion_tokens" if "completion_tokens" in quirks else "max_tokens"] = request.max_tokens
             if "no_temperature" not in quirks:
                 payload["temperature"] = request.temperature
             if request.schema:
@@ -436,7 +442,7 @@ class GeminiProvider(LLMProvider):
 
         def body() -> Dict[str, Any]:
             gen_cfg: Dict[str, Any] = {
-                "maxOutputTokens": request.max_tokens,
+                **({} if rag_unlimited_output(self.settings, request) else {"maxOutputTokens": request.max_tokens}),
                 # 형식이 정해진 요청은 JSON으로만 답하게 한다(OpenAI의 json_object와 같은 역할).
                 **({"responseMimeType": "application/json"} if request.schema else {}),
             }

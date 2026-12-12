@@ -133,7 +133,7 @@ def execution_settings_snapshot():
             "rag_inventory_max_files", "rag_metadata_first",
             # TK-258: RAG 비교 측정 설정. 대기열 작업이 제출 때와 다른 설정으로 돌지 않게 함께 고정한다.
             "rag_provider", "rag_model", "rag_effort", "rag_anthropic_thinking", "rag_uniform_profile",
-            "rag_max_tokens", "rag_llm_timeout_seconds")},
+            "rag_max_tokens", "rag_llm_timeout_seconds", "rag_unlimited_output")},
     }
 
 
