@@ -69,13 +69,14 @@ def build_review_comparison_request(request, *, korean_profile=False, reference_
     return _rebind_review_profile(request, updated)
 
 
-def select_review_profile(request, *, provider_name, role, enabled=False):
+def select_review_profile(request, *, provider_name, role, enabled=False, any_provider=False):
     """Select after routing, before privacy/budget checks; consume the private marker."""
     if REVIEW_CONTEXT_KEY not in request.metadata:
         return request
     context = request.metadata[REVIEW_CONTEXT_KEY]
     clean = replace(request, metadata={k: v for k, v in request.metadata.items() if k != REVIEW_CONTEXT_KEY})
-    if not enabled or provider_name != "anthropic" or role != LLMRole.PRIMARY_REASONER:
+    # TK-258: any_provider는 공급자 간 같은 지시문으로 비교하는 측정용(LV_RAG_UNIFORM_PROFILE).
+    if not enabled or (provider_name != "anthropic" and not any_provider) or role != LLMRole.PRIMARY_REASONER:
         return clean
     from .review import ENVELOPE_SCHEMA, RAG_REVIEW_SYSTEM_PROMPT
 

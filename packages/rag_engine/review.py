@@ -13,6 +13,12 @@ from packages.document_engine.analysis_text import analysis_text
 from packages.llm_router.providers import LLMRequest
 from .review_profile import KOREAN_REVIEW_METHOD, with_review_context
 
+
+def _rag_output_tokens(settings) -> int:
+    """TK-258: RAG 대조 출력 한도(설정이 없으면 지금 값 4000)."""
+    fn = getattr(settings, "rag_output_tokens", None)
+    return int(fn()) if callable(fn) else int(getattr(settings, "rag_max_tokens", 4000))
+
 import re
 
 # 최상위에는 모델이 덧붙이는 설명 키를 허용한다(실제 실행에서 Anthropic 응답 2건이 이 이유로 거부돼 Drive 대조가
@@ -921,7 +927,7 @@ def review_document(result, library, router, context, pii):
                     system=RAG_REVIEW_SYSTEM_PROMPT,
                     user=json.dumps({"document": doc_chunk, "untrusted_references": [
                         {k: s[k] for k in ("source_id", "title", "text", "page")} for s in s_batch]}, ensure_ascii=False),
-                    schema=ENVELOPE_SCHEMA, max_tokens=4000, metadata={"stage": "drive_rag_advisory", "batch": batch_no},
+                    schema=ENVELOPE_SCHEMA, max_tokens=_rag_output_tokens(settings), metadata={"stage": "drive_rag_advisory", "batch": batch_no},
                     input_contract="reference_review_v1")
                 if context.external_ai_policy != ExternalAIPolicy.ORIGINAL and has_real_store:
                     from packages.llm_router.token_attestation import bind_masked_tokens
@@ -1321,7 +1327,7 @@ def review_document(result, library, router, context, pii):
                     user=json.dumps(claim_payload, ensure_ascii=False),
                     schema=ENVELOPE_SCHEMA,
                     input_contract="claim_review_v1",
-                    max_tokens=4000,
+                    max_tokens=_rag_output_tokens(settings),
                     metadata={"stage": "claim_rag_advisory", "claim_id": c_id},
                 )
                 if context.external_ai_policy != ExternalAIPolicy.ORIGINAL and has_real_store:
