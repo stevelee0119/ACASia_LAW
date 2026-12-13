@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_providers_json_uses_gemini_4_hydrogen():
     providers = json.loads((ROOT / "config/providers.json").read_text(encoding="utf-8"))
-    # 2026-11-28 모델 조정(사용자 승인): 기본 Gemini는 gemini-4-neon. hydrogen 설정 지원(단가·표시·temperature)은 아래 시험이 계속 지킨다.
-    assert providers["gemini"]["model"] == "gemini-4-neon"
+    # 2026-12-11 모델 조정(사용자 지시 "gemini를 Hydrogen으로 변경"): 기본 Gemini는 gemini-4-hydrogen. neon 설정 지원(단가·표시·temperature)은 아래 시험이 계속 지킨다.
+    assert providers["gemini"]["model"] == "gemini-4-hydrogen"
     settings = get_settings()
-    assert settings.providers["gemini"].model == "gemini-4-neon"
+    assert settings.providers["gemini"].model == "gemini-4-hydrogen"
 
 
 def test_pricing_json_has_gemini_4_hydrogen():

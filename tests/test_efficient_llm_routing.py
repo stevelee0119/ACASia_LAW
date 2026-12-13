@@ -137,7 +137,7 @@ def test_gemini_thinking_is_settled_from_reported_usage(transport):
     execution = result.executions[0]
     assert execution.output_tokens == 15 and execution.thinking_tokens == 5
     assert execution.cost_status == "REPORTED"
-    assert Decimal(str(execution.cost_usd)) == Decimal("0.000525")  # gemini-4-neon $3/$15 (2026-11-28 모델 조정)
+    assert Decimal(str(execution.cost_usd)) == Decimal("0.0002625")  # gemini-4-hydrogen $1.5/$7.5 (2026-12-11 모델 조정)
 
 
 def test_hydrogen_standard_and_cache_rates(transport):
