@@ -375,3 +375,13 @@ NIST Generative AI <https://www.nist.gov/artificial-intelligence>
 ---
 
 <sub>본 시스템은 법률문서 검토 보조 도구입니다. 진정성립·위조·고의와 주장의 당부에 관한 최종 판단은 사용자의 책임입니다.</sub>
+
+---
+
+## 관련 프로젝트
+
+같은 분야(국방·법무 실무 자동화)의 공개 도구입니다.
+
+- [newsletter_v2](https://github.com/stevelee0119/newsletter_v2) — 국방·법무 뉴스를 매일 자동 수집·정리해 보내는 일간 브리핑
+- [Collecting_resources](https://github.com/stevelee0119/Collecting_resources) — 공공·학술 공개자료를 매일 수집·요약하는 리서치 자동화
+- [translatepdf_v2](https://github.com/stevelee0119/translatepdf_v2) — 영문 PDF를 한글(hwpx)·Word로 변환·번역하는 데스크톱 앱
