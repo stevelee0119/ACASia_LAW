@@ -1,5 +1,7 @@
 # ACAS AegisLAW
 
+[English](README.en.md) · **한국어**
+
 [![Version](https://img.shields.io/badge/운영%20버전-0.32.1-blue.svg)](#버전별-성능-발전-추이)
 [![Inspection Domains](https://img.shields.io/badge/검증%20영역-7대%20영역%20(결정론%20검사%20%2B%20AI%20참고%20의견)-green.svg)](#무엇을-검사하나-7대-검증-영역)
 [![Official Sources](https://img.shields.io/badge/공식%20출처-국가법령정보%20%C2%B7%20KCI%20%C2%B7%20Drive-0A66C2.svg)](#무엇을-검사하나-7대-검증-영역)
