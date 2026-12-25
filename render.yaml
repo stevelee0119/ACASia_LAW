@@ -69,7 +69,7 @@ services:
         value: "1"
       # Reference source only; corpus contents never enter Git or the Docker image.
       - key: LV_RAG_DRIVE_FOLDER_ID
-        value: 1fbGA2Ifw9282Nu0ieVWPegAt_GJkdAtM
+        sync: false
       - key: LV_DRIVE_API_KEY
         sync: false
       - key: LV_RAG_SYNC_SECONDS
