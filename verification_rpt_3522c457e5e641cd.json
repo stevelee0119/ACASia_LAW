@@ -2185,7 +2185,7 @@
         "ocr_timeout_seconds": 30.0,
         "prompt_version": "v0.2",
         "rag_download_mb": 128,
-        "rag_drive_folder_id": "1fbGA2Ifw9282Nu0ieVWPegAt_GJkdAtM",
+        "rag_drive_folder_id": "REDACTED_DRIVE_FOLDER_ID",
         "rag_inventory_max_files": 20000,
         "rag_max_files": 1000,
         "rag_metadata_first": true,
@@ -3891,7 +3891,7 @@
           ".pdf": 35
         },
         "finished_at": "2026-09-27T03:41:53.965156+00:00",
-        "folder_id": "1fbGA2Ifw9282Nu0ieVWPegAt_GJkdAtM",
+        "folder_id": "REDACTED_DRIVE_FOLDER_ID",
         "folder_paths": [
           "국제법",
           "법률서류양식(법률구조공단)",
@@ -3904,7 +3904,7 @@
           "calls": [
             {
               "bytes": 306,
-              "file_id": "1fbGA2Ifw9282Nu0ieVWPegAt_GJkdAtM",
+              "file_id": "REDACTED_DRIVE_FOLDER_ID",
               "ms": 271,
               "operation": "metadata",
               "status": 200
@@ -4302,7 +4302,7 @@
       "files_indexed": 22,
       "files_reused": 16,
       "files_seen": 40,
-      "folder_id": "1fbGA2Ifw9282Nu0ieVWPegAt_GJkdAtM",
+      "folder_id": "REDACTED_DRIVE_FOLDER_ID",
       "health": {
         "credential_mode": "api_key",
         "credentials_configured": {
@@ -113256,7 +113256,7 @@
             "independent_ocr_mode": "auto",
             "seal_meta_message_content": true,
             "allow_sealed_reveal": true,
-            "rag_drive_folder_id": "1fbGA2Ifw9282Nu0ieVWPegAt_GJkdAtM",
+            "rag_drive_folder_id": "REDACTED_DRIVE_FOLDER_ID",
             "rag_sync_seconds": 300,
             "rag_max_files": 1000,
             "rag_download_mb": 128,
