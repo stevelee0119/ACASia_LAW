@@ -22,7 +22,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        contains(github.event.head_commit.message, '[law-linkage]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
       LV_ALLOW_NETWORK: "1"
@@ -40,7 +40,7 @@ jobs:
         run: pip install -r requirements.txt
       - name: 실측
         run: |
-          python scripts/measure_law_linkage.py --out law-linkage.json --summary-out law-linkage.md
+          python scripts/measure_law_linkage.py --out law-linkage.json --summary-out law-linkage.md --minutes 30
       - name: 요약
         if: always()
         run: |
