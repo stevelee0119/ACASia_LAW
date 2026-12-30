@@ -95,6 +95,14 @@ class Client:
         self.oc, self.deadline, self.last = oc, deadline, 0.0
         self.latency: Dict[str, List[int]] = {}
         self.errors: Counter = Counter()
+        self.not_json: Dict[str, str] = {}
+
+    def readable_head(self, response: httpx.Response) -> str:
+        """JSON이 아닌 응답(미신청 안내 등)의 글자만 남긴다. 인증키가 섞이면 지운다."""
+        text = re.sub(r"(?is)<(script|style).*?</\1>|<[^>]+>|&nbsp;", " ", response.text)
+        text = str(mask_oc(text)).replace(self.oc, "[REDACTED]")
+        kind = response.headers.get("content-type", "").split(";")[0]
+        return f"{kind}: " + re.sub(r"\s+", " ", text).strip()[:300]
 
     def get(self, target: str, **params: Any) -> Tuple[Any, str]:
         error = "NOT_RUN"
@@ -116,7 +124,10 @@ class Client:
                     return None, "REJECTED: " + str(payload["result"])[:80]
                 return payload, "OK"
             except ValueError:
+                # 접속은 됐으므로 같은 요청을 되풀이하지 않는다. 응답 글을 남겨 원인을 읽는다.
                 error = "NOT_JSON"
+                self.not_json.setdefault(target, self.readable_head(response))
+                break
             except Exception as exc:  # 예외 문구에는 요청 주소가 들어갈 수 있어 이름만 남긴다
                 error = type(exc).__name__
                 self.last = time.monotonic()
@@ -358,7 +369,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                           "top_keys": list(payload)[:5] if isinstance(payload, dict) else None,
                           "fields": sorted(sample[0]) if sample else [],
                           "sample": {k: str(v)[:80] for k, v in sample[0].items()} if sample else {}}
-        print(target, status, access[target]["total"], flush=True)
+        access[target]["message"] = client.not_json.get(target, "")
+        print(target, status, access[target]["total"], access[target]["message"], flush=True)
+    if access["precRltJo"]["status"] != "OK":
+        Path(args.out).write_text(json.dumps({"measured_on": today_korea(), "access": access}, ensure_ascii=False, indent=1),
+                                  encoding="utf-8")
+        print("측정 불가: 기존 판례 조회는 되지만 판례-조문 관계 조회가 되지 않음")
+        return 1
 
     in_documents = {c for d in documents for c in d["cases"]}
     cases, links = [], {}
