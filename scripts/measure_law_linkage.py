@@ -21,8 +21,10 @@ import re
 import statistics
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,6 +41,7 @@ from packages.source_adapters.legal_history import legal_date, select_provision,
 from packages.source_adapters.transport import source_lookup_session  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures"
+WORKERS = 4  # 공식 서버 동시 요청 상한
 MIMES = {".pdf": "application/pdf", ".txt": "text/plain",
          ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 # 묶음 B: 저장소 설정·점검 자료에 적힌 판례번호. 가공 번호가 섞여 있어도 공식 조회에서 확인된 것만 센다.
@@ -92,10 +95,11 @@ def rows_with(payload: Any, key: str) -> List[Dict[str, Any]]:
 
 class Client:
     def __init__(self, oc: str, deadline: float) -> None:
-        self.oc, self.deadline, self.last = oc, deadline, 0.0
+        self.oc, self.deadline, self.local = oc, deadline, threading.local()
         self.latency: Dict[str, List[int]] = {}
         self.errors: Counter = Counter()
         self.not_json: Dict[str, str] = {}
+        self.lock = threading.Lock()
 
     def readable_head(self, response: httpx.Response) -> str:
         """JSON이 아닌 응답(미신청 안내 등)의 글자만 남긴다. 인증키가 섞이면 지운다."""
@@ -109,17 +113,18 @@ class Client:
         for attempt in range(4):
             if time.monotonic() > self.deadline:
                 return None, "DEADLINE"
-            time.sleep(max(0.0, 0.3 - (time.monotonic() - self.last)) + attempt * 1.5)
+            # 작업자(최대 WORKERS)마다 0.3초 간격을 지켜 공식 서버에 몰리지 않게 한다.
+            time.sleep(max(0.0, 0.3 - (time.monotonic() - getattr(self.local, "last", 0.0))) + attempt * 1.5)
             started = time.monotonic()
             try:
                 response = httpx.get(SEARCH_URL, params={"OC": self.oc, "target": target, "type": "JSON", **params},
                                      timeout=httpx.Timeout(20, connect=8))
-                self.last = time.monotonic()
+                self.local.last = time.monotonic()
                 if response.status_code >= 400:
                     error = f"HTTP_{response.status_code}"
                     continue
                 payload = mask_oc(response.json())
-                self.latency.setdefault(target, []).append(int((self.last - started) * 1000))
+                self.latency.setdefault(target, []).append(int((self.local.last - started) * 1000))
                 if isinstance(payload, dict) and "msg" in payload and "result" in payload:
                     return None, "REJECTED: " + str(payload["result"])[:80]
                 return payload, "OK"
@@ -130,8 +135,9 @@ class Client:
                 break
             except Exception as exc:  # 예외 문구에는 요청 주소가 들어갈 수 있어 이름만 남긴다
                 error = type(exc).__name__
-                self.last = time.monotonic()
-        self.errors[f"{target}:{error}"] += 1
+                self.local.last = time.monotonic()
+        with self.lock:
+            self.errors[f"{target}:{error}"] += 1
         return None, error
 
 
@@ -142,6 +148,21 @@ class Laws:
         self.adapter, self.deadline = adapter, deadline
         self.history: Dict[str, Any] = {}
         self.bodies: Dict[Tuple[str, str], Any] = {}
+
+    def compare_all(self, jobs: List[Tuple[Dict[str, Any], str]]) -> List[Dict[str, Any]]:
+        """법령별로 묶어 한 법령은 한 작업자만 맡는다. 같은 연혁·본문을 겹쳐 받지 않고 결과는 입력 순서대로 돌려준다."""
+        groups: Dict[str, List[int]] = {}
+        for index, (row, _) in enumerate(jobs):
+            groups.setdefault(canonical_law_name(str(row.get("법령명") or "")).replace(" ", ""), []).append(index)
+        results: List[Dict[str, Any]] = [{} for _ in jobs]
+
+        def run(indexes: List[int]) -> None:
+            for index in indexes:
+                results[index] = self.compare(*jobs[index])
+
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(run, groups.values()))
+        return results
 
     def versions(self, law_name: str) -> Any:
         key = canonical_law_name(law_name).replace(" ", "")
@@ -287,18 +308,18 @@ def total_of(payload: Any) -> Optional[int]:
 def measure_search(client: Client, laws: Laws, documents: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
     """조문-판례 관계 조회(시행본·단위 지정)와 기존 본문 검색을 같은 조문으로 견준다."""
     counts = Counter((law, art) for d in documents for law, art in {(s[0], s[1]) for s in d["statutes"]})
-    out = []
-    for (law, article), used in counts.most_common(limit):
+    chosen = counts.most_common(limit)
+
+    def measure(item: Tuple[Tuple[str, str], int]) -> Dict[str, Any]:
+        (law, article), used = item
         entry: Dict[str, Any] = {"statute": f"{law} 제{article}조", "documents": used}
         versions, code = laws.versions(law), jo_code(article)
         if isinstance(versions, str) or not code:
-            out.append({**entry, "status": f"UNRESOLVED: {versions if isinstance(versions, str) else '조 번호'}"})
-            continue
+            return {**entry, "status": f"UNRESOLVED: {versions if isinstance(versions, str) else '조 번호'}"}
         try:
             current = select_version(versions, today_korea())
         except ValueError as exc:
-            out.append({**entry, "status": f"UNRESOLVED: {str(exc)[:60]}"})
-            continue
+            return {**entry, "status": f"UNRESOLVED: {str(exc)[:60]}"}
         linked, units = set(), {}
         for hang in (None, "000100", "000200"):
             params = {"MST": current["version_id"], "efYd": current["effective_from"].replace("-", ""), "JO": code}
@@ -307,10 +328,13 @@ def measure_search(client: Client, laws: Laws, documents: List[Dict[str, Any]], 
             linked |= {re.sub(r"\s", "", str(r.get("사건번호"))) for r in rows_with(payload, "사건번호")} if payload else set()
         payload, status = client.get("prec", search=2, org="400201", display=100, query=f"{canonical_law_name(law)} 제{article}조")
         text_hits = {re.sub(r"\s", "", str(r.get("case_number"))) for r in _normalize_case_payload(payload)} if payload else set()
-        out.append({**entry, "status": "OK", "current_version_links": units, "linked_distinct": len(linked),
-                    "text_search_total": total_of(payload) if status == "OK" else status,
-                    "text_search_received": len(text_hits), "overlap": len(linked & text_hits)})
-    return out
+        return {**entry, "status": "OK", "current_version_links": units, "linked_distinct": len(linked),
+                "text_search_total": total_of(payload) if status == "OK" else status,
+                "text_search_received": len(text_hits), "overlap": len(linked & text_hits)}
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        list(pool.map(laws.versions, {law: None for (law, _), _ in chosen}))  # 법령별로 연혁을 먼저 한 번씩 받는다
+        return list(pool.map(measure, chosen))
 
 
 def summarize(report: Dict[str, Any]) -> str:
@@ -362,8 +386,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"측정 불가: 이 환경에서 기존 판례 조회도 되지 않음({reach})")
         return 3
     access = {}
-    for target, params in SAMPLES.items():
-        payload, status = client.get(target, **params)
+    with ThreadPoolExecutor(WORKERS) as pool:
+        probes = list(pool.map(lambda item: (item[0], *client.get(item[0], **item[1])), SAMPLES.items()))
+    for target, payload, status in probes:
         sample = rows_with(payload, "조번호") or rows_with(payload, "법령적용기준일자")
         access[target] = {"status": status, "total": total_of(payload) if payload else None,
                           "top_keys": list(payload)[:5] if isinstance(payload, dict) else None,
@@ -378,8 +403,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     in_documents = {c for d in documents for c in d["cases"]}
-    cases, links = [], {}
-    for number in sorted(in_documents | set(EXTRA_CASES)):
+    links: Dict[str, List[Dict[str, Any]]] = {}
+
+    def measure_case(number: str) -> Dict[str, Any]:
         record, status = find_case(client, adapter, number)
         entry: Dict[str, Any] = {"case": number, "group": "A" if number in in_documents else "B", "lookup": status}
         if record:
@@ -394,13 +420,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 payload, ref_status = client.get("precLsStdYdRefrn", ID=record["source_id"])
                 entry["date_candidates"] = ([{k: str(r.get(k))[:120] for k in ("기준일자유형", "법령적용기준일자", "근거키워드", "대표여부")}
                                             for r in rows_with(payload, "법령적용기준일자")][:6] if payload else ref_status)
-        cases.append(entry)
         print(number, status, entry.get("rows"), flush=True)
+        return entry
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        cases = list(pool.map(measure_case, sorted(in_documents | set(EXTRA_CASES))))
 
     def unit_of(row: Dict[str, Any]) -> str:
         return " ".join(f"{row[k]}{s}" for k, s in (("항번호", ""), ("호번호", "호"), ("목번호", "목")) if row.get(k))
 
-    today, pairs = today_korea(), []
+    today, pairs, pair_jobs = today_korea(), [], []
     for d in documents:
         for number in d["cases"]:
             for row in links.get(number, []):
@@ -411,23 +440,26 @@ def main(argv: Optional[List[str]] = None) -> int:
                               "unit": unit_of(row), "reference_date": d["reference_date"],
                               "applied_date": legal_date(row.get("법령적용기준일자")),
                               "date_source": row.get("적용기준일자출처"), "needs_check": row.get("확인필요여부"),
-                              "origin": row.get("참조조문출처코드"),
-                              "vs_document": laws.compare(row, d["reference_date"] or today),
-                              "vs_current": laws.compare(row, today)})
+                              "origin": row.get("참조조문출처코드")})
+                pair_jobs += [(row, d["reference_date"] or today), (row, today)]
+    compared = laws.compare_all(pair_jobs)
+    for index, pair in enumerate(pairs):
+        pair["vs_document"], pair["vs_current"] = compared[2 * index], compared[2 * index + 1]
     print("쌍", len(pairs), flush=True)
     search = measure_search(client, laws, documents, 8)
 
-    linked_vs_current, seen = [], set()
+    unique, seen = [], set()
     for number, rows in links.items():
         for row in rows:
             key = (row.get("법령명"), row.get("법령일련번호"), row.get("시행일자"), row.get("조번호"), unit_of(row))
             if key in seen:
                 continue
             seen.add(key)
-            result = laws.compare(row, today)
-            linked_vs_current.append({"case": number, "statute": f"{row.get('법령명')} 제{jo_article(row.get('조번호'))}조",
-                                      "unit": unit_of(row), "needs_check": row.get("확인필요여부"),
-                                      **{k: v for k, v in result.items() if k not in ("linked_text", "other_text")}})
+            unique.append((number, row))
+    linked_vs_current = [
+        {"case": number, "statute": f"{row.get('법령명')} 제{jo_article(row.get('조번호'))}조", "unit": unit_of(row),
+         "needs_check": row.get("확인필요여부"), **{k: v for k, v in result.items() if k not in ("linked_text", "other_text")}}
+        for (number, row), result in zip(unique, laws.compare_all([(row, today) for _, row in unique]))]
 
     report = {"measured_on": today, "commit": os.getenv("GITHUB_SHA", ""), "environment": "GitHub Actions" if os.getenv("CI") else "local",
               "access": access, "cases": cases, "pairs": pairs, "search": search, "linked_vs_current": linked_vs_current,
