@@ -105,7 +105,7 @@ class Client:
             started = time.monotonic()
             try:
                 response = httpx.get(SEARCH_URL, params={"OC": self.oc, "target": target, "type": "JSON", **params},
-                                     timeout=20)
+                                     timeout=httpx.Timeout(20, connect=8))
                 self.last = time.monotonic()
                 if response.status_code >= 400:
                     error = f"HTTP_{response.status_code}"
@@ -345,6 +345,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     deadline = time.monotonic() + args.minutes * 60
     client, laws = Client(adapter.api_key, deadline), Laws(adapter, deadline)
 
+    # 기존에 쓰던 판례 목록 조회로 접속 여부부터 본다. 접속이 안 되면 신규 API의 결과로 읽지 않도록 멈춘다.
+    _, reach = client.get("prec", nb=EXTRA_CASES[0])
+    if reach != "OK":
+        print(f"측정 불가: 이 환경에서 기존 판례 조회도 되지 않음({reach})")
+        return 3
     access = {}
     for target, params in SAMPLES.items():
         payload, status = client.get(target, **params)
