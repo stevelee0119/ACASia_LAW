@@ -1,0 +1,598 @@
+diff --git a/apps/web/static/app.js b/apps/web/static/app.js
+index c66b226..7c68109 100644
+--- a/apps/web/static/app.js
++++ b/apps/web/static/app.js
+@@ -3645,6 +3645,16 @@ function renderFindings() {
+   if (refContainer) {
+     refContainer.replaceChildren();
+ 
++    for (const d of docs) {
++      // 조문 관계 검토(TK-259): 문구는 서버가 만들어 보고서와 같다
++      const linkage = d.engine_data?.linkage_lines || [];
++      if (linkage.length) {
++        const box = node("details", null, "detail-section");
++        box.append(node("summary", `${d.filename}: 조문 관계 검토(국가법령정보)`), node("p", "참고 정보이며 판정에 쓰지 않습니다."));
++        for (const line of linkage) box.append(node("p", line.trim()));
++        refContainer.append(box);
++      }
++    }
+     for (const d of docs) {
+       const related = d.engine_data?.related_authorities;
+       if (!related) continue;
+diff --git a/packages/legal_engine/linkage_lines.py b/packages/legal_engine/linkage_lines.py
+new file mode 100644
+index 0000000..a899ee1
+--- /dev/null
++++ b/packages/legal_engine/linkage_lines.py
+@@ -0,0 +1,45 @@
++"""조문 관계 조회 결과(TK-259)를 화면·PDF·DOCX가 함께 쓰는 문구로 바꾼다. 문구를 한곳에서 만들어 서로 달라지지 않게 한다."""
++from __future__ import annotations
++
++from typing import Any, Dict, List, Optional
++
++from .related_authorities import article_label
++
++HEADING = "조문 관계 검토(국가법령정보)"
++
++
++def linkage_lines(provision: Optional[Dict[str, Any]], linked: Optional[Dict[str, Any]]) -> List[str]:
++    lines: List[str] = []
++    for item in (provision or {}).get("items") or []:
++        if item["status"] not in ("DIFFERENT_TEXT", "ARTICLE_REPLACED", "ARTICLE_GONE"):
++            continue
++        source = f"법제처 {item['case_number']} 해석례" if item["source_kind"] == "INTERPRETATION" else f"{item['case_number']} 판례"
++        when = "서면 기준일" if item["reference_date_basis"] == "DOCUMENT" else "현행"
++        change = {
++            "DIFFERENT_TEXT": "문구가 다릅니다",
++            "ARTICLE_REPLACED": f"다른 조문입니다({item.get('linked_title', '')} → {item.get('reference_title', '')})",
++            "ARTICLE_GONE": "그 조문이 없습니다"}[item["status"]]
++        lines.append(f"[적용 조문] {source}: {item['law_name']} {article_label(item['article'])} — 이 자료가 다룬 {item['linked_effective_from']} "
++                     f"시행본과 견주면 {when} 시행본({item['reference_effective_from']})은 {change}. 원용할 때 확인이 필요합니다. "
++                     f"기준: {item['applied_date_source']}(국가법령정보 자동 분석)")
++    for article in (linked or {}).get("articles") or []:
++        if not article.get("cases") and not article.get("interpretations"):
++            continue
++        lines.append(f"[조문 연결 자료] {article['law_name']} {article_label(article['article'])} — 문구가 같은 시행본에 연결된 "
++                     f"판례 {article['cases_total']}건·해석례 {article['interpretations_total']}건 확인, 대법원 최근 순으로 표시 / 검토 자료")
++        for c in article["cases"]:
++            kind = f", {c['case_kind']}" if c.get("case_kind") else ""
++            holding = f" — {c['holding']}" if c.get("holding") else ""
++            lines.append(f"  · {c['case_number']} ({c['court']}, {c['decision_date']}{kind}){holding}")
++        for n in article["interpretations"]:
++            lines.append(f"  · 법제처 {n['case_number']} 해석례({n['decision_date']}) \"{n['case_name']}\"")
++    return lines
++
++
++def report_lines(documents) -> List[str]:
++    out: List[str] = []
++    for doc in documents:
++        lines = linkage_lines(doc.engine_data.get("precedent_provision"), doc.engine_data.get("linked_authorities"))
++        if lines:
++            out += [f"{doc.filename}: {HEADING} / 참고 정보(판정에 쓰지 않음)", *lines]
++    return out
+diff --git a/packages/legal_engine/linked_authorities.py b/packages/legal_engine/linked_authorities.py
+new file mode 100644
+index 0000000..bdf0772
+--- /dev/null
++++ b/packages/legal_engine/linked_authorities.py
+@@ -0,0 +1,142 @@
++"""서면이 인용한 조문을 다룬 대법원 판례·법제처 해석례를 공식 조문 관계로 찾는 보충 단계(TK-259).
++
++- 관계는 시행본마다 따로 달려 있어 현행 시행본만 보면 대부분 비어 있다. 오래 시행된 판부터 정해진 횟수만 묻는다.
++- 조문 문구가 기준일 시행본과 같은 판의 판례만 싣는다. 옛 문구를 다룬 판례는 건수로만 남긴다.
++- 관계 응답에는 법원명이 없다. 사건부호로 대법원 사건을 고르고 판례 원문의 법원명으로 확인한 것만 싣는다.
++- 기존 본문 검색(TK-138)을 바꾸지 않는다. 지적·판정·점수에 쓰지 않는 검토 자료다.
++"""
++from __future__ import annotations
++
++import re
++import time
++from collections import Counter
++from typing import Any, Dict, Iterable, List, Optional
++
++from packages.common.enums import AdapterStatus, CitationType
++from packages.source_adapters.legal_history import select_provision, today_korea
++
++from .precedent_provision import _key, _text
++
++MAX_ARTICLES = 2
++MAX_VERSIONS = 4
++MAX_SHOWN = 3
++MAX_SECONDS = 25.0
++MIN_CALL_SECONDS = 4.0
++
++
++def _number(value: Any) -> str:
++    return re.sub(r"\s", "", str(value or ""))
++
++
++# 대법원 사건부호(민사 다·마·그, 형사 도·모, 행정 두·무, 특허 후, 가사 므·스). '누'는 1998. 3. 1. 전까지 대법원 행정상고 사건이다.
++_SUPREME_RE = re.compile(r"^\d{2,4}(?:다|마|그|도|모|두|무|후|므|스)\d+")
++_OLD_ADMIN_RE = re.compile(r"^\d{2}누\d+")
++_MARK_DATE_RE = re.compile(r"[<\[][^<>\[\]]*?((?:\d{4}\.\s*\d{1,2}\.\s*\d{1,2}[^<>\[\]]*)+)[>\]]")
++
++
++def _maybe_supreme(row: Dict[str, Any]) -> bool:
++    number = _number(row["case_number"])
++    return bool(_SUPREME_RE.match(number) or _OLD_ADMIN_RE.match(number) and str(row.get("decision_date") or "9") < "1998-03-01")
++
++
++def _last_amended(text: str) -> str:
++    """조문에 붙은 개정 표시(<개정 …>, [전문개정 …])의 가장 늦은 날짜. 없으면 빈 문자열."""
++    dates = [d for mark in _MARK_DATE_RE.findall(text or "") for d in re.findall(r"(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})", mark)]
++    return max((f"{int(y):04d}-{int(m):02d}-{int(d):02d}" for y, m, d in dates), default="")
++
++
++def _by_time_in_force(history: List[Dict[str, Any]], when: str, since: str) -> List[Dict[str, Any]]:
++    """기준일까지 시행된 판을 시행 기간이 긴 순서로 늘어놓는다. 조문이 마지막으로 개정되기 전의 판은 문구가 달라 뺀다."""
++    from datetime import date
++    past = [v for v in history if v.get("effective_from") and v["effective_from"] <= when and v.get("version_id")]
++    starts = sorted({v["effective_from"] for v in past}) + [when]
++    until = {start: starts[i + 1] for i, start in enumerate(starts[:-1])}
++    days = lambda v: (date.fromisoformat(until[v["effective_from"]]) - date.fromisoformat(v["effective_from"])).days  # noqa: E731
++    past = [v for v in past if v["effective_from"] >= since]
++    return sorted(past, key=lambda v: (days(v), v["effective_from"]), reverse=True)
++
++
++def discover_linked_authorities(legal: Any, citations: List[Any], verdicts: List[Dict[str, Any]], *,
++                                reference_date: Optional[str], known: Iterable[str] = (),
++                                clock=time.monotonic) -> Dict[str, Any]:
++    out: Dict[str, Any] = {"status": "NO_TARGET", "advisory_only": True, "looked_up": 0, "articles": []}
++    confirmed = {v.get("citation_id") for v in verdicts if v.get("status") == "VERIFIED" or v.get("identity_confirmed")}
++    counted, names = Counter(), {}
++    for c in citations:
++        if c.type == CitationType.STATUTE and c.law_name and c.article and c.citation_id in confirmed:
++            counted[_key(c.law_name, c.article)] += 1
++            names.setdefault(_key(c.law_name, c.article), (c.law_name, c.article))
++    if not counted:
++        return out
++    adapter = getattr(getattr(legal, "registry", None), "law", None)
++    if adapter is None or not hasattr(adapter, "provision_cases") or adapter.status() != AdapterStatus.READY:
++        return {**out, "status": "SOURCE_UNAVAILABLE"}
++    skip = {_number(n) for n in known} | {_number(c.case_number) for c in citations if c.case_number}
++    deadline, when, out["status"] = clock() + MAX_SECONDS, reference_date or today_korea(), "CHECKED"
++    left = lambda: deadline - clock() >= MIN_CALL_SECONDS  # noqa: E731
++    for key, _ in counted.most_common(MAX_ARTICLES):
++        if not left():
++            return {**out, "status": "BUDGET_EXHAUSTED"}
++        name, article = names[key][0], key[1]
++        found = adapter.resolve_statute(name, as_of=when, article=article)
++        base = found.records[0] if found.ok and found.records else None
++        want = select_provision(base, article) if base else {}
++        if want.get("status") != "VERIFIED":
++            out["status"] = "INCOMPLETE"
++            continue
++        cases: Dict[str, Dict[str, Any]] = {}
++        notes: Dict[str, Dict[str, Any]] = {}
++        item = {"law_name": base["law_name"], "article": article, "reference_date": when,
++                "reference_effective_from": base["effective_from"], "versions_checked": 0, "other_text_versions": 0}
++        versions = _by_time_in_force(base.get("version_history") or [], when, _last_amended(want["text"]))[:MAX_VERSIONS]
++        same: Dict[str, bool] = {}
++
++        def same_text(version: Dict[str, Any]) -> bool:
++            key = f"{version['version_id']}@{version['effective_from']}"
++            if key == f"{base['version_id']}@{base['effective_from']}":
++                return True
++            if key not in same:
++                body = adapter.fetch_law_version({**version, "law_name": base["law_name"]}) if left() else None
++                if body is None or not body.ok or not body.records:
++                    out["status"] = "BUDGET_EXHAUSTED" if body is None else "INCOMPLETE"
++                    return False
++                old = select_provision(body.records[0], article)
++                same[key] = old["status"] == "VERIFIED" and _text(old["text"]) == _text(want["text"])
++                item["other_text_versions"] += not same[key]
++            return same[key]
++
++        # 해석례는 드물어 판례를 모두 물은 뒤 남은 시간에 묻는다.
++        for store, lookup in ((cases, adapter.provision_cases), (notes, adapter.provision_interpretations)):
++            for version in versions:
++                if not left():
++                    out["status"] = "BUDGET_EXHAUSTED"
++                    break
++                got = lookup(str(version["version_id"]), version["effective_from"], article)
++                out["looked_up"] += 1
++                item["versions_checked"] += store is cases
++                if not got.ok:
++                    out["status"] = "INCOMPLETE"
++                elif got.records and same_text(version):
++                    for row in got.records:
++                        store.setdefault(_number(row["case_number"]), {**row, "linked_effective_from": version["effective_from"]})
++        shown: List[Dict[str, Any]] = []
++        candidates = sorted((c for n, c in cases.items() if n not in skip and _maybe_supreme(c)),
++                            key=lambda c: (str(c.get("decision_date")), str(c["case_number"])), reverse=True)
++        for candidate in candidates[:MAX_SHOWN + 2]:
++            if len(shown) == MAX_SHOWN:
++                break
++            if not left():
++                out["status"] = "BUDGET_EXHAUSTED"
++                break
++            detail = adapter.fetch_case(candidate)
++            record = detail.records[0] if detail.ok and detail.records else {}
++            if "대법원" in str(record.get("court")):
++                shown.append({**candidate, "court": record["court"], "case_kind": str(record.get("case_kind") or ""),
++                              "holding": re.sub(r"\s+", " ", str(record.get("holding") or "")).strip()[:200]})
++        listed = sorted((r for n, r in notes.items() if n not in skip), key=lambda r: str(r.get("decision_date")), reverse=True)
++        item.update(cases_total=len(cases), cases=shown,
++                    interpretations_total=len(notes), interpretations=listed[:MAX_SHOWN])
++        out["articles"].append(item)
++        if out["status"] == "BUDGET_EXHAUSTED":
++            break
++    return out
+diff --git a/packages/legal_engine/precedent_provision.py b/packages/legal_engine/precedent_provision.py
+new file mode 100644
+index 0000000..1239efc
+--- /dev/null
++++ b/packages/legal_engine/precedent_provision.py
+@@ -0,0 +1,156 @@
++"""판례·법제처 해석례가 다룬 법령 시행본과 서면 기준일 시행본의 조문을 견주는 참고 단계(국가법령정보 조문 관계 조회).
++
++- 공식 원문으로 확인된 판례·해석례 가운데, 서면도 같은 법령·같은 조를 인용한 경우만 견준다.
++- 결과는 참고 정보다. 지적(finding)을 만들지 않고 인용 판정·점수를 바꾸지 않는다. 관계 자료의 기준일은 자동 분석값이라
++  '확인필요여부'가 N이어도 틀릴 수 있어, 기준일의 출처를 항상 함께 싣는다.
++- 조 번호만 같고 제목이 다른 조문(조 번호 이동)은 개정된 문구로 견주지 않고 따로 표시한다.
++"""
++from __future__ import annotations
++
++import re
++import time
++from difflib import SequenceMatcher
++from typing import Any, Dict, List, Optional, Tuple
++
++from packages.common.enums import AdapterStatus, CitationType, VerificationStatus
++from packages.source_adapters.legal_history import legal_date, select_provision, today_korea
++
++from .normalize import canonical_article, canonical_law_name
++
++MAX_CASES = 5
++MAX_PROVISIONS = 6
++MAX_SECONDS = 20.0
++MIN_CALL_SECONDS = 4.0
++_CONFIRMED = {str(VerificationStatus.VERIFIED), str(VerificationStatus.PARTIALLY_VERIFIED)}
++_LOOKUPS = {CitationType.CASE: "case_provisions", CitationType.INTERPRETATION: "interpretation_provisions"}
++_HANJA_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
++_AMEND_MARK_RE = re.compile(r"<[^<>]*\d{4}[^<>]*>|\[[^\[\]]*\d{4}[^\[\]]*\]")
++
++
++def _text(value: str) -> str:
++    return re.sub(r"[\s·ㆍ‧・]", "", _AMEND_MARK_RE.sub("", value or ""))
++
++
++def _key(law: Any, article: Any) -> Tuple[str, str]:
++    return canonical_law_name(str(law or "")).replace(" ", ""), canonical_article(article)
++
++
++def applied_provisions(review: Optional[Dict[str, Any]], citation_id: str) -> List[Dict[str, Any]]:
++    """AI 검토에 함께 보낼 당시 조문. 문구가 다른 것으로 확인된 조문만, 많아야 2건 싣는다."""
++    rows = [i for i in (review or {}).get("items") or []
++            if i.get("citation_id") == citation_id and i.get("status") == "DIFFERENT_TEXT"]
++    return [{"law": f"{i['law_name']} {_article_label(i['article'])}",
++             "version_applied_in_case": i["linked_effective_from"], "date_basis": i["applied_date_source"],
++             "text_applied_in_case": i["linked_text"], "version_at_document_date": i["reference_effective_from"],
++             "text_at_document_date": i["reference_text"]} for i in rows[:2]]
++
++
++def _article_label(article: Any) -> str:
++    head, _, branch = str(article).partition("의")
++    return f"제{head}조" + (f"의{branch}" if branch else "")
++
++
++def compare_provision(linked: Dict[str, Any], other: Dict[str, Any], article: str) -> Dict[str, Any]:
++    left, right = select_provision(linked, article), select_provision(other, article)
++    if left["status"] != "VERIFIED":
++        return {"status": "NOT_ASSESSED", "reason": "LINKED_PROVISION_UNRESOLVED"}
++    if right["status"] in ("NOT_FOUND", "DELETED"):
++        return {"status": "ARTICLE_GONE"}
++    if right["status"] != "VERIFIED":
++        return {"status": "NOT_ASSESSED", "reason": "REFERENCE_PROVISION_UNRESOLVED"}
++    texts = [_text(p["text"]) for p in (left, right)]
++    if texts[0] == texts[1]:
++        return {"status": "SAME_TEXT"}
++    if bool(_HANJA_RE.search(texts[0])) != bool(_HANJA_RE.search(texts[1])):
++        # 한쪽만 한자로 적힌 본문은 글자가 달라도 내용이 바뀌었다고 말할 수 없다.
++        return {"status": "NOT_ASSESSED", "reason": "HANJA_NOTATION"}
++    titles = [_text(str(p.get("article_title") or "")) for p in (left, right)]
++    if all(titles) and titles[0] != titles[1] and SequenceMatcher(None, *titles).ratio() < 0.5 \
++            and SequenceMatcher(None, *texts, autojunk=False).ratio() < 0.5:
++        # 제목과 본문이 모두 다르면 조 번호가 옮겨진 것으로 본다. 제목만 바뀐 같은 조문은 아래에서 문구로 견준다.
++        return {"status": "ARTICLE_REPLACED", "linked_title": left["article_title"], "reference_title": right["article_title"]}
++    return {"status": "DIFFERENT_TEXT", "linked_text": left["text"][:600], "reference_text": right["text"][:600]}
++
++
++def review_precedent_provisions(legal: Any, citations: List[Any], verdicts: List[Dict[str, Any]],
++                                *, reference_date: Optional[str], clock=time.monotonic) -> Dict[str, Any]:
++    summary: Dict[str, Any] = {"status": "NO_TARGET", "advisory_only": True, "looked_up": 0, "items": []}
++    cited = {_key(c.law_name, c.article) for c in citations if c.type == CitationType.STATUTE and c.law_name and c.article}
++    by_id = {c.citation_id: c for c in citations}
++    cases: Dict[Tuple[Any, str], Tuple[Any, Dict[str, Any]]] = {}
++    for verdict in verdicts:
++        citation, official = by_id.get(verdict.get("citation_id")), verdict.get("official_record") or {}
++        if citation is not None and citation.type in _LOOKUPS and official.get("source_id") \
++                and str(verdict.get("status")) in _CONFIRMED:
++            cases.setdefault((citation.type, str(official["source_id"])), (citation, official))
++    if not cited or not cases:
++        return summary
++    adapter = getattr(getattr(legal, "registry", None), "law", None)
++    if adapter is None or not hasattr(adapter, "case_provisions") or adapter.status() != AdapterStatus.READY:
++        return {**summary, "status": "SOURCE_UNAVAILABLE"}
++    deadline = clock() + MAX_SECONDS
++    left = lambda: deadline - clock() >= MIN_CALL_SECONDS  # noqa: E731
++    when, status, bodies = reference_date or today_korea(), "CHECKED", {}
++    for (kind, source_id), (citation, official) in list(cases.items())[:MAX_CASES]:
++        if not left():
++            status = "BUDGET_EXHAUSTED"
++            break
++        response = getattr(adapter, _LOOKUPS[kind])(source_id)
++        decided = legal_date(official.get("decision_date"))
++        summary["looked_up"] += 1
++        if response.status != AdapterStatus.READY:
++            status = "INCOMPLETE"
++            continue
++        rows: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
++        for row in response.records:
++            if kind == CitationType.INTERPRETATION:
++                # 해석례 관계에는 기준일·확인필요 칸이 없다. 해석일에 시행 중이던 판인지로만 거른다.
++                row = {**row, "applied_date": decided, "applied_date_source": "해석일", "from_reference": True,
++                       "needs_check": not decided or not row["effective_from"] or row["effective_from"] > decided}
++            if _key(row["law_name"], row["article"]) in cited and row["version_id"] and row["effective_from"]:
++                key = (*_key(row["law_name"], row["article"]), row["version_id"])
++                # 같은 연결이 참조조문·본문추출로 겹치면 참조조문 행을 쓴다.
++                if key not in rows or row["from_reference"] and not rows[key]["from_reference"]:
++                    rows[key] = row
++        for (law, article, version), row in rows.items():
++            if len(summary["items"]) >= MAX_PROVISIONS:
++                status = "INCOMPLETE"
++                break
++            item = {"citation_id": citation.citation_id, "source_kind": str(kind), "case_number": official.get("case_number"),
++                    "law_name": row["law_name"], "article": row["article"], "linked_effective_from": row["effective_from"],
++                    "applied_date": row["applied_date"], "applied_date_source": row["applied_date_source"],
++                    "needs_check": row["needs_check"], "reference_date": when,
++                    "reference_date_basis": "DOCUMENT" if reference_date else "CURRENT"}
++            summary["items"].append(item)
++            if not row["from_reference"]:
++                # 본문에서 자동으로 뽑은 연결은 '확인필요 N'이어도 시행본이 틀린 실례가 있어 견주지 않는다.
++                item.update(status="NOT_ASSESSED", reason="BODY_EXTRACTED_LINK")
++                continue
++            if row["needs_check"] or (decided and row["applied_date"] and row["applied_date"] > decided):
++                item.update(status="NOT_ASSESSED", reason="APPLIED_DATE_UNCERTAIN")
++                continue
++            if not left():
++                item.update(status="NOT_ASSESSED", reason="BUDGET_EXHAUSTED")
++                status = "BUDGET_EXHAUSTED"
++                continue
++            key = (law, article)
++            if key not in bodies:
++                found = adapter.resolve_statute(row["law_name"], as_of=when, article=article)
++                bodies[key] = found.records[0] if found.ok and found.records else None
++            other = bodies[key]
++            if other is None:
++                item.update(status="NOT_ASSESSED", reason="REFERENCE_VERSION_UNRESOLVED")
++                continue
++            item["reference_effective_from"] = other.get("effective_from")
++            if str(other.get("version_id")) == version and other.get("effective_from") == row["effective_from"]:
++                item["status"] = "SAME_VERSION"
++                continue
++            history = adapter.search_law_history(row["law_name"]) if left() else None
++            selected = next((r for r in (history.records if history is not None and history.ok else [])
++                             if str(r["version_id"]) == version and r["effective_from"] == row["effective_from"]), None)
++            linked = adapter.fetch_law_version(selected) if selected and left() else None
++            if linked is None or not linked.ok or not linked.records:
++                item.update(status="NOT_ASSESSED", reason="LINKED_VERSION_UNAVAILABLE")
++                continue
++            item.update(compare_provision(linked.records[0], other, article))
++    return {**summary, "status": status}
+diff --git a/packages/report_engine/docx_report.py b/packages/report_engine/docx_report.py
+index 7f90779..9f818f4 100644
+--- a/packages/report_engine/docx_report.py
++++ b/packages/report_engine/docx_report.py
+@@ -255,6 +255,9 @@ def build_report_docx(run_result, *, project=None, manifest=None, reveal_sealed=
+     from packages.legal_engine.related_authorities import report_lines as related_lines
+     for line in related_lines(run_result.documents):
+         paragraph(line)
++    from packages.legal_engine.linkage_lines import report_lines as linkage_report_lines
++    for line in linkage_report_lines(run_result.documents):
++        paragraph(line)
+     from packages.rag_engine.review import report_lines
+     reference_lines = report_lines(run_result)
+     if reference_lines:
+diff --git a/packages/report_engine/pdf_report.py b/packages/report_engine/pdf_report.py
+index 937fe04..18242b5 100644
+--- a/packages/report_engine/pdf_report.py
++++ b/packages/report_engine/pdf_report.py
+@@ -321,6 +321,9 @@ def build_report_pdf(
+     from packages.legal_engine.related_authorities import report_lines as related_lines
+     for line in related_lines(run_result.documents):
+         story.append(Paragraph(_escape(line), styles["small"]))
++    from packages.legal_engine.linkage_lines import report_lines as linkage_report_lines
++    for line in linkage_report_lines(run_result.documents):
++        story.append(Paragraph(_escape(line), styles["small"]))
+ 
+     # --- 6. 문서 포렌식·전자서명 --------------------------------------------
+     story.append(PageBreak())
+diff --git a/packages/source_adapters/official_legal.py b/packages/source_adapters/official_legal.py
+index a052022..f41c3fa 100644
+--- a/packages/source_adapters/official_legal.py
++++ b/packages/source_adapters/official_legal.py
+@@ -297,6 +297,52 @@ class OfficialLegalMixin:
+                 response.status, response.message = AdapterStatus.ERROR, str(exc)
+         return response
+ 
++    def case_provisions(self, source_id):
++        """판례(정보일련번호)에 연결된 법령 시행본·조문 목록(lawSearch.do?target=precRltJo)."""
++        response, rows = self._linkage("precRltJo", "조번호", ID=str(source_id))
++        response.records = [{
++            **_linked_provision(r), "applied_date": legal_date(r.get("법령적용기준일자")),
++            "applied_date_source": str(r.get("적용기준일자출처") or ""),
++            "from_reference": str(r.get("참조조문출처코드") or "") == "380401",
++            "needs_check": str(r.get("확인필요여부") or "").upper() != "N"} for r in rows]
++        return response
++
++    def interpretation_provisions(self, source_id):
++        """법령해석례(일련번호)에 연결된 법령 시행본·조문 목록(target=expcRltJo). 기준일·확인필요 칸은 없다."""
++        response, rows = self._linkage("expcRltJo", "조번호", ID=str(source_id))
++        response.records = [_linked_provision(r) for r in rows]
++        return response
++
++    def provision_cases(self, version_id, effective_from, article):
++        """조문(시행본·조)에 연결된 판례 목록(target=joRltPrec, 최근 선고 100건). 시행본이 정확히 맞아야 나오고 법원명은 없다."""
++        response, rows = self._linkage("joRltPrec", "사건번호", sort="ddes", **_provision_params(version_id, effective_from, article))
++        response.records = [{
++            "case_number": re.sub(r"\s+", "", str(r["사건번호"])),
++            "decision_date": legal_date(r.get("선고일자")), "case_name": body_text(r.get("사건명")),
++            "source_id": str(r.get("판례정보일련번호") or "")} for r in rows]
++        return response
++
++    def provision_interpretations(self, version_id, effective_from, article):
++        """조문(시행본·조)에 연결된 법제처 해석례 목록(target=joRltExpc)."""
++        response, rows = self._linkage("joRltExpc", "안건번호", **_provision_params(version_id, effective_from, article))
++        response.records = [{
++            "case_number": re.sub(r"\s+", "", str(r["안건번호"])), "case_name": body_text(r.get("안건명")),
++            "decision_date": legal_date(r.get("해석일자")), "source_id": str(r.get("법령해석례일련번호") or "")} for r in rows]
++        return response
++
++    def _linkage(self, target, key, **params):
++        """조문 관계 목록 공통 조회. 감싸는 칸 이름에 기대지 않고 key를 가진 가장 안쪽 행을 읽는다."""
++        response, payload = self._legal_json(f"{target}:{'/'.join(params.values())}", target=target, display=100, **params)
++        if not response.ok:
++            return response, []
++        root = payload.get(target[0].upper() + target[1:]) if isinstance(payload, dict) else None
++        if not isinstance(root, dict) or str(root.get("resultCode") or "") != "00":
++            response.status, response.message = AdapterStatus.ERROR, "Unexpected linkage payload"
++            return response, []
++        rows = _rows_having(root, key)
++        response.complete = str(root.get("totalCnt") or "") == str(len(rows))
++        return response, rows
++
+     # -- 행정규칙(훈령·예규·고시·지침) ---------------------------------------
+     # 목록: lawSearch.do?target=admrul, 본문: lawService.do?target=admrul&ID=일련번호.
+     # 응답 필드 이름은 행정규칙명·행정규칙종류·발령번호·소관부처명·시행일자 등이다.
+@@ -432,3 +478,28 @@ def _rule_articles(full_text):
+         end = heads[index + 1].start() if index + 1 < len(heads) else len(full_text)
+         texts[key] = full_text[head.start():end].strip()
+     return articles, texts
++
++
++def _rows_having(node, key):
++    if isinstance(node, list):
++        return [row for item in node for row in _rows_having(item, key)]
++    if not isinstance(node, dict):
++        return []
++    inner = [row for value in node.values() if isinstance(value, (dict, list)) for row in _rows_having(value, key)]
++    return inner or ([node] if node.get(key) else [])
++
++
++def _provision_params(version_id, effective_from, article):
++    head, _, branch = str(article).partition("의")
++    return {"MST": str(version_id), "efYd": str(effective_from).replace("-", ""), "JO": f"{int(head):04d}{int(branch or 0):02d}"}
++
++
++def _linked_provision(row):
++    return {"law_name": str(row.get("법령명") or ""), "law_id": str(row.get("법령ID") or ""),
++            "version_id": str(row.get("법령일련번호") or ""), "effective_from": legal_date(row.get("시행일자")),
++            "article": _linked_article(row["조번호"])}
++
++
++def _linked_article(code):
++    digits = str(code).zfill(6)
++    return str(int(digits[:4])) + (f"의{int(digits[4:])}" if int(digits[4:]) else "")
+diff --git a/packages/verification_engine/pipeline.py b/packages/verification_engine/pipeline.py
+index b13b693..aca8bec 100644
+--- a/packages/verification_engine/pipeline.py
++++ b/packages/verification_engine/pipeline.py
+@@ -384,6 +384,13 @@ _ESCALATION_ALLOWANCE = 4096  # 정밀 검토 단계가 붙이는 1차 판단(JS
+ _QUESTION_ALLOWANCE = 4096    # 과업 문구·형식 안내·메타데이터(예산 계산용 여유, 실제 크기는 보내기 직전에 다시 잰다)
+ 
+ 
++APPLIED_PROVISION_INSTRUCTION = (
++    " applied_provisions는 이 판결이 적용한 시행본과 문서 기준일 시행본의 조문이다. 두 문구의 차이가 문서 주장의 전제가 되는 "
++    "요건·효과에 영향을 주는지 rationale ③에서 밝히고, 영향이 없으면 없다고 적어라. 개정 사실만으로 판결을 원용할 수 없다고 "
++    "단정하지 말라. date_basis는 법제처의 자동 분석값이다. 조문 문장을 evidence_quotes에 넣지 말라."
++)
++
++
+ def _router_input_cap(router) -> int:
+     from packages.llm_router.budget import budget_settings
+ 
+@@ -1125,6 +1132,51 @@ class VerificationPipeline:
+                 except Exception as exc:
+                     stage.error = type(exc).__name__
+                     result.unverified_items.append({"kind": "precedent_change", "reason": "판례 변경 역조회 미완료"})
++        # 판례가 적용한 시행본과 서면 기준일 시행본의 조문 대조(참고 정보). 지적·판정을 바꾸지 않는다.
++        from packages.legal_engine.precedent_provision import review_precedent_provisions
++        with manifest.stage("precedent_provision", [], inputs=0, unit="조문을 견준 판례", document_id=doc.document_id) as stage:
++            if context.profile == VerificationProfile.QUICK:
++                stage.skip_reason = "빠른 검토에서는 판례 적용 조문을 견주지 않음"
++            else:
++                try:
++                    verdicts = result.engine_data.get("legal_verdicts") or []
++                    when = context.case_date or next((v["inferred_case_date"] for v in verdicts if v.get("inferred_case_date")), None)
++                    provisions = review_precedent_provisions(self.legal, citations, verdicts, reference_date=when)
++                    stage.inputs = provisions["looked_up"]
++                    if provisions["status"] == "NO_TARGET":
++                        stage.skip_reason = "판례와 조문을 함께 인용한 대상이 없음"
++                    elif provisions["status"] == "SOURCE_UNAVAILABLE":
++                        stage.skip_reason = "공식 조문 관계 조회를 쓸 수 없음"
++                    else:
++                        result.engine_data["precedent_provision"] = provisions
++                except Exception as exc:
++                    stage.error = type(exc).__name__
++                    result.unverified_items.append({"kind": "precedent_provision", "reason": "판례 적용 조문 대조 미완료"})
++        # 인용 조문에 연결된 대법원 판례·법제처 해석례(보충 자료). 지적·판정을 바꾸지 않는다.
++        from packages.legal_engine.linked_authorities import discover_linked_authorities
++        with manifest.stage("linked_authorities", [], inputs=0, unit="조문 관계 조회", document_id=doc.document_id) as stage:
++            if context.profile == VerificationProfile.QUICK:
++                stage.skip_reason = "빠른 검토에서는 조문에 연결된 판례를 찾지 않음"
++            else:
++                try:
++                    verdicts = result.engine_data.get("legal_verdicts") or []
++                    when = context.case_date or next((v["inferred_case_date"] for v in verdicts if v.get("inferred_case_date")), None)
++                    known = [p["case_number"] for p in (result.engine_data.get("related_authorities") or {}).get("precedents") or []]
++                    linked = discover_linked_authorities(self.legal, citations, verdicts, reference_date=when, known=known)
++                    stage.inputs = linked["looked_up"]
++                    if linked["status"] == "NO_TARGET":
++                        stage.skip_reason = "공식 확인된 인용 조문이 없음"
++                    elif linked["status"] == "SOURCE_UNAVAILABLE":
++                        stage.skip_reason = "공식 조문 관계 조회를 쓸 수 없음"
++                    else:
++                        result.engine_data["linked_authorities"] = linked
++                except Exception as exc:
++                    stage.error = type(exc).__name__
++                    result.unverified_items.append({"kind": "linked_authorities", "reason": "조문에 연결된 판례 조회 미완료"})
++        from packages.legal_engine.linkage_lines import linkage_lines
++        lines = linkage_lines(result.engine_data.get("precedent_provision"), result.engine_data.get("linked_authorities"))
++        if lines:
++            result.engine_data["linkage_lines"] = lines
+         # 법령 적용 시점(행위시법): 시행 버전이 둘 이상인 조문에 대한 주장을 버전별로 대조한다(v4 P3)
+         with manifest.stage("temporal_review", result.findings, inputs=0, unit="검토한 조문 주장", document_id=document.document_id) as stage:
+             found = self._temporal_reviews(doc, citations, context)
+@@ -2021,6 +2073,23 @@ class VerificationPipeline:
+                 "opinion_sections에 적힌 반대의견·별개의견 구간의 문장은 판결의 판시가 아니므로 문서 주장을 "
+                 "지지하는 근거로 인용하지 말라."
+             )
++            # 판례가 적용한 조문이 서면 기준일 조문과 다르면 두 문구를 함께 보낸다. 덧붙인 탓에 검토 자체가 막히면 뺀다.
++            from packages.legal_engine.precedent_provision import applied_provisions
++            provisions = applied_provisions(result.engine_data.get("precedent_provision"), citation.citation_id)
++            provision_note = {}
++            if provisions:
++                from packages.pii_engine.detector import detect
++                extended = {**official_doc_evidence,
++                            "official": {**official_doc_evidence["official"], "applied_provisions": provisions}}
++                extended_question = question + APPLIED_PROVISION_INSTRUCTION
++                if context.external_ai_policy != ExternalAIPolicy.ORIGINAL and any(
++                        m.confidence >= 0.6 for m in detect(json.dumps(provisions, ensure_ascii=False))):
++                    provision_note = {"applied_provisions_omitted": "PRIVACY_GATE"}
++                elif _request_bytes(extended_question, extended) > input_cap:
++                    provision_note = {"applied_provisions_omitted": "INPUT_LIMIT"}
++                else:
++                    question, official_doc_evidence = extended_question, extended
++                    provision_note = {"applied_provisions": len(provisions)}
+             # 보내기 직전 실제 요청 크기를 다시 잰다(가림으로 길어진 경우 등). 넘으면 부르지 않는다(TK-141).
+             _cascade_extra = {"attested_tokens": attested_tokens} if attested_tokens is not None else {}
+             outcome = asyncio.run(self._sized_cascade(
+@@ -2149,6 +2218,7 @@ class VerificationPipeline:
+                 "source_truncated": pack["coverage_status"] != "FULL",
+                 "evidence_pack": _pack_summary(pack, projected) | {"sent_sha256": pack_hash},
+                 "input_budget": budget_note,
++                **provision_note,
+                 "reason": reason,
+                 "additional_advice": additional_advice,
+                 "stages": outcome.stages,

@@ -2,14 +2,15 @@ name: 조문 관계 API 확인 실측
 
 # 법제처가 2026-12-30 개방한 '판례·해석례 - 법조문' 관계 API의 도입 효과를 구현 전에 잰다.
 # 실행: Actions → "조문 관계 API 확인 실측" → Run workflow, 또는 커밋 메시지에 표지를 넣어 push
-#   [law-linkage] 판례 → 조문(전체), [linked-authorities] 조문 → 판례·해석례(시행본별 분포와 쓸모)
+#   [law-linkage] 판례 → 조문(전체), [linked-authorities] 조문 → 판례·해석례(시행본별 분포와 쓸모),
+#   [tk259-flow] 기준 코드와 TK-259 참고 구현을 같은 문서로 견줌
 on:
   workflow_dispatch:
     inputs:
       mode:
         description: "실측 종류"
         type: choice
-        options: [law-linkage, linked-authorities]
+        options: [law-linkage, linked-authorities, tk259-flow]
   push:
     branches: ["claude/**"]
 
@@ -27,7 +28,8 @@ jobs:
       github.event.repository.fork == false &&
       (github.event_name == 'workflow_dispatch' ||
        contains(github.event.head_commit.message, '[law-linkage]') ||
-       contains(github.event.head_commit.message, '[linked-authorities]'))
+       contains(github.event.head_commit.message, '[linked-authorities]') ||
+       contains(github.event.head_commit.message, '[tk259-flow]'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -48,6 +50,17 @@ jobs:
       - name: 실측(조문 → 판례·해석례)
         if: inputs.mode == 'linked-authorities' || contains(github.event.head_commit.message, '[linked-authorities]')
         run: python scripts/measure_linked_authorities.py --out linked-authorities.json --minutes 20
+      - name: 실측(TK-259 참고 구현 전체 흐름)
+        if: inputs.mode == 'tk259-flow' || contains(github.event.head_commit.message, '[tk259-flow]')
+        run: |
+          cp -r . "$RUNNER_TEMP/reference"
+          git -C "$RUNNER_TEMP/reference" apply docs/handoff/tickets/TK-259_reference.patch
+          export LV_DATA_DIR="$RUNNER_TEMP/base-data"; mkdir -p "$LV_DATA_DIR" "$RUNNER_TEMP/reference-data"
+          python scripts/measure_tk259_flow.py --run . --out flow-base.json & BASE=$!
+          LV_DATA_DIR="$RUNNER_TEMP/reference-data" python scripts/measure_tk259_flow.py --run "$RUNNER_TEMP/reference" --out flow-reference.json & NEW=$!
+          python scripts/measure_tk259_flow.py --out references.json --references "$(cat docs/scorecards/tk259_reference_cases.txt)" & REF=$!
+          wait $BASE; wait $NEW; wait $REF
+          python scripts/measure_tk259_flow.py --compare flow-base.json flow-reference.json | tee law-linkage.md
       - name: 실측(판례 → 조문)
         if: inputs.mode == 'law-linkage' || contains(github.event.head_commit.message, '[law-linkage]')
         run: |
@@ -64,4 +77,7 @@ jobs:
             law-linkage.json
             law-linkage.md
             linked-authorities.json
+            flow-base.json
+            flow-reference.json
+            references.json
           retention-days: 30
