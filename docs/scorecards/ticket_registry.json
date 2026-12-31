@@ -1113,7 +1113,13 @@
       "merged_on": "2026-12-04",
       "deployed_on": "2026-12-04",
       "deployed_sha": "1990212b753dc62ec05a4e8607f9252bfd793516"
+    },
+    "TK-259": {
+      "status": "open",
+      "priority": "P2",
+      "kind": "user_request",
+      "note": "판례가 적용한 조문과 서면 기준일 조문의 대조(참고 정보, 판정 불변). 추정 개선, 사용자 지시로 구현. 실측 law_linkage_measurement_20261231."
     }
   },
-  "updated_on": "2026-12-04"
+  "updated_on": "2026-12-31"
 }
