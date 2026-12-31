@@ -1,6 +1,7 @@
 """TK-260: 재결례·위원회 결정·부처 해석·행정규칙·법원명 확인. 응답 꼴은 2026-12-31 공식 API 실측을 따른다."""
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -9,7 +10,7 @@ from packages.common.enums import CitationType, ExternalAIPolicy, Severity
 from packages.legal_engine.actionable_guidance import SCOURT_RULING_SEARCH_URL
 from packages.legal_engine.argument_validity_verifier import verify_argument_validity
 from packages.legal_engine.citation_extractor import extract_from_text
-from packages.legal_engine.public_authority import number_key, queries, same_agency
+from packages.legal_engine.public_authority import SOURCES, number_key, queries, same_agency
 from packages.legal_engine.claim_review import review_claims
 from packages.legal_engine.verifier import LegalVerifier
 from packages.verification_engine.ai_document_detector import _unconfirmed_authority
@@ -273,10 +274,133 @@ def test_statute_shaped_admin_rule_is_labelled_as_admin_rule():
     ("INTERPRETATION", "PARTIALLY_VERIFIED", {"source_id": "1"}, "공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)"),
     ("STATUTE", "PARTIALLY_VERIFIED", {"source_id": "1", "rule_name": "규정"}, "공식 목록과 이름 일치 (내용·사건 적용은 직접 검토)"),
     ("STATUTE", "PARTIALLY_VERIFIED", {"source_id": "1"}, "검토 완료"),
-    ("ADMIN_APPEAL", "PARTIALLY_VERIFIED", None, "검토 완료"),
+    ("INTERPRETATION", "PARTIALLY_VERIFIED", None, "같은 번호의 기록이 여러 건 (직접 선택 필요)"),
     ("ADMIN_APPEAL", "UNVERIFIED", None, "미확인 범위"),
 ])
 def test_confirmed_authority_row_says_what_was_confirmed(kind, status, record, label):
     result = module.DocumentResult("doc", "synthetic.txt", citations=[{"citation_id": "c1", "type": kind, "raw_text": "인용", "page": 1}])
     result.engine_data["legal_verdicts"] = [{"citation_id": "c1", "type": kind, "status": status, "official_record": record}]
     assert [i.verdict_label for i in build_document_review_items(result)] == [label]
+
+
+# --- 독립 검토(2026-12-31)에서 재현된 결함 -------------------------------------------------------------
+
+@pytest.mark.parametrize("text,name", [
+    ("쟁점 1·2 근로기준법 제23조 위반 여부", "근로기준법"), ("별지 1·2 민법 제750조를 본다.", "민법"),
+    ("「2020년 개정 근로기준법」 제23조를 든다.", "근로기준법"), ("「1) 근로기준법」 제23조를 든다.", "근로기준법"),
+    ("「민법 제750조 및 상법」 제24조를 든다.", "상법"),
+    ("「구 5·18민주화운동 등에 관한 특별법」 제2조를 든다.", "5·18민주화운동 등에 관한 특별법"),
+    ("원고는 6·25 전사자유해의 발굴 등에 관한 법률 제2조를 든다.", "6·25 전사자유해의 발굴 등에 관한 법률"),
+    ("「4·16세월호참사 진상규명 및 안전사회 건설 등을 위한 특별법」 제2조를 든다.", "4·16세월호참사 진상규명 및 안전사회 건설 등을 위한 특별법")])
+def test_only_event_dates_belong_to_a_law_name(text, name):
+    assert [c.law_name for c in extract_from_text(text) if c.type == CitationType.STATUTE][-1] == name
+
+
+@pytest.mark.parametrize("text,date", [
+    ("조심 2019서1234, 2019. 1. 2.자 부과처분 취소 사건에서 본다.", None),
+    ("작성일 2021. 3. 4.\n조심 2019서1234 결정을 보면", None),
+    ("중앙행정심판위원회 2020-12345, 2020. 1. 2.자 운전면허취소처분 취소청구 재결", None),
+    ("조심 2019서1234, 2020. 5. 1.자 결정을 본다.", "2020-05-01"), ("조심 2019서1234, 2020. 5. 1. 참조", "2020-05-01"),
+    ("조세심판원은 2020. 5. 1. 조심 2019서1234 결정에서 판단하였다.", "2020-05-01")])
+def test_unrelated_dates_are_not_ruling_dates(text, date):
+    assert [c.decision_date for c in extract_from_text(text) if c.type == A] == [date]
+
+
+def test_neighbouring_ruling_date_is_not_borrowed():
+    found = extract_from_text("조심 2018서1111 2019. 5. 1., 조심 2019서1234 2020. 5. 1. 결정")
+    assert [(c.case_number, c.decision_date) for c in found] == [("조심2018서1111", None), ("조심2019서1234", None)]
+
+
+@pytest.mark.parametrize("text", [
+    "산불조심 2020년 3월 캠페인 포스터를 게시하였다.", "낙상 조심 2021년 1월 안내문을 붙였다.",
+    "마지막 대결은 2020. 1. 2. 19시 30분에 열렸다.", "서울중앙지방법원 2020. 1. 2., 10시 30분에 출석하였다.",
+    "서울중앙지방법원 2020. 1. 2. 10시 30분에 출석하였다.",
+    "원고는 2019. 3. 4. 조심2019서1234호로 심판청구를 하였다.", "고용노동부 근로기준정책과-1234의 회신 기한이 지났다.",
+    "고용노동부 근로기준정책과-1234 회신 요청 공문을 받았다.", "국세청 해석 (납세자보호담당관-55호 접수증)",
+    "고용노동부 회신 근로감독과-12호로 접수된 진정사건이다.", "고용노동부 고객상담센터-1350 회신",
+    "국가인권위원회 26진정0001234호로 조사 중이다."])
+def test_ordinary_words_and_pending_matters_are_not_citations(text):
+    assert extract_from_text(text) == []
+
+
+def test_pending_appeal_number_is_not_reported_missing(adapter, monkeypatch):  # noqa: F811
+    serve(monkeypatch, adapter, {})
+    result = verifier(adapter).verify_citations(extract_from_text("청구인의 사건(중앙행정심판위원회 2026-12345호)은 현재 심리 중이다."))
+    assert [f for f in result.findings if f.severity != Severity.INFO] == []
+
+
+@pytest.mark.parametrize("filler", ["대법원 2020. 1. 2.{}", "대판 2020. 1. 2{}", "고용노동부{}가-나", "조세심판원{}조심", "중앙행정심판위원회 2020. 1. 2{}재",
+                                    "국가인권위원회{}진", "고용노동부 회신 가나과-12{}나", "조심 2019서12{}나", "법제처 법령해석{}가-나", "헌법재판소 2020. 1. 2{}가"])
+def test_long_blank_runs_stay_fast(filler):
+    def seconds(n):
+        started = time.perf_counter()
+        extract_from_text(filler.format(" " * n))
+        return time.perf_counter() - started
+
+    extract_from_text(filler.format("  "))
+    assert seconds(1000) < 1.0
+
+
+@pytest.mark.parametrize("text,status", [
+    ("경기행심2020-12345 재결", "NOT_FOUND"), ("경행심2020-12345 재결", "NOT_FOUND"),
+    ("서울특별시행정심판위원회 2020-12345 재결", "NOT_FOUND"), ("중앙행정심판위원회 2020-12345 재결", "PARTIALLY_VERIFIED"),
+    ("경기도행정심판위원회 2020. 2. 3. 2020-12345 재결", "PARTIALLY_VERIFIED")])
+def test_same_number_of_another_commission_is_not_a_match(adapter, monkeypatch, text, status):  # noqa: F811
+    """번호는 위원회마다 따로 붙는다. 번호와 의결일이 모두 같으면 재결청 표기 차이로 본다(옛 기록은 처분청을 적기도 한다)."""
+    serve(monkeypatch, adapter, {"decc": [DECC]}, {"decc": ("PrecService", DECC_BODY)})
+    result = verifier(adapter).verify_citations(extract_from_text(text))
+    assert [v["status"] for v in result.data["verdicts"]] == [status]
+
+
+@pytest.mark.parametrize("years", [(2009,), (2009, 2010)])
+def test_reply_number_repeated_every_year_needs_a_matching_date(adapter, monkeypatch, years):  # noqa: F811
+    rows = [{"법령해석일련번호": str(y), "안건번호": "재산세과-123", "안건명": "시험", "해석기관명": "국세청", "해석일자": f"{y}0304"} for y in years]
+    serve(monkeypatch, adapter, {"ntsCgmExpc": rows})
+    result = verifier(adapter).verify_citations(extract_from_text("국세청 2015. 3. 4. 재산세과-123 해석"))
+    assert [v["status"] for v in result.data["verdicts"]] == ["NOT_FOUND"]
+    assert "2009-03-04" in result.findings[0].detail and result.findings[0].severity == Severity.MEDIUM
+
+
+@pytest.mark.parametrize("text,target,official", [
+    ("조심 19서1234, 2020. 5. 1. 결정", "ttSpecialDecc", "조심 2019서1234"), ("국심 99서1234 결정", "ttSpecialDecc", "국심1999서1234"),
+    ("조세심판원 2020. 5. 1. 2019서1234 결정", "ttSpecialDecc", "조심 2019서1234"),
+    ("조심-2019-서-1234 결정", "ttSpecialDecc", "조심 2019서1234"),
+    ("조심 2019서1235 결정", "ttSpecialDecc", "조심 2019서1234, 2019서1235(병합)"),
+    ("국가인권위원회 17진정0123456 결정", "nhrck", "17진정0123456·17진정0123457(병합)"),
+    ("국가인권위원회 17진정0123456 결정", "nhrck", "17-진정-0123456"),
+    ("국세청 서면-2016-법령해석재산-4567 해석", "ntsCgmExpc", "서면-2016-법령해석재산-4567[법령해석과-1234]")])
+def test_official_number_notations_match(adapter, monkeypatch, text, target, official):  # noqa: F811
+    source = next(s for s in SOURCES.values() if s.target == target)
+    row = {"자료일련번호": "7", source.number_key: official, "사건명": "시험", source.agency_key: "기관", source.date_key: "20200501"}
+
+    def request(url, *, params):
+        assert params["target"] == target
+        return httpx.Response(200, json={"X": {"totalCnt": 1, "page": 1, target: [row]}} if "ID" not in params else {"X": {"자료일련번호": "7", "이유": "이유"}})
+
+    monkeypatch.setattr(adapter, "_http_get", request)
+    citations = extract_from_text(text)
+    assert [c.type for c in citations] == [I if target == "ntsCgmExpc" else A]
+    result = verifier(adapter).verify_citations(citations)
+    assert result.data["verdicts"][0]["status"] == "PARTIALLY_VERIFIED" and result.findings == []
+
+
+def test_unindexed_agency_reply_has_one_notice(adapter, monkeypatch, tmp_path):  # noqa: F811
+    serve(monkeypatch, adapter, {})
+    doc = document("원고는 행정안전부 2020. 3. 4. 지방공무원과-123 유권해석을 근거로 든다.")
+    monkeypatch.setattr(SourceRegistry, "law", property(lambda self: adapter))
+    monkeypatch.setattr(module, "parse_document", lambda *args, **kw: doc)
+    monkeypatch.setattr(module, "PseudonymStore", lambda project_id: PseudonymStore(project_id, root=tmp_path))
+    result = module.VerificationPipeline(registry=SourceRegistry()).run(
+        "run-260", module.ProjectContext("project-260"), [module.DocumentInput("doc", "synthetic.txt", "synthetic.txt")]).documents[0]
+    assert len([f for f in result.findings if "해석" in f.title]) == 1, [f.title for f in result.findings]
+
+
+def test_constitutional_citation_with_comma_keeps_its_type():
+    found = extract_from_text("헌법재판소 2020. 3. 26, 2018헌바123 결정")
+    assert [(c.type, c.decision_date) for c in found] == [(CitationType.CONSTITUTIONAL, "2020-03-26")]
+
+
+@pytest.mark.parametrize("official", ["서울고법(춘천)", "서울고등법원(춘천재판부)"])
+def test_high_court_branch_panel_is_the_same_court(official):
+    citation = extract_from_text("서울고등법원 2020. 5. 1. 선고 2019나1234 판결")[0]
+    assert LegalVerifier._compare_metadata(citation, {"court": official}) == []

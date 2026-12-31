@@ -44,7 +44,7 @@ KIND_RE = r"(?:전원합의체\s*)?(?:판결|결정|명령|선고|자)"
 FULL_CASE_RE = re.compile(
     rf"(?P<court>{COURT_RE}|(?<![가-힣])대[판결])(?:\s*(?P<particle>은|는|도|이|가|의))?\s*"
     rf"(?P<date>{DATE_RE})\s*"
-    rf"(?:선고|자)?\s*,?\s*"
+    rf"(?:(?:선고|자)\s*)?(?P<comma>,\s*)?"
     rf"(?P<case_no>{CASE_NO_RE})"
     # 사건번호와 판결 사이의 사건명("2006두20631 징계처분취소 판결"). 판결·결정이 바로 뒤따를 때만 잡는다.
     rf"(?:\s*(?!전원합의체)(?P<case_name>[가-힣·()]{{2,24}}?)(?=\s*(?:전원합의체\s*)?(?:판결|결정)))?\s*"
@@ -54,7 +54,7 @@ FULL_CASE_RE = re.compile(
 BARE_CASE_RE = re.compile(rf"(?P<case_no>{CASE_NO_RE})\s*(?P<kind>판결|결정|명령)")
 # 헌재 2020. 3. 26. 2018헌바123 / 헌법재판소 2020. 3. 26. 선고 2018헌바123 결정
 CONST_RE = re.compile(
-    rf"(?P<court>헌법\s?재판소|헌재)(?:\s*(?P<particle>은|는|도|이|가|의))?\s*(?P<date>{DATE_RE})?\s*"
+    rf"(?P<court>헌법\s?재판소|헌재)(?:\s*(?P<particle>은|는|도|이|가|의))?\s*(?:(?P<date>{DATE_RE})(?:\s*,)?)?\s*"
     rf"(?:(?:선고|자)\s*)?"
     # 일련번호 자릿수를 제한하면 뒷자리가 잘린 다른 사건번호가 된다(2018헌바 90044 → 2018헌바9004). 숫자 경계까지 읽는다.
     rf"(?P<case_no>(?:(?:19|20)\d{{2}}|\d{{2}})\s*헌\s*[가-힣]{{1,2}}\s*\d{{1,6}}(?!\d))"
@@ -245,7 +245,7 @@ INTERPRETATION_RE = re.compile(
 DATED_INTERPRETATION_RE = re.compile(
     rf"(?P<authority>[가-힣]{{2,12}}(?:\s*[가-힣]{{2,12}})?(?:부|처|청|원|실|관|국|과|위원회))"
     r"(?:도|은|는|이|가|의|에서)?\s*"  # 기관명 뒤 조사("법무관리관실도 2025. 4. 30.자")
-    rf"(?P<date>{DATE_RE})\s*자?\s*(?:유권해석|법령해석|질의\s*회신|회신|해석)(?P<no>)"
+    rf"(?P<date>(?:19|20)\d{{2}}\s*\.\s*\d{{1,2}}\s*\.\s*\d{{1,2}}(?:\s*\.)?)\s*(?:자\s*)?(?:유권해석|법령해석|질의\s*회신|회신|해석)(?P<no>)"
 )
 INTERPRETATION_FULL_RE = re.compile(
     rf"(?P<authority>법제처)\s*(?:(?P<date>{DATE_RE})\s*)?(?:회신\s*)?"
@@ -685,13 +685,15 @@ def extract_from_text(
     for kind, authority, number, decided, start, end in public_authority.find(text):
         if overlaps(start, end):
             continue
+        consumed.append((start, end))
+        if kind is None:  # 진행 중인 사건·공문 번호는 근거로 든 것이 아니다. 뒤의 규칙도 인용으로 읽지 않게 자리만 표시한다.
+            continue
         number = re.sub(r"\s+", "", number)
         citations.append(_create(
             CitationType[kind], text[start:end].strip(), document_id=document_id, block_id=block_id, page=page,
             span=(start, end), case_number=number, canonical_case_number=number, court=authority,
             decision_date=canonical_date(decided or ""), quoted_text=quote_near(end),
             context=text[max(0, start - 120):end + 200]))
-        consumed.append((start, end))
     consumed.seal_pattern()
 
     # 해석례 및 행정심판: 관련 키워드가 있는 경우에만 정규식 탐색 수행 (TK-72)
@@ -751,6 +753,10 @@ def extract_from_text(
         if overlaps(m.start(), m.end()):
             continue
         case_no = m.group("case_no")
+        # 날짜 뒤의 시각·층수는 사건번호가 아니다("2020. 1. 2. 10시 30분").
+        units = "시층월일년분쪽호번" if m.group("comma") or m.group("court") in ("대판", "대결") else "시층월일년분쪽"
+        if re.search(rf"\d\s*[{units}]\s*\d", case_no):
+            continue
         citations.append(
             _create(
                 CitationType.CASE,
@@ -1351,19 +1357,22 @@ def _law_name_offset(raw: str) -> int:
     return start
 
 
-def _numbered_law_name(text: str, start: int, end: int):
-    """'5·18민주화운동 등에 관한 특별법'처럼 이름에 날짜 숫자가 든 법령은 이름 전체를 돌려준다.
+# 이름에 사건 날짜가 든 법령("5·18민주화운동 …", "제주4·3사건 …", "6·25 전사자유해 …"). 목록 번호("쟁점 1·2 근로기준법")와 구별한다.
+_DATED_EVENT_RE = re.compile(
+    r"(?:여수[·ㆍ]순천\s?|제주\s?)?(?<!\d)(?:6[·ㆍ]25\s?|\d{1,2}[·ㆍ]\d{1,2})(?=[가-힣]{0,8}(?:민주|사건|운동|참사|법난|전사자|전쟁|항쟁|혁명|의거))")
 
-    낫표 안이면 여는 낫표부터, 낫표가 없으면 바로 앞에 붙은 숫자부터 이름으로 본다.
-    """
+
+def _numbered_law_name(text: str, start: int, end: int):
+    """'5·18민주화운동 등에 관한 특별법'처럼 이름에 사건 날짜가 든 법령은 (이름 전체, 시작 위치)를 돌려준다."""
     opened = max(text.rfind("「", max(0, end - 90), end), text.rfind("『", max(0, end - 90), end))
     if opened >= 0 and text[end - 1] in "」』" and not re.search(r"[」』\n]", text[opened + 1:end - 1]):
-        inner = text[opened + 1:end - 1].strip()
-        return (inner, opened) if re.search(r"\d", inner) else None
-    head = re.search(r"(?<![\d.])(?:[가-힣]{1,6})?\d{1,2}[·ㆍ]\d{1,2}\s?$", text[max(0, start - 14):start])
-    if head and text[start:end].strip():
-        begin = max(0, start - 14) + head.start()
-        return text[begin:end].strip(), begin
+        event = _DATED_EVENT_RE.search(text, opened + 1, end - 1)
+        if not event or re.search(r"제\s*\d+\s*조", text[opened + 1:end - 1]):
+            return None
+        return text[event.start():end - 1].strip(), opened
+    for event in _DATED_EVENT_RE.finditer(text, max(0, start - 14), min(len(text), end)):
+        if event.end() >= start and event.start() <= start:
+            return text[event.start():end].strip(), event.start()
     return None
 
 

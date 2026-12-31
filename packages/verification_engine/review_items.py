@@ -178,12 +178,13 @@ def claim_verdict_of(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _confirmed_label(verdict: Dict[str, Any]) -> str:
     """공식 목록에서 존재만 확인한 재결례·해석례·행정규칙의 표시. 내용까지 확인한 것처럼 적지 않는다(TK-260)."""
     record = verdict.get("official_record") or {}
-    if not record or str(verdict.get("status")) != "PARTIALLY_VERIFIED":
+    if str(verdict.get("status")) != "PARTIALLY_VERIFIED":
         return ""
     if record.get("rule_name"):
         return "공식 목록과 이름 일치 (내용·사건 적용은 직접 검토)"
     if str(verdict.get("type")) in ("ADMIN_APPEAL", "INTERPRETATION"):
-        return "공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)"
+        return ("공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)" if record
+                else "같은 번호의 기록이 여러 건 (직접 선택 필요)")
     return ""
 
 

@@ -68,7 +68,7 @@ def _full_court_name(name) -> str:
     """공식 목록의 줄인 법원명(서울중앙지법)을 정식 이름(서울중앙지방법원)으로 맞춘다."""
     text = re.sub(r"\s+", "", str(name or ""))
     for short, full in (("지법", "지방법원"), ("고법", "고등법원"), ("행법", "행정법원"), ("가법", "가정법원")):
-        text = re.sub(short + r"(?=$|[가-힣]+지원$)", full, text)
+        text = re.sub(short + r"(?=$|\(|[가-힣]+(?:지원|재판부)$)", full, text)
     return text
 
 

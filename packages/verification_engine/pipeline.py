@@ -385,8 +385,9 @@ _QUESTION_ALLOWANCE = 4096    # 과업 문구·형식 안내·메타데이터(�
 
 
 def _looked_up_interpretations(citations, verdicts) -> List[str]:
-    """공식 DB 조회를 마친 부처 해석 인용의 원문. 조회하지 못한 것(UNVERIFIED)은 넣지 않는다(TK-260)."""
-    done = {v.get("citation_id") for v in verdicts if v.get("status") in ("PARTIALLY_VERIFIED", "CONTRADICTED", "NOT_FOUND")}
+    """공식 DB 조회를 마친 부처 해석 인용의 원문. 조회하지 못한 것은 넣지 않는다(TK-260)."""
+    done = {v.get("citation_id") for v in verdicts if v.get("status") in ("PARTIALLY_VERIFIED", "CONTRADICTED", "NOT_FOUND")
+            or (v.get("review") or {}).get("absence_scope")}
     return [c.raw_text for c in citations if c.type == CitationType.INTERPRETATION and c.citation_id in done]
 
 
