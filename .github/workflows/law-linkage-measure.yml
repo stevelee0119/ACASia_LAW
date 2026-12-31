@@ -58,9 +58,9 @@ jobs:
         run: |
           cp -r . "$RUNNER_TEMP/authority"
           git -C "$RUNNER_TEMP/authority" apply docs/handoff/tickets/TK-260_reference.patch
-          ONLY="행정심판 재결,고용노동부 해석,국세청 해석,조세심판원 재결,판례(하급심)"   # 전 종류는 2026-12-31 run 52964850789에서 쟀다
-          python scripts/measure_authority_coverage.py --code . --out coverage-base.json --no-others --only "$ONLY" --each 6 > base.txt & BASE=$!
-          python scripts/measure_authority_coverage.py --code "$RUNNER_TEMP/authority" --out coverage-reference.json --no-others --wider --only "$ONLY" --each 6 > reference.txt & NEW=$!
+          ONLY="행정심판 재결,고용노동부 해석,국세청 해석"   # 전 종류는 2026-12-31 run 52964850789에서 쟀다
+          python scripts/measure_authority_coverage.py --code . --out coverage-base.json --no-others --only "$ONLY" --each 12 > base.txt & BASE=$!
+          python scripts/measure_authority_coverage.py --code "$RUNNER_TEMP/authority" --out coverage-reference.json --no-others --wider --only "$ONLY" --each 12 > reference.txt & NEW=$!
           wait $BASE; wait $NEW
           { echo "기준 코드"; cat base.txt; echo "TK-260 참고 구현"; cat reference.txt; } | tee law-linkage.md
       - name: 실측(번호로 찾기와 본문 꼴)
