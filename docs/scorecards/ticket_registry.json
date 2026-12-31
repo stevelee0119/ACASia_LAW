@@ -1118,7 +1118,13 @@
       "status": "open",
       "priority": "P2",
       "kind": "user_request",
-      "note": "판례가 적용한 조문과 서면 기준일 조문의 대조(참고 정보, 판정 불변). 추정 개선, 사용자 지시로 구현. 실측 law_linkage_measurement_20261231."
+      "note": "조문 관계 API 활용 4기능(적용 조문 대조·조문으로 판례 찾기·해석례 대조·AI 당시 조문). 2026-12-31 사용자 지시로 보류 3기능 추가. 실측 law_linkage_measurement_20261231."
+    },
+    "TK-260": {
+      "status": "open",
+      "priority": "P1",
+      "kind": "user_request",
+      "note": "공적 근거 공식 확인: 재결례·해석례 조회 실패, 실재 판결·행정규칙·법령의 잘못된 지적, 조세심판 번호 오인 수정과 조세심판원·부처 해석·인권위 조회 확대. 실측 authority_coverage_20261231."
     }
   },
   "updated_on": "2026-12-31"

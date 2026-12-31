@@ -1,9 +1,17 @@
 name: 조문 관계 API 확인 실측
 
 # 법제처가 2026-12-30 개방한 '판례·해석례 - 법조문' 관계 API의 도입 효과를 구현 전에 잰다.
-# 실행: Actions → "조문 관계 API 확인 실측" → Run workflow, 또는 커밋 메시지에 [law-linkage]를 넣어 push
+# 실행: Actions → "조문 관계 API 확인 실측" → Run workflow, 또는 커밋 메시지에 표지를 넣어 push
+#   [law-linkage] 판례 → 조문(전체), [linked-authorities] 조문 → 판례·해석례(시행본별 분포와 쓸모),
+#   [tk259-flow] 기준 코드와 TK-259 참고 구현을 같은 문서로 견줌
+#   [authority-coverage] 공적 근거 종류별로 실재·가공 인용의 확인 여부
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "실측 종류"
+        type: choice
+        options: [law-linkage, linked-authorities, tk259-flow, authority-coverage]
   push:
     branches: ["claude/**"]
 
@@ -20,7 +28,11 @@ jobs:
     if: >-
       github.event.repository.fork == false &&
       (github.event_name == 'workflow_dispatch' ||
-       contains(github.event.head_commit.message, '[law-linkage]'))
+       contains(github.event.head_commit.message, '[law-linkage]') ||
+       contains(github.event.head_commit.message, '[linked-authorities]') ||
+       contains(github.event.head_commit.message, '[tk259-flow]') ||
+       contains(github.event.head_commit.message, '[authority-coverage]') ||
+       contains(github.event.head_commit.message, '[authority-probe]'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -38,7 +50,37 @@ jobs:
           cache: pip
       - name: 의존성 설치
         run: pip install -r requirements.txt
-      - name: 실측
+      - name: 실측(조문 → 판례·해석례)
+        if: inputs.mode == 'linked-authorities' || contains(github.event.head_commit.message, '[linked-authorities]')
+        run: python scripts/measure_linked_authorities.py --out linked-authorities.json --minutes 20
+      - name: 실측(공적 근거 종류별 확인)
+        if: inputs.mode == 'authority-coverage' || contains(github.event.head_commit.message, '[authority-coverage]')
+        run: |
+          cp -r . "$RUNNER_TEMP/authority"
+          git -C "$RUNNER_TEMP/authority" apply docs/handoff/tickets/TK-260_reference.patch
+          ONLY="행정심판 재결,고용노동부 해석,국세청 해석"   # 전 종류는 2026-12-31 run 52964850789에서 쟀다
+          python scripts/measure_authority_coverage.py --code . --out coverage-base.json --no-others --only "$ONLY" --each 12 > base.txt & BASE=$!
+          python scripts/measure_authority_coverage.py --code "$RUNNER_TEMP/authority" --out coverage-reference.json --no-others --wider --only "$ONLY" --each 12 > reference.txt & NEW=$!
+          wait $BASE; wait $NEW
+          { echo "기준 코드"; cat base.txt; echo "TK-260 참고 구현"; cat reference.txt; } | tee law-linkage.md
+      - name: 실측(번호로 찾기와 본문 꼴)
+        if: contains(github.event.head_commit.message, '[authority-probe]')
+        run: python scripts/measure_authority_coverage.py --probe --out coverage-probe.json | tee law-linkage.md
+      - name: 실측(TK-259 참고 구현 전체 흐름)
+        if: inputs.mode == 'tk259-flow' || contains(github.event.head_commit.message, '[tk259-flow]')
+        run: |
+          cp -r . "$RUNNER_TEMP/reference"
+          git -C "$RUNNER_TEMP/reference" apply docs/handoff/tickets/TK-259_reference.patch
+          export LV_SOURCE_LOOKUP_BUDGET_SECONDS=600   # 기준·참고 구현의 차이만 보려고 조회 한도 부족을 없앤다
+          DOCS=TC-01.pdf,SD-02.pdf
+          export LV_DATA_DIR="$RUNNER_TEMP/base-data"; mkdir -p "$LV_DATA_DIR" "$RUNNER_TEMP/reference-data"
+          python scripts/measure_tk259_flow.py --run . --out flow-base.json --documents $DOCS & BASE=$!
+          LV_DATA_DIR="$RUNNER_TEMP/reference-data" python scripts/measure_tk259_flow.py --run "$RUNNER_TEMP/reference" --out flow-reference.json --documents $DOCS & NEW=$!
+          python scripts/measure_tk259_flow.py --probe-decisions --out decisions.json & PROBE=$!
+          wait $BASE; wait $NEW; wait $PROBE
+          python scripts/measure_tk259_flow.py --compare flow-base.json flow-reference.json | tee law-linkage.md
+      - name: 실측(판례 → 조문)
+        if: inputs.mode == 'law-linkage' || contains(github.event.head_commit.message, '[law-linkage]')
         run: |
           python scripts/measure_law_linkage.py --out law-linkage.json --summary-out law-linkage.md --minutes 30
       - name: 요약
@@ -52,4 +94,11 @@ jobs:
           path: |
             law-linkage.json
             law-linkage.md
+            linked-authorities.json
+            flow-base.json
+            flow-reference.json
+            decisions.json
+            coverage-base.json
+            coverage-probe.json
+            coverage-reference.json
           retention-days: 30

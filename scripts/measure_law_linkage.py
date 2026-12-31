@@ -295,6 +295,8 @@ def collect_documents() -> List[Dict[str, Any]]:
                            if str(c.type) == "STATUTE" and c.law_name and c.article})
         if cases or statutes:
             out.append({"doc": str(path.relative_to(FIXTURES)), "cases": cases, "statutes": statutes,
+                        "interpretations": sorted({str(c.case_number) for c in citations
+                                                   if str(c.type) == "INTERPRETATION" and c.case_number}),
                         "reference_date": document_reference_date(doc.visible_text)})
     return out
 

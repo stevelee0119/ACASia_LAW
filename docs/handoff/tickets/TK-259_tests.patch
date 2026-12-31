@@ -1,10 +1,295 @@
+diff --git a/tests/test_tk259_applied_provision_ai.py b/tests/test_tk259_applied_provision_ai.py
+new file mode 100644
+index 0000000..9b40d8a
+--- /dev/null
++++ b/tests/test_tk259_applied_provision_ai.py
+@@ -0,0 +1,79 @@
++"""TK-259 판례 당시 조문을 AI 검토에 싣는 경로. 사건번호·문구는 합성이다."""
++import json
++import tempfile
++from pathlib import Path
++
++import pytest
++from packages.common.enums import CitationType, EvidenceGrade, ExternalAIPolicy, VerificationStatus
++from packages.common.schemas import Citation
++
++QUOTE = "신청 기간을 지난 신청은 부적법하다."
++OPINION = "【이유】 이 사건 기록에 나타난 여러 사정을 살펴본다. " + QUOTE + " 원심의 판단은 정당하다."
++ITEM = {"citation_id": "C1", "source_kind": "CASE", "law_name": "합성법", "article": "7", "status": "DIFFERENT_TEXT",
++        "linked_effective_from": "2001-01-01", "applied_date": "2002-01-01", "applied_date_source": "선고일",
++        "reference_effective_from": "2009-01-01", "linked_text": "제7조(신청) 십일 안에 신청한다.",
++        "reference_text": "제7조(신청) 이십일 안에 신청한다."}
++
++
++def run(items=None, *, cap=None, policy=ExternalAIPolicy.ORIGINAL):
++    from packages.llm_router.router import CascadeOutcome, ModelExecution
++    from packages.pii_engine import PIIEngine, PseudonymStore
++    from packages.source_adapters.registry import SourceRegistry
++    from packages.verification_engine import pipeline as pl
++    calls = []
++
++    class Router:
++        limits = {"max_input_tokens": cap} if cap else None
++        async def cascade(self, **kwargs):
++            calls.append(kwargs)
++            return CascadeOutcome(VerificationStatus.VERIFIED, EvidenceGrade.A, "부합", stages=[
++                {"used": True, "verdict": {"status": "VERIFIED", "rationale": "부합", "evidence_quotes": [QUOTE]}}],
++                executions=[ModelExecution("PRIMARY_REASONER", "stub", "test", True)])
++
++    c = Citation(citation_id="C1", raw_text="대법원 2099다1 판결", type=CitationType.CASE, case_number="2099다1",
++                 quoted_text=QUOTE, context=f"대법원 2099다1 판결은 '{QUOTE}'고 판시하였다.", span=(0, 10))
++    result = pl.DocumentResult("d", "sample")
++    result.engine_data["legal_verdicts"] = [{"citation_id": "C1", "levels": {"level4": "PENDING_LLM"},
++                                             "official_record": {"full_text": OPINION}}]
++    if items is not None:
++        result.engine_data["precedent_provision"] = {"status": "CHECKED", "items": items}
++    with tempfile.TemporaryDirectory() as tmp:
++        context = pl.ProjectContext("p")
++        context.external_ai_policy = policy
++        pl.VerificationPipeline(registry=SourceRegistry(), router=Router())._semantic_review(
++            result, [c], context, PIIEngine(PseudonymStore("p", root=Path(tmp))))
++    return calls, result.engine_data["semantic_reviews"][0]
++
++
++def test_changed_provision_reaches_the_model_with_its_date_basis():
++    calls, review = run([ITEM])
++    sent = calls[0]["evidence"]["official"]["applied_provisions"]
++    assert [(p["law"], p["version_applied_in_case"], p["version_at_document_date"]) for p in sent] == [
++        ("합성법 제7조", "2001-01-01", "2009-01-01")]
++    assert "십일" in sent[0]["text_applied_in_case"] and "이십일" in sent[0]["text_at_document_date"]
++    assert sent[0]["date_basis"] == "선고일" and "applied_provisions" in calls[0]["question"]
++    assert review["applied_provisions"] == 1
++
++
++@pytest.mark.parametrize("items", [None, [], [{**ITEM, "status": "SAME_TEXT"}], [{**ITEM, "status": "NOT_ASSESSED"}],
++                                   [{**ITEM, "citation_id": "OTHER"}]])
++def test_request_is_unchanged_without_a_confirmed_difference(items):
++    base, _ = run(None)
++    calls, review = run(items)
++    assert json.dumps([calls[0]["question"], calls[0]["evidence"]]) == json.dumps([base[0]["question"], base[0]["evidence"]])
++    assert "applied_provisions" not in review
++
++
++def test_provision_is_dropped_before_the_review_is_when_the_request_is_too_large():
++    calls, review = run([{**ITEM, "linked_text": "가" * 20000}], cap=40000)   # 조문 없이는 한도 안에 든다
++    assert len(calls) == 1 and "applied_provisions" not in calls[0]["evidence"]["official"]
++    assert review["applied_provisions_omitted"] == "INPUT_LIMIT"
++
++
++def test_provision_that_the_privacy_gate_would_block_is_left_out():
++    risky = {**ITEM, "linked_text": "제7조(신청) 문의는 010-1234-5678 로 한다."}
++    calls, review = run([risky], policy=ExternalAIPolicy.MASKED)
++    assert "applied_provisions" not in calls[0]["evidence"]["official"]
++    assert review["applied_provisions_omitted"] == "PRIVACY_GATE"
++    calls, _ = run([ITEM], policy=ExternalAIPolicy.MASKED)
++    assert calls[0]["evidence"]["official"]["applied_provisions"]
+diff --git a/tests/test_tk259_linkage_lines.py b/tests/test_tk259_linkage_lines.py
+new file mode 100644
+index 0000000..7a2ec04
+--- /dev/null
++++ b/tests/test_tk259_linkage_lines.py
+@@ -0,0 +1,43 @@
++"""TK-259 화면·보고서 공통 문구. 법령명·번호는 합성이다."""
++from types import SimpleNamespace
++
++from packages.legal_engine.linkage_lines import linkage_lines, report_lines
++
++BASE = {"source_kind": "CASE", "case_number": "2099다1", "law_name": "합성법", "article": "7의2", "linked_effective_from": "2001-01-01",
++        "applied_date_source": "선고일", "reference_effective_from": "2009-01-01", "reference_date_basis": "DOCUMENT"}
++
++
++def test_only_real_differences_are_shown_with_their_basis():
++    items = [{**BASE, "status": s} for s in ("DIFFERENT_TEXT", "SAME_TEXT", "SAME_VERSION", "NOT_ASSESSED")]
++    lines = linkage_lines({"items": items}, None)
++    assert len(lines) == 1
++    for part in ("2099다1", "합성법 제7조의2", "2001-01-01", "2009-01-01", "선고일", "자동 분석", "국가법령정보"):
++        assert part in lines[0]
++    assert "원용할 수 없" not in lines[0]
++
++
++def test_moved_and_removed_articles_have_their_own_wording():
++    moved = {**BASE, "status": "ARTICLE_REPLACED", "linked_title": "옛 제목", "reference_title": "새 제목"}
++    text = linkage_lines({"items": [moved, {**BASE, "status": "ARTICLE_GONE"}]}, None)
++    assert "옛 제목" in text[0] and "새 제목" in text[0] and "없습니다" in text[1]
++
++
++def test_interpretation_and_current_date_basis_are_named():
++    line = linkage_lines({"items": [{**BASE, "source_kind": "INTERPRETATION", "case_number": "99-0001", "status": "DIFFERENT_TEXT",
++                                     "applied_date_source": "해석일", "reference_date_basis": "CURRENT"}]}, None)[0]
++    assert "법제처 99-0001 해석례" in line and "현행" in line
++
++
++def test_linked_authorities_lines():
++    article = {"law_name": "합성법", "article": "7", "cases_total": 12, "interpretations_total": 1, "versions_checked": 4,
++               "cases": [{"case_number": "2014다6", "court": "대법원", "decision_date": "2014-01-01", "case_kind": "판결", "holding": "합성 판시"}],
++               "interpretations": [{"case_number": "99-0001", "case_name": "합성 해석", "decision_date": "2012-02-02"}]}
++    lines = linkage_lines(None, {"articles": [article, {**article, "cases": [], "interpretations": []}]})
++    assert len(lines) == 3 and "합성법 제7조" in lines[0] and "12건" in lines[0] and "검토 자료" in lines[0]
++    assert "2014다6" in lines[1] and "합성 판시" in lines[1] and "99-0001" in lines[2]
++
++
++def test_report_lines_name_the_document_and_stay_empty_without_results():
++    doc = SimpleNamespace(filename="가.pdf", engine_data={"precedent_provision": {"items": [{**BASE, "status": "DIFFERENT_TEXT"}]}})
++    empty = SimpleNamespace(filename="나.pdf", engine_data={})
++    assert report_lines([empty]) == [] and report_lines([doc, empty])[0].startswith("가.pdf")
+diff --git a/tests/test_tk259_linked_authorities.py b/tests/test_tk259_linked_authorities.py
+new file mode 100644
+index 0000000..2342faa
+--- /dev/null
++++ b/tests/test_tk259_linked_authorities.py
+@@ -0,0 +1,145 @@
++"""TK-259 조문으로 판례·해석례 찾기(보충 자료). 법령명·번호·문구는 합성이다."""
++import itertools
++
++import pytest
++from packages.common.enums import AdapterStatus, CitationType
++from packages.common.schemas import Citation
++from packages.legal_engine.linked_authorities import MAX_ARTICLES, MAX_SHOWN, MAX_VERSIONS, discover_linked_authorities
++from packages.source_adapters.base import AdapterResponse
++from packages.source_adapters.law_go_kr import LawGoKrAdapter
++
++OK = AdapterStatus.READY
++# 시행 기간: 1판 10년, 2판 1년, 3판 6년, 4판(기준일 시행본) 1년
++STARTS = {"1": "2000-01-01", "2": "2010-01-01", "3": "2011-01-01", "4": "2017-01-01", "5": "2030-01-01"}
++
++
++def case(number, date="2012-01-01"):
++    """관계 응답에는 법원명·판결유형이 없다(2026-12-31 실측)."""
++    return {"case_number": number, "decision_date": date, "case_name": "합성 사건", "source_id": number}
++
++
++class Fake:
++    def __init__(self, cases=None, notes=None, texts=None, status=OK, broken=(), courts=None):
++        self.cases, self.notes, self.texts = cases or {}, notes or {}, texts or {}
++        self.courts = courts or {}
++        self._s, self.broken, self.calls, self.fetched = status, broken, [], []
++    def status(self): return self._s
++    def body(self, v):
++        return {"version_id": v, "effective_from": STARTS[v], "law_name": "합성법", "law_id": "1", "provisions": [
++            {"number": "7", "title": "합성", "text": self.texts.get(v, "제7조(합성) 십일."), "deleted": False, "paragraphs": [], "items": []}]}
++    def resolve_statute(self, name, as_of=None, article=None):
++        history = [{"law_id": "1", "version_id": v, "effective_from": d, "promulgation_date": d} for v, d in STARTS.items()]
++        return AdapterResponse(OK, [{**self.body("4"), "version_history": history}], None, "")
++    def fetch_law_version(self, sel): self.fetched.append(sel["version_id"]); return AdapterResponse(OK, [self.body(sel["version_id"])], None, "")
++    def fetch_case(self, record):
++        return AdapterResponse(OK, [{"court": self.courts.get(record["case_number"], "대법원"), "holding": "합성 판시사항", "case_kind": "판결"}], None, "")
++    def provision_cases(self, version, effective, article):
++        self.calls.append(version)
++        assert effective == STARTS[version] and article == "7"
++        if version in self.broken: return AdapterResponse(AdapterStatus.ERROR, [], None, "")
++        return AdapterResponse(OK, list(self.cases.get(version, [])), None, "")
++    def provision_interpretations(self, version, effective, article):
++        return AdapterResponse(OK, list(self.notes.get(version, [])), None, "")
++
++
++def run(fake, *, status="VERIFIED", articles=("7",), date="2017-06-01", **kw):
++    cites = [Citation(citation_id=f"s{i}", type=CitationType.STATUTE, raw_text="x", law_name="합성법", article=a) for i, a in enumerate(articles)]
++    cites.append(Citation(citation_id="c", type=CitationType.CASE, raw_text="y", case_number="2099다1"))
++    verdicts = [{"citation_id": c.citation_id, "status": status} for c in cites]
++    legal = type("L", (), {"registry": type("R", (), {"law": fake})()})()
++    return discover_linked_authorities(legal, cites, verdicts, reference_date=date, **kw)
++
++
++def test_versions_are_asked_in_order_of_time_in_force_and_future_ones_are_not():
++    fake = Fake(); out = run(fake)
++    assert fake.calls == ["1", "3", "2", "4"][:MAX_VERSIONS] and out["status"] == "CHECKED" and out["advisory_only"]
++
++
++def test_precedents_come_from_same_text_versions_only():
++    fake = Fake(cases={"1": [case("2001다1")], "3": [case("2012다3")]}, texts={"1": "제7조(합성) 다른 내용."})
++    item = run(fake)["articles"][0]
++    assert [c["case_number"] for c in item["cases"]] == ["2012다3"]
++    assert item["cases"][0]["linked_effective_from"] == "2011-01-01" and item["other_text_versions"] == 1
++    assert "2" not in fake.fetched                                   # 판례가 없는 판은 본문을 받지 않는다
++
++
++def test_supreme_court_first_cited_and_known_cases_left_out():
++    rows = [case("2016나9", date="2016-01-01"), case("2016구합3", date="2016-01-01"), case("2099다1"), case("2012도2"),
++            case("2013두5", date="2013-01-01"), case("2014다6", date="2014-01-01"), case("2015다8", date="2015-01-01"),
++            case("96누7", date="1997-01-01"), case("2016누7", date="2016-05-01"), case("2016다99", date="2016-06-01")]
++    fake = Fake(cases={"1": rows, "3": rows[:3]}, courts={"2016다99": "서울고등법원"})
++    item = run(fake, known=["2015다8"])["articles"][0]
++    assert [c["case_number"] for c in item["cases"]] == ["2014다6", "2013두5", "2012도2"][:MAX_SHOWN]
++    assert item["cases_total"] == 10                                 # 겹친 판례는 한 번만 센다
++    assert item["cases"][0]["court"] == "대법원" and item["cases"][0]["holding"] == "합성 판시사항"
++
++
++def test_old_supreme_court_administrative_cases_are_recognised():
++    item = run(Fake(cases={"1": [case("96누7", date="1997-01-01"), case("2016누7", date="2016-05-01")]}))["articles"][0]
++    assert [c["case_number"] for c in item["cases"]] == ["96누7"]     # 1998. 3. 이후 '누'는 고등법원 사건
++
++
++def test_versions_before_the_last_amendment_of_the_article_are_not_asked():
++    text = "제7조(합성) 십일. <개정 2005. 1. 1., 2010. 12. 1.>"
++    fake = Fake(texts={v: text for v in STARTS}); run(fake)
++    assert fake.calls == ["3", "4"]
++
++
++def test_versions_older_than_a_changed_text_are_not_asked():
++    fake = Fake(cases={"3": [case("2012다3")]}, texts={"3": "제7조(합성) 다른 내용."}); run(fake)
++    assert fake.calls == ["1", "3", "4"]                             # 2판은 문구가 다른 3판보다 오래되어 묻지 않는다
++
++
++def test_asking_stops_once_there_are_enough_supreme_court_cases():
++    fake = Fake(cases={"1": [case(f"201{i}다{i}") for i in range(6)]}); item = run(fake)["articles"][0]
++    assert fake.calls == ["1"] and len(item["cases"]) == MAX_SHOWN
++
++
++def test_text_is_checked_once_for_versions_after_a_same_text_version():
++    fake = Fake(cases={v: [case(f"201{v}다{v}")] for v in STARTS}); run(fake)
++    assert fake.fetched == ["1"]
++
++
++def test_long_holdings_are_cut_with_a_mark():
++    fake = Fake(cases={"1": [case("2012다3")]})
++    fake.fetch_case = lambda record: AdapterResponse(OK, [{"court": "대법원", "holding": "가" * 500}], None, "")
++    holding = run(fake)["articles"][0]["cases"][0]["holding"]
++    assert len(holding) <= 151 and holding.endswith("…")
++
++
++def test_interpretation_about_the_article_comes_first():
++    rows = [{"case_number": "99-0002", "case_name": "합성법 제9조 관련", "decision_date": "2015-01-01", "source_id": "2"},
++            {"case_number": "99-0001", "case_name": "합성법 제7조제1항 관련", "decision_date": "2012-01-01", "source_id": "1"},
++            {"case_number": "99-0003", "case_name": "합성법 제7조의2 관련", "decision_date": "2016-01-01", "source_id": "3"}]
++    item = run(Fake(notes={"1": rows}))["articles"][0]
++    assert [n["case_number"] for n in item["interpretations"]] == ["99-0001"] and item["interpretations_total"] == 3
++
++
++def test_interpretations_are_listed():
++    note = {"case_number": "99-0001", "case_name": "합성 해석(「합성법」 제7조 관련)", "decision_date": "2012-02-02", "source_id": "9"}
++    item = run(Fake(notes={"3": [note]}))["articles"][0]
++    assert [n["case_number"] for n in item["interpretations"]] == ["99-0001"]
++
++
++def test_limits_and_failures():
++    assert run(Fake(), status="UNVERIFIED")["status"] == "NO_TARGET"
++    assert run(Fake(status=AdapterStatus.DISABLED))["status"] == "SOURCE_UNAVAILABLE"
++    assert run(Fake(broken=("1",)))["status"] == "INCOMPLETE"
++    assert len(run(Fake(), articles=("7",) * 3)["articles"]) == 1
++    ticks = itertools.count(0, 9)
++    fake = Fake(cases={"1": [case("2001다1")]})
++    assert run(fake, clock=lambda: next(ticks))["status"] == "BUDGET_EXHAUSTED"
++    assert MAX_ARTICLES == 2
++
++
++@pytest.mark.parametrize("target,method,row,number", [
++    ("joRltPrec", "provision_cases", {"사건번호": "2012다3", "선고일자": "20120101", "사건명": "가", "판례정보일련번호": "5"}, "2012다3"),
++    ("joRltExpc", "provision_interpretations", {"안건번호": "99-0001", "안건명": "나", "해석일자": "20120202", "법령해석례일련번호": "9"}, "99-0001")])
++def test_adapter(monkeypatch, target, method, row, number):
++    a, sent = LawGoKrAdapter(), {}
++    payload = {target[0].upper() + target[1:]: {"resultCode": "00", "totalCnt": "1", target: {"조번호": "000702", "목록": [row]}}}
++    def fake(audit, **k): sent.update(k); return AdapterResponse(OK, [], None, ""), payload
++    monkeypatch.setattr(a, "_legal_json", fake)
++    got = getattr(a, method)("10", "2001-01-01", "7의2")
++    assert (sent["target"], sent["MST"], sent["efYd"], sent["JO"]) == (target, "10", "20010101", "000702")
++    assert [r["case_number"] for r in got.records] == [number] and got.records[0]["source_id"]
 diff --git a/tests/test_tk259_precedent_provision.py b/tests/test_tk259_precedent_provision.py
 new file mode 100644
-index 0000000..7f96a6c
+index 0000000..3df2fc0
 --- /dev/null
 +++ b/tests/test_tk259_precedent_provision.py
-@@ -0,0 +1,104 @@
-+"""TK-259 판례 적용 조문 대조(참고 정보). 법령명·번호·문구는 합성이다."""
+@@ -0,0 +1,138 @@
++"""TK-259 판례·해석례 적용 조문 대조(참고 정보). 법령명·번호·문구는 합성이다."""
 +import pytest
 +from packages.common.enums import AdapterStatus, CitationType
 +from packages.common.schemas import Citation
@@ -98,6 +383,40 @@ index 0000000..7f96a6c
 +    t = iter(range(0, 1000, 9)); assert run(Fake([row()], None), n=5, clock=lambda: next(t))["status"] == "BUDGET_EXHAUSTED"
 +
 +
++def interpretation(rows, new, *, decided="2003-01-01", article="7"):
++    """법제처 해석례(공식 확인됨)와 조문을 함께 인용한 서면."""
++    fake = Fake([], new)
++    fake.interpretation_provisions = lambda sid: AdapterResponse(OK, list(rows), None, "")
++    cites = [Citation(citation_id="s", type=CitationType.STATUTE, raw_text="x", law_name="합성법", article=article),
++             Citation(citation_id="i", type=CitationType.INTERPRETATION, raw_text="y", case_number="99-0001", court="법제처")]
++    verdicts = [{"citation_id": "i", "status": "PARTIALLY_VERIFIED", "official_record": {
++        "source_id": "5", "source_target": "expc", "case_number": "99-0001", "decision_date": decided}}]
++    legal = type("L", (), {"registry": type("R", (), {"law": fake})()})()
++    return review_precedent_provisions(legal, cites, verdicts, reference_date="2010-05-05")
++
++
++IROW = {"law_name": "합성법", "law_id": "1", "version_id": "10", "effective_from": "2001-01-01", "article": "7"}
++def test_interpretation_is_compared_with_the_version_it_interpreted():
++    out = interpretation([IROW], law("20", NEW, "제7조(합성) 이십일 안에 낸다."))["items"]
++    assert [(i["source_kind"], i["status"], i["applied_date"], i["applied_date_source"]) for i in out] == [
++        ("INTERPRETATION", "DIFFERENT_TEXT", "2003-01-01", "해석일")]
++    assert interpretation([IROW], law("20", NEW, "다름"), article="8")["items"] == []
++
++
++def test_interpretation_linked_to_a_version_after_its_own_date_is_not_compared():
++    late = {**IROW, "effective_from": "2005-01-01"}
++    assert interpretation([late], law("20", NEW, "다름"))["items"][0]["reason"] == "APPLIED_DATE_UNCERTAIN"
++    assert interpretation([IROW], law("20", NEW, "다름"), decided=None)["items"][0]["reason"] == "APPLIED_DATE_UNCERTAIN"
++
++
++def test_interpretation_adapter(monkeypatch):
++    a = LawGoKrAdapter()
++    payload = {"ExpcRltJo": {"resultCode": "00", "totalCnt": "1", "expcRltJo": {"조번호": "000300", "법령명": "합성법", "법령일련번호": "10", "시행일자": "20010101"}}}
++    monkeypatch.setattr(a, "_legal_json", lambda *x, **k: (AdapterResponse(OK, [], None, ""), payload if k["target"] == "expcRltJo" else {}))
++    got = a.interpretation_provisions("5")
++    assert got.ok and got.records == [{"law_name": "합성법", "law_id": "", "version_id": "10", "effective_from": "2001-01-01", "article": "3"}]
++
++
 +@pytest.mark.parametrize("payload,status,n", [
 +    ({"PrecRltJo": {"resultCode": "00", "totalCnt": "1", "precRltJo": {"조번호": "000702", "법령명": "합성법", "확인필요여부": "N", "참조조문출처코드": "380401"}}}, OK, 1),
 +    ({"PrecRltJo": {"resultCode": "00", "totalCnt": "0"}}, OK, 0),
@@ -108,3 +427,87 @@ index 0000000..7f96a6c
 +    got = a.case_provisions("1")
 +    assert got.status == status and len(got.records or []) == n
 +    if n: assert got.records[0]["article"] == "7의2" and got.records[0]["needs_check"] is False and got.records[0]["from_reference"]
+diff --git a/tests/test_tk259_source_side_budget.py b/tests/test_tk259_source_side_budget.py
+new file mode 100644
+index 0000000..a138cc4
+--- /dev/null
++++ b/tests/test_tk259_source_side_budget.py
+@@ -0,0 +1,78 @@
++"""TK-259 보충 조회의 시간 분리와 해석례·재결례 실제 응답 꼴. 번호·기관·문구는 합성이다."""
++import httpx
++import pytest
++
++from packages.common.enums import AdapterStatus
++from packages.source_adapters import transport
++from packages.source_adapters.law_go_kr import LawGoKrAdapter
++
++
++def row(target):
++    if target == "expc":
++        return {"법령해석례일련번호": "300", "안건번호": "99-0001", "안건명": "합성 해석", "회신기관명": "법제처", "회신일자": "2020.02.03"}
++    return {"행정심판재결례일련번호": "400", "사건번호": "2099-12345", "사건명": "합성 재결", "재결청": "합성위원회", "의결일자": "2020.02.03"}
++
++
++@pytest.mark.parametrize("target,root", [("expc", "Expc"), ("decc", "Decc"), ("expc", "ExpcSearch"), ("decc", "DeccSearch")])
++def test_real_and_old_list_roots_are_read(monkeypatch, target, root):
++    adapter = LawGoKrAdapter()
++    monkeypatch.setattr(adapter, "status", lambda: AdapterStatus.READY)
++    monkeypatch.setattr(adapter, "_http_get", lambda url, *, params: httpx.Response(
++        200, json={root: {"totalCnt": "1", "page": "1", "resultCode": "00", target: row(target)}}))
++    got = (adapter.search_interpretation if target == "expc" else adapter.search_admin_decision)("99-0001")
++    assert got.ok and got.complete and got.records[0]["decision_date"] == "2020-02-03"
++
++
++def test_an_unrelated_list_root_is_still_an_error(monkeypatch):
++    adapter = LawGoKrAdapter()
++    monkeypatch.setattr(adapter, "status", lambda: AdapterStatus.READY)
++    monkeypatch.setattr(adapter, "_http_get", lambda url, *, params: httpx.Response(
++        200, json={"PrecSearch": {"totalCnt": "1", "page": "1", "expc": row("expc")}}))
++    assert not adapter.search_interpretation("99-0001").ok
++
++
++def test_side_budget_does_not_touch_the_main_budget():
++    with transport.source_lookup_session(100, max_attempts=3) as session:
++        session.spent_seconds = 30
++        with transport.source_side_budget(20) as side:
++            assert side.remaining() == 20 and side.max_attempts == 1
++            side.spent_seconds += 18
++            side.failures["law"] = 2
++            side.blocked["law"], side.blocked_until["law"] = AdapterStatus.TIMEOUT, 9e9
++            side.blocked["other"], side.blocked_until["other"] = AdapterStatus.RATE_LIMITED, 9e9
++        assert session.remaining() == 70 and session.max_attempts == 3
++        assert "law" not in session.blocked and not session.failures.get("law")
++        assert session.blocked["other"] == AdapterStatus.RATE_LIMITED     # 출처가 요구한 대기는 지킨다
++
++
++def test_side_budget_is_restored_after_an_error_and_works_without_a_session():
++    with transport.source_lookup_session(100) as session:
++        with pytest.raises(ValueError):
++            with transport.source_side_budget(20):
++                raise ValueError
++        assert session.remaining() == 100
++    with transport.source_side_budget(5) as side:
++        assert side.remaining() == 5
++
++
++def test_pipeline_gives_each_new_stage_its_own_budget(monkeypatch, tmp_path):
++    from packages.audit_engine import AuditChain
++    from packages.common.storage import sha256_file
++    from packages.legal_engine import linked_authorities, precedent_provision
++    from packages.verification_engine import DocumentInput, ProjectContext, VerificationPipeline
++    seen, before = [], []
++
++    def stage(*args, **kwargs):
++        session = transport._session.get()
++        seen.append((session.remaining(), session.max_attempts))
++        session.spent_seconds += 19
++        return {"status": "NO_TARGET", "looked_up": 0, "items": [], "articles": []}
++    monkeypatch.setattr(precedent_provision, "review_precedent_provisions", stage)
++    monkeypatch.setattr(linked_authorities, "discover_linked_authorities", stage)
++    monkeypatch.setattr(VerificationPipeline, "_temporal_reviews", lambda self, doc, citations, context: (
++        before.append(transport._session.get().remaining()), {"findings": [], "reviewed": 0, "reason": "합성"})[1])
++    path = tmp_path / "가.txt"
++    path.write_text("합성법 제7조에 따라 청구한다.", encoding="utf-8")
++    VerificationPipeline(audit=AuditChain()).run("r", ProjectContext(project_id="p"), [DocumentInput(
++        document_id="D", path=str(path), filename="가.txt", mime_type="text/plain", sha256=sha256_file(path))])
++    assert seen == [(20.0, 1), (20.0, 1)] and before[0] > 100
