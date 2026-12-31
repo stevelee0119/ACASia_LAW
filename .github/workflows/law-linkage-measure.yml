@@ -1,0 +1,55 @@
+name: 조문 관계 API 확인 실측
+
+# 법제처가 2026-12-30 개방한 '판례·해석례 - 법조문' 관계 API의 도입 효과를 구현 전에 잰다.
+# 실행: Actions → "조문 관계 API 확인 실측" → Run workflow, 또는 커밋 메시지에 [law-linkage]를 넣어 push
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: law-linkage-measure
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: 조문 관계 실측
+    if: >-
+      github.event.repository.fork == false &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(github.event.head_commit.message, '[law-linkage]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
+      LV_ALLOW_NETWORK: "1"
+      LV_HTTP_TIMEOUT: "25"
+      LV_PSEUDONYM_SECRET: measure-only
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+      - name: 실측
+        run: |
+          python scripts/measure_law_linkage.py --out law-linkage.json --summary-out law-linkage.md --minutes 30
+      - name: 요약
+        if: always()
+        run: |
+          if [ -f law-linkage.md ]; then cat law-linkage.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: law-linkage
+          path: |
+            law-linkage.json
+            law-linkage.md
+          retention-days: 30

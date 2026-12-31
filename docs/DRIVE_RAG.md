@@ -10,7 +10,7 @@ Set these on the API service **and every separate worker**:
 
 | Variable | Value |
 | --- | --- |
-| `LV_RAG_DRIVE_FOLDER_ID` | `1fbGA2Ifw9282Nu0ieVWPegAt_GJkdAtM` |
+| `LV_RAG_DRIVE_FOLDER_ID` | Secret. The ID of your own reference Drive folder (the last path segment of the folder URL). Do not commit it. |
 | `LV_DRIVE_API_KEY` | Secret API key from a project with Drive API enabled; restrict the key to Drive API |
 | `LV_RAG_SYNC_SECONDS` | `120` (bounded to 600) |
 | `LV_RAG_MAX_FILES` | `1000` (bounded to 5000) |

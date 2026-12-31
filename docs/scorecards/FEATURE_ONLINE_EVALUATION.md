@@ -177,3 +177,11 @@ TK-206·208·209 구현 수용·병합 뒤 재배포하고, 2회차에서는 (�
   - `test_permission_and_listing_failures_never_fall_back_to_cache`
   - TK-82 네트워크 오류 사유 기록
 - **미측정:** 공유 드라이브·서비스 계정 권한 회수 때 변경 API의 실제 보고, 운영 시간 절감, 관리자 동기화 API의 요청 시간 한도.
+
+## TK-259 판례 적용 조문 대조(참고 정보) — 온라인 평가 계획 (2026-12-31, 구현 전, 미실행)
+- **사용자 원문:** "신규 5종이 연결되면 활용법, 사례 페이지를 참조해서 프로그램의 기능 최적화를 진행해줘"(2026-12-31). 근거: [law_linkage_measurement_20261231](law_linkage_measurement_20261231.md), [TK-259](../handoff/tickets/TK-259.md).
+- **영향 경로:** `OfficialLegalMixin.case_provisions`(`precRltJo`) → 파이프라인 `precedent_provision` 단계 → `engine_data.precedent_provision` → 화면·PDF·DOCX 참고 줄.
+- **성공 조건:** 표준 검토에서 단계 오류 0, 같은 법령·같은 조를 인용한 판례의 시행본·기준일 출처가 실린다. 문구가 다를 때만 참고 줄이 나온다.
+- **대조:** 확인필요 Y, 본문추출만 있는 연결, 한쪽만 한자인 조문은 견주지 않는다. 빠른 검토에서는 조회 0회.
+- **회귀 보호:** 인용 판정·지적 수·점수 불변, `precedent_change`·`related_authorities` 결과 불변, case9 표준·건강 항목 유지.
+- **미측정:** 운영 단계 처리 시간(상한 20초), 운영 IP에서의 `precRltJo` 응답 시간, 실제 의뢰 서면에서의 발생 빈도.
