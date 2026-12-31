@@ -60,6 +60,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--each", type=int, default=3)
     parser.add_argument("--only", default="", help="쉼표로 나눈 이름만 잰다")
+    parser.add_argument("--laws", action="store_true", help="--only를 써도 숫자가 든 법령명을 함께 잰다")
     parser.add_argument("--no-others", action="store_true")
     parser.add_argument("--wider", action="store_true", help="새 조회 대상과 숫자가 든 법령명도 실재·가공으로 잰다")
     parser.add_argument("--probe", action="store_true", help="번호로 바로 찾을 수 있는지와 재결례 본문 꼴만 잰다")
@@ -91,6 +92,7 @@ def main():
                 "메모": [(v.get("notes") or [""])[-1][:120] for v in result.data["verdicts"]],
                 "지적": [f"{f.severity}/{f.status}/{f.title[:60]}" for f in result.findings],
                 "지적 내용": [f.detail[:160] for f in result.findings],
+                "공식 번호": [(v.get("official_record") or {}).get("case_number") for v in result.data["verdicts"]],
                 "초": round(time.monotonic() - started, 1)}
 
     def day(value):
@@ -107,11 +109,11 @@ def main():
         response, payload = ask(target, **params)
         rows = [r for r in rows_of(payload) if str(r.get(number_key) or "").strip() and day(r.get(date_key))]
         out = {"목록": str(response.status), "최상위 키": list(payload) if isinstance(payload, dict) else None, "실재": [], "가공": []}
-        rows = [r for r in rows if re.search(r"\d$", re.split(r"[,(]", str(r[number_key]))[0].strip())] if target.endswith(("Decc", "Expc", "nhrck")) else rows
+        rows = [r for r in rows if re.search(r"\d$", re.split(r"[,(·ㆍ]", str(r[number_key]))[0].strip())] if target.endswith(("Decc", "Expc", "nhrck")) else rows
         for row in rows[:args.each]:
-            fill = {"n": re.split(r"[,(]", str(row[number_key]))[0].strip(), "d": day(row[date_key]),
+            fill = {"n": re.split(r"[,(·ㆍ]", str(row[number_key]))[0].strip(), "d": day(row[date_key]),
                     "c": row.get("법원명") or "", "a": row.get("재결청") or "", "t": row.get("행정규칙명") or ""}
-            out["실재"].append(judge(form.format(**fill)))
+            out["실재"].append({**judge(form.format(**fill)), "목록 번호 칸": str(row[number_key])[:80]})
             out["가공"].append(judge(form.format(**{**fill, "n": fake(fill["n"]), "t": "없는업무 " + fill["t"]})))
         return name, out
 
@@ -180,7 +182,7 @@ def main():
 
     with ThreadPoolExecutor(3) as pool:
         report = {"공식 확인 경로": dict(pool.map(core, [x for x in {**CORE, **(WIDER if args.wider else {})}.items() if not args.only or x[0] in args.only.split(",")])),
-                  "숫자가 든 법령명": list(pool.map(judge, [f"「{n}」 제2조" for n in NUMBERED_LAWS if not args.only])),
+                  "숫자가 든 법령명": list(pool.map(judge, [f"「{n}」 제2조" for n in NUMBERED_LAWS if args.laws or not args.only])),
                   "조회하지 않는 자료": {} if args.no_others else dict(pool.map(other, OTHERS.items()))}
     report = mask_oc(report)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")

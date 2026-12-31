@@ -64,7 +64,7 @@ jobs:
           git fetch --depth 1 origin "$BEFORE"
           git worktree add "$RUNNER_TEMP/before" "$BEFORE"
           LV_DATA_DIR="$RUNNER_TEMP/d1" python scripts/measure_authority_coverage.py --code "$RUNNER_TEMP/before" --out coverage-base.json --no-others --only "행정심판 재결,법제처 해석례" --each 8 > base.txt & P1=$!
-          LV_DATA_DIR="$RUNNER_TEMP/d2" python scripts/measure_authority_coverage.py --code . --out coverage-reference.json --no-others --wider --only "$NOW_A" --each 10 > now-a.txt & P2=$!
+          LV_DATA_DIR="$RUNNER_TEMP/d2" python scripts/measure_authority_coverage.py --code . --out coverage-reference.json --no-others --wider --only "$NOW_A" --each 10 --laws > now-a.txt & P2=$!
           LV_DATA_DIR="$RUNNER_TEMP/d3" python scripts/measure_authority_coverage.py --code . --out coverage-reference-2.json --no-others --wider --only "$NOW_B" --each 10 > now-b.txt & P3=$!
           wait $P1; wait $P2; wait $P3
           { echo "TK-260 구현 전(main)"; cat base.txt; echo "현재 코드"; cat now-a.txt now-b.txt; } | tee law-linkage.md
