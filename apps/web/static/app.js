@@ -2042,6 +2042,7 @@ function showPendingFindings(view) {
 const UNVERIFIED_CAUSES = [
   ["page", "스캔 쪽의 글자를 읽지 못함(OCR)", "원본 화질을 높이거나 글자가 들어 있는 PDF·DOCX로 다시 올리세요. 관리자는 진단 화면에서 OCR 준비 상태를 확인하세요."],
   ["body", "문서 본문을 추출하지 못함", "암호·손상 여부를 확인하고 PDF·DOCX·HWPX 등 다른 형식으로 다시 올리세요."],
+  ["budget", "문서의 외부 조회 시간 한도 소진", "출처 장애가 아닙니다. 인용이 많은 서면은 나누어 검증하세요. 반복되면 관리자가 LV_SOURCE_LOOKUP_MAX_DOCUMENT_SECONDS를 늘려야 합니다."],
   ["connection", "외부 출처 연결 장애·시간 초과", "자동 재조회까지 실패한 항목입니다. 잠시 뒤 ‘다시 검증’을 누르세요. 반복되면 관리자가 /api/diagnostics/sources와 LV_HTTP_TIMEOUT을 확인해야 합니다."],
   ["key", "출처 접속 키 미설정·권한 없음", "관리자가 해당 출처의 키(예: LV_LAW_GO_KR_OC)를 서버 환경변수에 설정해야 합니다."],
   ["notfound", "공식 DB에서 같은 기록을 찾지 못함", "공식 DB는 모든 재판을 수록하지 않습니다. 판결문 사본이나 대법원 종합법률정보 등 다른 공식 경로로 직접 확인하세요. 부존재를 뜻하지 않습니다."],
@@ -2056,6 +2057,7 @@ function unverifiedCause(item) {
   if (item.kind === "document" || item.kind === "document_body") return "body";
   if (item.status === "SKIPPED" || /지원하지 않습니다/.test(reason)) return "unsupported";
   if (/OC가 없거나|키|권한|401|403/.test(reason)) return "key";
+  if (item.source_lookup?.budget_exhausted) return "budget";
   if (item.source_lookup?.retryable || /재조회|시간 한도|시간 초과|보류|연결|응답을 확보하지 못|TIMEOUT|RATE_LIMITED/.test(reason)) return "connection";
   if (/기준일이 입력되지 않았다/.test(reason)) return "date";
   if (/찾지 못|확인되지 않|일치하는 기록|미수록|NOT_FOUND|확인 불가/.test(reason)) return "notfound";
@@ -2067,7 +2069,7 @@ function isPartialItem(item) {
   if (item.scope) return item.scope === "PARTIAL";
   const reason = String(item.reason || "");
   return /판례 존재·메타데이터 확인과 취지|조문 내용의 적용 여부는 별도 검토/.test(reason) &&
-    unverifiedCause(item) !== "connection" && unverifiedCause(item) !== "key";
+    !["connection", "budget"].includes(unverifiedCause(item)) && unverifiedCause(item) !== "key";
 }
 
 function explainRunStatus() {

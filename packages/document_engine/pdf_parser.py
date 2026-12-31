@@ -221,6 +221,7 @@ class PdfParser(DocumentParser):
         named_capture = NamedActualTextCapture()
 
         rendered_parts: List[str] = []
+        scan_pages: set = set()
         raw_parts: List[str] = []
         hidden_parts: List[str] = []
         # 표 중복 판정에 쓰는 공백 제거 서명. 줄마다 모아 둔다. 예전에는
@@ -303,7 +304,10 @@ class PdfParser(DocumentParser):
                     p.attributes['actualtext_boundary_provider'] = actualtext_accounting
                 glyph_indices = {id(char): i for i, char in enumerate(chars)}
                 # 스캔본은 쪽 전체 이미지 위에 Tr 3 OCR 글자층을 얹는 것이 정상이다. 그 쪽의 Tr 3은 숨김이 아니다.
-                scan_like = _image_coverage(page) >= 0.5
+                image_share = _image_coverage(page)
+                scan_like = image_share >= 0.5
+                if image_share >= SCAN_PAGE_IMAGE_SHARE:
+                    scan_pages.add(index)
                 # 흰색이 아닌 채움 도형 위의 글자는 글자색이 어두워도 배경과 대비를 봐야 한다(어두운 글자·어두운 상자).
                 colored_fills = [(float(r["x0"]), float(r["top"]), float(r["x1"]), float(r["bottom"]))
                                  for r in (page.rects or []) if r.get("fill") and not _is_white(r.get("non_stroking_color"))]
@@ -518,7 +522,7 @@ class PdfParser(DocumentParser):
                         evidence = block.attributes.get("glyph_boundary_evidence")
                         if evidence:
                             evidence["usable"] = False
-        self._apply_ocr(doc, path, rendered_parts)
+        self._apply_ocr(doc, path, rendered_parts, scan_pages)
 
         doc.raw_layers["rendered_text"] = "\n".join(rendered_parts)
         doc.raw_layers["raw_text"] = "\n".join(raw_parts)
@@ -591,14 +595,19 @@ class PdfParser(DocumentParser):
         return None
 
     # -- OCR ---------------------------------------------------------------
-    def _apply_ocr(self, doc: NormalizedDocument, path: str, rendered_parts: List[str]) -> None:
-        """스캔 PDF는 본문을 OCR하고, 위험 신호가 있으면 독립 OCR로 텍스트 레이어를 대조한다."""
+    def _apply_ocr(self, doc: NormalizedDocument, path: str, rendered_parts: List[str], scan_pages=frozenset()) -> None:
+        """스캔 PDF는 본문을 OCR하고, 위험 신호가 있으면 독립 OCR로 텍스트 레이어를 대조한다.
+
+        scan_pages: 이미지가 쪽을 거의 덮은 쪽. 그 위의 글자가 쪽번호·접수 표시 정도면 본문은 이미지 안에 있다.
+        """
         settings = get_settings()
         adapter = get_ocr_adapter()
-        has_visible_text = bool("".join(rendered_parts).strip())
         doc.structure["ocr_engine"] = adapter.name
-        missing_pages = {p.page_number for p in doc.pages if not any(
-            b.visible and b.text.strip() and b.source_layer == "visible_text" for b in p.blocks)}
+        page_text = {p.page_number: "".join("".join(b.text.split()) for b in p.blocks
+                                            if b.visible and b.source_layer == "visible_text") for p in doc.pages}
+        stamped = {number for number, text in page_text.items() if number in scan_pages and 0 < len(text) < STAMP_MAX_CHARS}
+        missing_pages = stamped | {number for number, text in page_text.items() if not text}
+        has_visible_text = bool("".join(rendered_parts).strip()) and not (stamped and len(missing_pages) == len(doc.pages))
         coverage = {p.page_number: {"page": p.page_number,
             "status": "UNVERIFIED" if p.page_number in missing_pages else "EXTRACTED",
             "reason": "OCR_REQUIRED" if p.page_number in missing_pages else ""} for p in doc.pages}
@@ -623,6 +632,7 @@ class PdfParser(DocumentParser):
         )
         mode = settings.independent_ocr_mode.lower()
         run_independent = mode == "always" or (mode == "auto" and (risky or scanned))
+        compare_stamped = run_independent and (risky or mode == "always")
         if mode == "off" and not missing_pages:
             return
 
@@ -679,6 +689,13 @@ class PdfParser(DocumentParser):
             recognized_pages += 1
             page = next((p for p in doc.pages if p.page_number == raster.page_number), None)
             selected_engine = fallback_telemetry.get("selected_engine") or adapter.name
+            if raster.page_number in stamped and compare_stamped:
+                # 짧은 글자층이 쪽번호가 아니라 심은 지시문일 수 있다. 화면에서 읽은 글을 대조용으로도 남긴다.
+                independent_parts.extend(line.text for line in kept)
+            if raster.page_number in stamped:
+                # 글자층에 이미 있는 쪽번호·접수 표시를 OCR이 다시 읽은 줄은 더하지 않는다.
+                known = _text_signature(page_text[raster.page_number])
+                kept = [line for line in kept if _text_signature(line.text) not in known]
             for line in kept:
                 if raster.page_number not in missing_pages:
                     independent_parts.append(line.text)
@@ -1278,6 +1295,9 @@ def _image_coverage(page: Any) -> float:
     return min(1.0, covered / area)
 
 
+# 이미지가 쪽의 이만큼을 덮고 글자가 이보다 적으면 글자층은 쪽번호·접수 표시일 뿐이고 본문은 이미지 안에 있다.
+SCAN_PAGE_IMAGE_SHARE = 0.7
+STAMP_MAX_CHARS = 100
 MAX_EMBEDDED_FILES = 20
 MAX_EMBEDDED_BYTES = 2_000_000
 MAX_EMBEDDED_TEXT = 20_000
