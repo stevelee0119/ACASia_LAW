@@ -1,0 +1,223 @@
+"""TK-260: 재결례·위원회 결정·부처 해석·행정규칙·법원명 확인. 응답 꼴은 2026-12-31 공식 API 실측을 따른다."""
+import httpx
+import pytest
+
+from packages.common.enums import CitationType, Severity
+from packages.legal_engine.citation_extractor import extract_from_text
+from packages.legal_engine.public_authority import number_key, queries, same_agency
+from packages.legal_engine.claim_review import review_claims
+from packages.legal_engine.verifier import LegalVerifier
+from packages.verification_engine.ai_document_detector import _unconfirmed_authority
+from packages.verification_engine import pipeline as module
+from packages.verification_engine.gate import evaluate_gate
+from packages.pii_engine import PseudonymStore
+from packages.source_adapters import SourceRegistry
+from tests.test_analysis_completion import document
+from tests.test_legal_completion import adapter, verifier  # noqa: F401
+
+A, I, C = CitationType.ADMIN_APPEAL, CitationType.INTERPRETATION, CitationType.CASE
+
+
+@pytest.mark.parametrize("text,kind,number,court,date", [
+    ("조세심판원 2020. 5. 1. 선고 조심2019서1234 결정", A, "조심2019서1234", "조세심판원", "2020-05-01"),
+    ("조심 2019서1234 (2020. 5. 1.)", A, "조심2019서1234", "조세심판원", "2020-05-01"),
+    ("중앙행정심판위원회 2020. 2. 3.자 재결(사건번호 2020-12345)", A, "2020-12345", "중앙행정심판위원회", "2020-02-03"),
+    ("경기도행정심판위원회 2021. 3. 4. 2021경기행심123 재결", A, "2021경기행심123", "경기도행정심판위원회", "2021-03-04"),
+    ("국가인권위원회 2018. 5. 1. 17진정0123456 결정", A, "17진정0123456", "국가인권위원회", "2018-05-01"),
+    ("고용노동부 2019. 3. 4. 근로기준정책과-1234 회신", I, "근로기준정책과-1234", "고용노동부", "2019-03-04"),
+    ("고용노동부 2006. 7. 20. 고용서비스혁신단-4297 회신", I, "고용서비스혁신단-4297", "고용노동부", "2006-07-20"),
+    ("고용노동부 2003. 3. 4. 인자 68500-102 회신", I, "인자68500-102", "고용노동부", "2003-03-04"),
+    ("국세청 2008. 4. 16. 서면인터넷방문상담2팀-700 해석", I, "서면인터넷방문상담2팀-700", "국세청", "2008-04-16"),
+    ("경기도행정심판위원회 2014. 1. 22. 경행심2013-1221 재결", A, "경행심2013-1221", "경기도행정심판위원회", "2014-01-22"),
+    ("경기도행정심판위원회 2014. 7. 2. 2014경행심447 재결", A, "2014경행심447", "경기도행정심판위원회", "2014-07-02"),
+    ("고용노동부 2021. 8. 31. 공무원노사관계과－1959 회신", I, "공무원노사관계과-1959", "고용노동부", "2021-08-31"),
+    ("국세청 2012. 12. 28. 법규법인2012-490 해석", I, "법규법인2012-490", "국세청", "2012-12-28"),
+    ("국세청 서면-2020-법령해석재산-1234 유권해석", I, "서면-2020-법령해석재산-1234", "국세청", None),
+    ("법제처 안건번호 13-0200", I, "13-0200", "법제처", None),
+    ("조심 2021부0077, 2022. 3. 4. 결정", A, "조심2021부0077", "조세심판원", "2022-03-04"),
+    ("서울시 행정심판위원회 2020-4321 재결", A, "2020-4321", "서울시행정심판위원회", None),
+    ("인권위 2019. 5. 6. 18-진정-0123400 결정", A, "18진정0123400", "국가인권위원회", "2019-05-06"),
+    ("고용노동부 행정해석(근로기준정책과-4321, 2018. 7. 2.)", I, "근로기준정책과-4321", "고용노동부", "2018-07-02"),
+    ("노동부 행정해석 근기 68207-1234, 2001. 6. 7.", I, "근기68207-1234", "고용노동부", "2001-06-07"),
+    ("국세청 법인세과-77(2012. 1. 9.) 회신", I, "법인세과-77", "국세청", "2012-01-09"),
+    ("국세청 서면-2020-법인-1234, 2020. 5. 6.", I, "서면-2020-법인-1234", "국세청", "2020-05-06"),
+    ("대판 2014. 7. 24, 2012다49933", C, "2012다49933", "대법원", "2014-07-24"),
+])
+def test_reads_common_notations_once(text, kind, number, court, date):
+    found = extract_from_text(f"원고는 {text} 등을 근거로 든다.")
+    assert [(c.type, c.case_number, c.court, c.decision_date) for c in found] == [(kind, number, court, date)]
+
+
+@pytest.mark.parametrize("text", [
+    "피고는 총무과-1234호로 통지하였다.", "고용노동부 근로기준정책과-1234호 공문으로 과태료를 부과하였다.",
+    "고용노동부 근로기준정책과-1234호 공문으로 과태료를 부과하면서 해석을 그르쳤다.",
+    "고용노동부 근로기준정책과-1234호 공문의 회신 기한이 지났다.", "행정심판 청구서(2020-12345)를 제출하였다.",
+    "국세청은 법인세과-77 문서로 자료 제출을 요구하였다.", "두 후보의 대결 구도는 2020. 1. 2. 정해졌다.",
+    "원고는 2020-1234호 처분을 받았다.", "조심하여 2019년 서류 1234장을 냈다.", "노인권위원 17진정한 사과를 받았다."])
+def test_document_numbers_are_not_authorities(text):
+    assert extract_from_text(text) == []
+
+
+@pytest.mark.parametrize("name", ["「5·18민주화운동 등에 관한 특별법」", "5·18민주화운동 등에 관한 특별법",
+                                  "「제주4·3사건 진상규명 및 희생자 명예회복에 관한 특별법」"])
+def test_law_names_with_dates_are_not_cut(name):
+    assert [c.law_name for c in extract_from_text(f"원고는 {name} 제2조를 든다.")] == [name.strip("「」")]
+
+
+def test_number_normalisation_and_padding():
+    assert number_key("조심 2019서0123") == number_key("조심2019서123")
+    assert queries("조심2019서123") == ["2019서123", "2019서0123"]
+    assert queries("근기68207-1980") == ["근기68207-1980", "근기 68207-1980"]
+    assert number_key("경행심2013-1221") == number_key("2013-01221")
+    assert queries("2013-1262") == ["2013-1262", "2013-01262"]
+
+
+def serve(monkeypatch, adapter, rows, details=None):
+    """rows: target → 목록 행, details: target → (본문 최상위 키, 본문)."""
+    asked = []
+
+    def request(url, *, params):
+        asked.append(params)
+        target = params["target"]
+        if "ID" in params:
+            root, body = details[target]
+            return httpx.Response(200, json={root: body})
+        root, key = ("LawSearch", "law") if target in ("law", "eflaw") else (target[0].upper() + target[1:], target)
+        root = "AdmRulSearch" if target == "admrul" else root
+        return httpx.Response(200, json={root: {"totalCnt": len(rows.get(target, [])), "page": 1, key: rows.get(target, [])}})
+
+    monkeypatch.setattr(adapter, "_http_get", request)
+    return asked
+
+
+DECC = {"행정심판재결례일련번호": "400", "사건번호": "2020-12345", "사건명": "시험", "재결청": "중앙행정심판위원회", "의결일자": "20200203"}
+DECC_BODY = {"행정심판례일련번호": "400", "사건번호": "2020-12345", "사건명": "시험", "재결청": "중앙행정심판위원회", "의결일자": "20200203",
+             "주문": "기각한다.", "청구취지": "취소를 구한다.", "이유": "이유이다."}
+
+
+def test_admin_appeal_is_confirmed_with_real_response_keys(adapter, monkeypatch):  # noqa: F811
+    serve(monkeypatch, adapter, {"decc": [DECC]}, {"decc": ("PrecService", DECC_BODY)})
+    result = verifier(adapter).verify_citations(extract_from_text("중앙행정심판위원회 2020. 2. 3. 2020-12345 재결"))
+    assert result.data["verdicts"][0]["status"] == "PARTIALLY_VERIFIED" and result.findings == []
+
+
+@pytest.mark.parametrize("text", ["중앙행정심판위원회 2020. 2. 3. 2020-99999 재결", "법제처 2020. 2. 3. 회신 20-9999 해석례",
+                                  "조심 2019서9999", "고용노동부 근로기준정책과-9999 회신"])
+def test_missing_number_is_reported_without_asserting_nonexistence(adapter, monkeypatch, text):  # noqa: F811
+    serve(monkeypatch, adapter, {})
+    result = verifier(adapter).verify_citations(extract_from_text(text))
+    assert [v["status"] for v in result.data["verdicts"]] == ["NOT_FOUND"]
+    assert [f.severity for f in result.findings] == [Severity.MEDIUM]
+    assert "단정하지 않는다" in result.findings[0].detail
+    assert result.data["verdicts"][0]["levels"]["existence"] == "NOT_FOUND"
+    # DB가 모든 재결·해석을 싣지 않으므로 미발견만으로 문서를 차단하거나 AI가 지어낸 인용으로 세지 않는다.
+    assert evaluate_gate(result.findings).hard_block_reasons == []
+    assert not any(_unconfirmed_authority(f) for f in result.findings)
+
+
+def test_failed_lookup_is_not_reported_as_missing(adapter, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(adapter, "_http_get", lambda url, *, params: httpx.Response(500))
+    result = verifier(adapter).verify_citations(extract_from_text("조심 2019서1234"))
+    assert result.data["verdicts"][0]["status"] == "UNVERIFIED" and result.findings == []
+
+
+def test_short_number_is_narrowed_by_reply_date(adapter, monkeypatch):  # noqa: F811
+    row = {"법령해석일련번호": "5", "안건번호": "법인세과-28", "안건명": "시험", "해석기관명": "국세청", "해석일자": "20130112"}
+
+    def request(url, *, params):
+        total = 1 if params.get("explYd") == "20130112~20130112" else 300
+        return httpx.Response(200, json={"CgmExpc": {"totalCnt": total, "page": 1, "cgmExpc": [row]}})
+
+    monkeypatch.setattr(adapter, "_http_get", request)
+    dated, undated = (verifier(adapter).verify_citations(extract_from_text(f"국세청 {d}법인세과-28 해석")).data["verdicts"][0]["status"]
+                      for d in ("2013. 1. 12. ", ""))
+    assert (dated, undated) == ("PARTIALLY_VERIFIED", "UNVERIFIED")
+
+
+def test_tax_tribunal_is_looked_up_as_a_ruling_and_wrong_date_is_flagged(adapter, monkeypatch):  # noqa: F811
+    row = {"특별행정심판재결례일련번호": "7", "청구번호": "조심 2019서1234", "사건명": "시험", "재결청": "조세심판원", "의결일자": "20200501"}
+    asked = serve(monkeypatch, adapter, {"ttSpecialDecc": [row]},
+                  {"ttSpecialDecc": ("SpecialDeccService", {"특별행정심판재결례일련번호": "7", "청구번호": "", "이유": "이유이다."})})
+    good, bad = (verifier(adapter).verify_citations(extract_from_text(f"조세심판원 {d} 조심 2019서1234 결정")) for d in ("2020. 5. 1.", "2021. 5. 1."))
+    assert {p["target"] for p in asked} == {"ttSpecialDecc"}
+    assert good.data["verdicts"][0]["status"] == "PARTIALLY_VERIFIED" and good.findings == []
+    assert bad.data["verdicts"][0]["status"] == "CONTRADICTED" and len(bad.findings) == 1
+
+
+@pytest.mark.parametrize("official,same", [("서울중앙지법", True), ("서울고법", False), ("대구지법포항지원", False)])
+def test_abbreviated_official_court_name(official, same):
+    citation = extract_from_text("서울중앙지방법원 2025. 5. 1. 선고 2023가합96954 판결")[0]
+    assert (LegalVerifier._compare_metadata(citation, {"court": official}) == []) is same
+
+
+def test_real_admin_rule_is_not_reported_as_missing_law(adapter, monkeypatch):  # noqa: F811
+    rule = {"행정규칙일련번호": "9", "행정규칙명": "시험위원회 징계규칙", "소관부처명": "시험위원회"}
+    serve(monkeypatch, adapter, {"admrul": [rule]})
+    result = verifier(adapter).verify_citations(extract_from_text("「시험위원회 징계규칙」 제2조"))
+    assert result.data["verdicts"][0]["levels"]["existence"] == "VERIFIED" and result.findings == []
+
+
+@pytest.mark.parametrize("text", ["청구인은 행정심판위원회 2020-12345 재결을 든다.", "피청구인도 행정심판위원회 2020-12345 재결을 든다.",
+                                  "원고는 중앙행심위 2020-12345 재결을 든다.", "원고는 국무총리행정심판위원회 2020-12345 재결을 든다."])
+def test_subject_or_former_name_is_not_an_agency_mismatch(adapter, monkeypatch, text):  # noqa: F811
+    listed = {**DECC, "재결청": "국민권익위원회"}
+    serve(monkeypatch, adapter, {"decc": [listed]}, {"decc": ("PrecService", {**DECC_BODY, "재결청": "국민권익위원회"})})
+    result = verifier(adapter).verify_citations(extract_from_text(text))
+    assert [v["status"] for v in result.data["verdicts"]] == ["PARTIALLY_VERIFIED"] and result.findings == []
+
+
+@pytest.mark.parametrize("written,official,same", [
+    ("서울시행정심판위원회", "서울특별시행정심판위원회", True), ("경기도행정심판위원회", "경기도", True),
+    ("강원도행정심판위원회", "강원특별자치도행정심판위원회", True), ("전라북도행정심판위원회", "전북특별자치도행정심판위원회", True),
+    ("중앙행정심판위원회", "경기도행정심판위원회", False), ("경상남도행정심판위원회", "경상북도행정심판위원회", False),
+    ("서울특별시교육청행정심판위원회", "서울특별시행정심판위원회", False)])
+def test_same_appeal_commission(written, official, same):
+    assert same_agency(written, official) is same
+
+
+def test_failed_admin_rule_lookup_does_not_assert_missing_law(adapter, monkeypatch):  # noqa: F811
+    def request(url, *, params):
+        if params["target"] == "admrul":
+            return httpx.Response(500)
+        return httpx.Response(200, json={"LawSearch": {"totalCnt": 0, "page": 1, "law": []}})
+
+    monkeypatch.setattr(adapter, "_http_get", request)
+    result = verifier(adapter).verify_citations(extract_from_text("「시험위원회 징계규칙」 제2조"))
+    assert result.data["verdicts"][0]["status"] == "UNVERIFIED"
+    assert [f.severity for f in result.findings] == [Severity.INFO]
+
+
+def test_generic_internal_rule_name_is_not_confirmed_by_a_namesake(adapter, monkeypatch):  # noqa: F811
+    asked = serve(monkeypatch, adapter, {"admrul": [{"행정규칙일련번호": "9", "행정규칙명": "인사규정", "소관부처명": "시험청"}]})
+    result = verifier(adapter).verify_citations(extract_from_text("피고 회사의 「인사규정」 제2조"))
+    assert "admrul" not in {p["target"] for p in asked}
+    assert [f.severity for f in result.findings] == [Severity.LOW]
+
+
+@pytest.mark.parametrize("sentence,checked,flagged", [
+    ("원고는 고용노동부 2019. 3. 4. 근로기준정책과-1234 회신을 유권해석으로 든다.", ["고용노동부 2019. 3. 4. 근로기준정책과-1234 회신"], False),
+    ("원고는 고용노동부 2019. 3. 4. 근로기준정책과-1234 회신을 유권해석으로 든다.", [], True),
+    ("원고는 고용노동부 근로기준정책과-1234 회신과 보건복지부 2020. 1. 2.자 유권해석을 든다.", ["고용노동부 근로기준정책과-1234 회신"], True)])
+def test_looked_up_reply_is_not_also_called_unchecked(sentence, checked, flagged):
+    doc = document(sentence)
+    found = [f for f in review_claims(doc, checked_interpretations=checked)
+             if f.confidence_features.get("claim_type") == "UNVERIFIED_ADMIN_INTERPRETATION"]
+    assert bool(found) is flagged
+
+
+@pytest.mark.parametrize("listed,status", [(True, "PARTIALLY_VERIFIED"), (False, "NOT_FOUND")])
+def test_pipeline_reports_one_consistent_result_per_reply(adapter, monkeypatch, tmp_path, listed, status):  # noqa: F811
+    row = {"법령해석일련번호": "5", "안건번호": "근로기준정책과-1234", "안건명": "시험", "해석기관명": "고용노동부", "해석일자": "20190304"}
+    serve(monkeypatch, adapter, {"moelCgmExpc": [row] if listed else []},
+          {"moelCgmExpc": ("CgmExpcService", {"법령해석일련번호": "5", "질의요지": "질의", "회답": "회답"})})
+    doc = document("원고는 고용노동부 행정해석(근로기준정책과-1234, 2019. 3. 4.)을 근거로 든다.")
+    registry = SourceRegistry()
+    monkeypatch.setattr(SourceRegistry, "law", property(lambda self: adapter))
+    monkeypatch.setattr(module, "parse_document", lambda *args, **kw: doc)
+    monkeypatch.setattr(module, "PseudonymStore", lambda project_id: PseudonymStore(project_id, root=tmp_path))
+    result = module.VerificationPipeline(registry=registry).run(
+        "run-260", module.ProjectContext("project-260"), [module.DocumentInput("doc", "synthetic.txt", "synthetic.txt")]).documents[0]
+    assert [v["status"] for v in result.engine_data["legal_verdicts"]] == [status]
+    assert not [w for w in result.warnings if "법리 주장 검토" in w]
+    about = [f for f in result.findings if "근로기준정책과" in f.title]
+    assert [f.severity for f in about] == ([] if listed else [Severity.MEDIUM]), [f.title for f in about]

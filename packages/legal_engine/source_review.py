@@ -12,6 +12,7 @@ from packages.common.enums import CitationType, EvidenceGrade, FindingType, Seve
 from packages.common.schemas import Evidence, Finding
 from packages.source_adapters.legal_history import legal_date, select_provision, today_korea
 
+from . import public_authority
 from .spec_mapping import relevance_review
 from .verification_labels import provision_label
 
@@ -525,6 +526,10 @@ def _law_absent(verdict, response, verifier=None):
         ))
         return
 
+    # 1-1. 규칙·규정·지침 꼴은 행정규칙 목록에서도 찾는다. 실재 훈령·예규를 없는 법령으로 내지 않는다.
+    if _admin_rule_lookup(verdict, verifier):
+        return
+
     # 2. 내부 규정 / 행정규칙 / 지침 등 비법령 규범 형태 확인: 심각도 LOW (HIGH 미만)
     if _is_internal_or_admin_rule(citation.law_name) or citation.type == CitationType.ADMIN_RULE:
         verdict.levels["existence"] = "NOT_FOUND_IN_STATUTE_LIST"
@@ -608,6 +613,45 @@ def _law_absent(verdict, response, verifier=None):
 
 
 UNDECIDED_INFERENCE = ("AMBIGUOUS", "INCOMPLETE", "LOOKUP_FAILED", "ARTICLE_NOT_IN_CANDIDATE")
+
+
+def _admin_rule_lookup(verdict, verifier) -> bool:
+    """법령 목록에 없는 규칙·규정·지침을 행정규칙 목록에서 찾는다. 결론을 냈으면 True(TK-260).
+
+    '인사규정'처럼 어느 기관에나 있는 이름은 묻지 않는다. 다른 기관의 같은 이름을 서면의 규정으로 확인하게 된다.
+    """
+    citation = verdict.citation
+    name = re.sub(r"[「」『』\s]", "", citation.law_name or "")
+    rule_like = name.endswith("규칙") and not name.endswith("시행규칙")
+    search = getattr(getattr(getattr(verifier, "registry", None), "law", None), "search_admin_rule", None)
+    if search is None or not (rule_like or _is_internal_or_admin_rule(citation.law_name)) or _is_ordinance_form(citation.law_name):
+        return False
+    if len(re.sub(r"(?:규칙|규정|지침|훈령|예규|고시|준칙|요령)$", "", name)) <= 4:
+        return False
+    from packages.source_adapters.law_go_kr import _same_law_name
+
+    listed = search(citation.law_name)
+    verdict.source_records.extend(listed.source_records)
+    if not listed.ok or not listed.complete:
+        if not rule_like:
+            return False  # 규정·지침은 아래에서 '내부 규정일 수 있음'(LOW)으로 남는다.
+        verdict.status = VerificationStatus.UNVERIFIED
+        verdict.levels.update(existence="UNVERIFIED", article="UNVERIFIED", provision="UNVERIFIED")
+        verdict.notes.append(listed.message or "행정규칙 공식 목록 검색을 완료하지 못했다")
+        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], listed.source_record))
+        return True
+    same = [r for r in listed.records if _same_law_name(citation.law_name, r.get("rule_name"))]
+    if not same:
+        return False
+    agencies = sorted({r.get("agency") or "소관 미상" for r in same})
+    verdict.status = VerificationStatus.PARTIALLY_VERIFIED
+    verdict.official_record = same[0]
+    verdict.levels.update(existence="VERIFIED" if len(agencies) == 1 else "PARTIALLY_VERIFIED",
+                          article="UNVERIFIED", provision="UNVERIFIED")
+    verdict.notes.append(f"법령이 아니라 행정규칙 목록에서 「{same[0]['rule_name']}」({', '.join(agencies[:5])})을 확인했다. "
+                         + ("같은 이름이 여러 기관에 있어 소관을 확인해야 한다. " if len(agencies) > 1 else "")
+                         + "조문 내용은 대조하지 않았다")
+    return True
 
 
 def _undecided_inference(law_name: str, alias: Dict[str, Any]) -> bool:
@@ -757,6 +801,9 @@ def verify_decision_source(verifier, citation):
     verdict = CitationVerdict(citation, VerificationStatus.UNVERIFIED)
     verdict.review = {"advisory_only": True, "applicability": "REVIEW_NEEDED"}
     interpretation = citation.type == CitationType.INTERPRETATION
+    source = public_authority.source_for(citation.court)
+    if source is not None and citation.case_number:
+        return _verify_public_authority(verifier, verdict, source)
     if interpretation and citation.court not in (None, "", "법제처"):
         verdict.notes.append("중앙부처별 1차 해석은 별도 공식 API 대상이다. 법제처 해석례로 대체하지 않는다")
         return verdict
@@ -765,15 +812,24 @@ def verify_decision_source(verifier, citation):
     if not citation.case_number or search is None or fetch is None:
         verdict.notes.append("자료 종류에 맞는 공식 어댑터와 정확한 안건·사건번호가 필요하다")
         return verdict
-    response = search(citation.case_number)
-    verdict.source_records.extend(response.source_records)
-    if not response.ok or not response.complete:
-        verdict.notes.append(response.message or "공식 목록 검색을 완료하지 못했다")
+    target = public_authority.number_key(citation.case_number)
+    matches = []
+    for query in public_authority.queries(citation.case_number):
+        response = search(query)
+        verdict.source_records.extend(response.source_records)
+        if not response.ok or not response.complete:
+            verdict.notes.append(response.message or "공식 목록 검색을 완료하지 못했다")
+            return verdict
+        matches = [r for r in response.records if public_authority.number_key(r.get("case_number")) == target]
+        if matches:
+            break
+    if not matches:
+        _authority_not_found(verdict, "법제처 법령해석례" if interpretation else "행정심판 재결례")
         return verdict
-    target = re.sub(r"\s+", "", citation.case_number)
-    matches = [r for r in response.records if r.get("case_number") == target]
-    if len(matches) > 1 and citation.court:
-        matches = [r for r in matches if r.get("court", "").replace(" ", "") == citation.court.replace(" ", "")]
+    if len(matches) > 1:
+        matches = [r for r in matches if public_authority.same_agency(citation.court, r.get("court"))]
+    if len(matches) > 1 and citation.decision_date:
+        matches = [r for r in matches if r.get("decision_date") == citation.decision_date] or matches
     if len(matches) != 1 or not matches[0].get("source_id"):
         verdict.notes.append("같은 안건·사건번호의 공식 기록이 없거나 여러 기록이 중복된다")
         return verdict
@@ -788,7 +844,8 @@ def verify_decision_source(verifier, citation):
     official = {**official, **detail.records[0]}
     verdict.official_record = official
     metadata_missing = not official.get("decision_date") or not official.get("court")
-    mismatches = verifier._compare_metadata(citation, official)
+    same_agency = not interpretation and public_authority.same_agency(citation.court, official.get("court"))
+    mismatches = verifier._compare_metadata(citation, {**official, "court": citation.court} if same_agency else official)
     verdict.levels["metadata"] = "CONTRADICTED" if mismatches else "UNVERIFIED" if metadata_missing else "VERIFIED"
     verdict.levels["full_text"] = "VERIFIED" if detail.complete else "UNVERIFIED"
     verdict.levels["applicability"] = "REVIEW_NEEDED"
@@ -810,6 +867,82 @@ def verify_decision_source(verifier, citation):
             _mismatch(verdict, "해석례·재결례 공식 전문과 인용문 불일치",
                       "공식 전문 문언 대조이며 사건 적용 결론은 아니다.", official["full_text"])
     verdict.notes.append("해석례·재결례의 존재·전문 확인과 사건 적용 가능성 판단은 별도이다")
+    return verdict
+
+
+def _authority_not_found(verdict, label, *, numbered=True):
+    """공식 목록을 끝까지 읽고도 같은 번호가 없을 때. 수록 범위 밖일 수 있어 부존재로 단정하지 않는다.
+
+    DB가 모든 재결·해석을 싣지 않으므로 판례 미발견(CASE_NOT_FOUND)과 달리 문서 차단·AI 작성 판별의 근거로 쓰지 않는
+    유형으로 낸다. 행정규칙 미발견과 같은 방식이다.
+    """
+    citation = verdict.citation
+    ids = [r.source_record_id for r in verdict.source_records]
+    verdict.notes.append(f"{label} DB에서 같은 번호를 찾지 못했다(조회 범위 내 미발견)")
+    if numbered:
+        verdict.status = VerificationStatus.NOT_FOUND
+        verdict.levels["existence"] = "NOT_FOUND"
+    verdict.findings.append(Finding.create(
+        type=FindingType.LAW_CITATION_ERROR, status=verdict.status, severity=Severity.MEDIUM if numbered else Severity.INFO,
+        evidence_grade=EvidenceGrade.B, title=f"조회 범위 내에서 찾지 못한 재결례·해석례 인용: {citation.raw_text}",
+        detail=(f"국가법령정보 {label} DB에서 번호 '{citation.case_number}'와 같은 기록을 찾지 못했다. DB가 모든 재결·해석을 싣는 것은 "
+                "아니므로 존재하지 않는다고 단정하지 않는다. 번호·일자 오기 여부와 원문을 확인해야 한다."),
+        document_id=citation.document_id, block_id=citation.block_id, page=citation.page, span=citation.span,
+        engine="legal_engine", source_record_ids=ids, tags=["LEGAL", "PUBLIC_AUTHORITY", "SOURCE_LIMIT"],
+        confidence_features={"verdict_label": "NOT_FOUND_IN_SEARCHED_SCOPE", "absence_scope": "SEARCHED_SCOPE_ONLY"},
+        evidence=[Evidence.create(description=f"{label} 목록 조회 결과 없음", grade=EvidenceGrade.B,
+                                  document_id=citation.document_id, block_id=citation.block_id,
+                                  excerpt=citation.raw_text, source_record_ids=ids, supports=False)]))
+
+
+def _verify_public_authority(verifier, verdict, source):
+    citation, law = verdict.citation, verifier.registry.law
+    if not hasattr(law, "search_public_authority"):
+        verdict.notes.append("이 자료의 공식 조회 경로가 없다")
+        return verdict
+    target = public_authority.number_key(citation.case_number)
+    matches = []
+    # 해석일로 좁혀 못 찾으면 날짜 오기일 수 있으므로 날짜 없이 다시 묻는다.
+    dates = dict.fromkeys((citation.decision_date, None)) if source.dated else (None,)
+    for query, decided in ((q, d) for d in dates for q in public_authority.queries(citation.case_number)):
+        response = law.search_public_authority(source, query, decided)
+        verdict.source_records.extend(response.source_records)
+        if not response.ok or not response.complete:
+            verdict.notes.append(response.message or "공식 목록 검색을 완료하지 못했다")
+            return verdict
+        matches = [r for r in response.records if public_authority.number_key(r["case_number"]) == target]
+        if matches:
+            break
+    if not matches:
+        _authority_not_found(verdict, source.label, numbered=source.numbered)
+        return verdict
+    if len(matches) > 1:
+        matches = [r for r in matches if r["decision_date"] == citation.decision_date] or matches
+    if len(matches) > 1:
+        verdict.levels["existence"] = "PARTIALLY_VERIFIED"
+        verdict.status = VerificationStatus.PARTIALLY_VERIFIED
+        verdict.notes.append(f"{source.label}에 같은 번호가 {len(matches)}건 있어 어느 것인지 사람이 골라야 한다")
+        return verdict
+    official = dict(matches[0])
+    verdict.official_record = official
+    verdict.status = VerificationStatus.PARTIALLY_VERIFIED
+    verdict.levels["existence"] = "VERIFIED"
+    # 기관은 조회 대상 자체로 정해진다(목록의 위원회명은 소위원회까지 적는다).
+    mismatches = verifier._compare_metadata(citation, {**official, "court": citation.court})
+    verdict.levels["metadata"] = "VERIFIED" if official["decision_date"] else "UNVERIFIED"
+    if source.has_detail:
+        detail = law.fetch_public_authority(official)
+        verdict.source_records.extend(detail.source_records)
+        official.update(detail.records[0] if detail.ok and detail.records else {})
+    verdict.levels["full_text"] = "VERIFIED" if official.get("full_text") else "UNVERIFIED"
+    verdict.levels["applicability"] = "REVIEW_NEEDED"
+    if mismatches:
+        verdict.status = VerificationStatus.CONTRADICTED
+        verdict.levels["metadata"] = "CONTRADICTED"
+        description = "; ".join(f"{field}: 문서 {doc} / 공식 {off}" for field, doc, off in mismatches)
+        verdict.notes.append(description)
+        _mismatch(verdict, "해석례·재결례 메타데이터 불일치", description, official.get("full_text") or official["case_name"])
+    verdict.notes.append(f"{source.label}에서 존재를 확인했다. 취지·사건 적용 가능성은 별도로 확인해야 한다")
     return verdict
 
 

@@ -18,6 +18,7 @@ from packages.common.schemas import Citation, NormalizedDocument, new_id
 from packages.document_engine.reading_text import (QUOTE_SPAN_RE, build_reading_text, ensure_running_heads,
                                                     iter_sentence_bounds, join_separator, sentence_bounds)
 
+from . import public_authority
 from .normalize import (canonical_case_number, canonical_date, canonical_law_name as _raw_canonical_law_name,
                         law_name_suffix)
 
@@ -26,7 +27,7 @@ canonical_law_name = lru_cache(maxsize=4096)(_raw_canonical_law_name)
 
 # 스캔 OCR은 '헌법 재판소'처럼 법원명을 띄어 읽기도 한다(추가지시 G2). 법원명 안의 공백은 표준화 때 없앤다.
 COURT_RE = r"(?:대법원|헌법\s?재판소|헌재|[가-힣]{2,10}(?:지방|고등|가정|행정|회생|특허|군사)?법원(?:\s*[가-힣]{2,6}지원)?|서울행정법원|특허법원|군사법원|중앙지역군사법원|고등군사법원)"
-COURT_ALIASES = {"헌재": "헌법재판소"}  # 약칭은 조회·호환성 검사에 쓰는 공식 명칭으로 바꾼다
+COURT_ALIASES = {"헌재": "헌법재판소", "대판": "대법원", "대결": "대법원"}  # 약칭은 조회·호환성 검사에 쓰는 공식 명칭으로 바꾼다
 
 
 def _court_name(raw: str) -> str:
@@ -41,9 +42,9 @@ KIND_RE = r"(?:전원합의체\s*)?(?:판결|결정|명령|선고|자)"
 
 # 대법원 2024. 1. 15. 선고 2023도12345 판결
 FULL_CASE_RE = re.compile(
-    rf"(?P<court>{COURT_RE})(?:\s*(?P<particle>은|는|도|이|가|의))?\s*"
+    rf"(?P<court>{COURT_RE}|(?<![가-힣])대[판결])(?:\s*(?P<particle>은|는|도|이|가|의))?\s*"
     rf"(?P<date>{DATE_RE})\s*"
-    rf"(?:선고|자)?\s*"
+    rf"(?:선고|자)?\s*,?\s*"
     rf"(?P<case_no>{CASE_NO_RE})"
     # 사건번호와 판결 사이의 사건명("2006두20631 징계처분취소 판결"). 판결·결정이 바로 뒤따를 때만 잡는다.
     rf"(?:\s*(?!전원합의체)(?P<case_name>[가-힣·()]{{2,24}}?)(?=\s*(?:전원합의체\s*)?(?:판결|결정)))?\s*"
@@ -680,6 +681,19 @@ def extract_from_text(
     has_quotes = any(q in text for q in ('"', "“"))
     quote_near = (lambda idx: _quote_near(text, idx)) if has_quotes else (lambda idx: None)
 
+    # 번호가 있는 재결례·위원회 결정·부처 해석. 판례 사건번호로 잘못 읽히지 않도록 먼저 잡는다.
+    for kind, authority, number, decided, start, end in public_authority.find(text):
+        if overlaps(start, end):
+            continue
+        number = re.sub(r"\s+", "", number)
+        citations.append(_create(
+            CitationType[kind], text[start:end].strip(), document_id=document_id, block_id=block_id, page=page,
+            span=(start, end), case_number=number, canonical_case_number=number, court=authority,
+            decision_date=canonical_date(decided or ""), quoted_text=quote_near(end),
+            context=text[max(0, start - 120):end + 200]))
+        consumed.append((start, end))
+    consumed.seal_pattern()
+
     # 해석례 및 행정심판: 관련 키워드가 있는 경우에만 정규식 탐색 수행 (TK-72)
     if any(k in text for k in ("해석", "회신", "심판", "법제처")):
         for pattern, kind in (
@@ -733,7 +747,7 @@ def extract_from_text(
     consumed.seal_pattern()
 
     # 2) 완전한 판례 인용. 종결어가 없어도 매칭한다.
-    for m in (FULL_CASE_RE.finditer(text) if "원" in text or "헌" in text else ()):
+    for m in (FULL_CASE_RE.finditer(text) if any(k in text for k in ("원", "헌", "대판", "대결")) else ()):
         if overlaps(m.start(), m.end()):
             continue
         case_no = m.group("case_no")
@@ -832,6 +846,9 @@ def extract_from_text(
             else:
                 law_name = canonical_law_name(raw_law)
                 start = _law_name_start(m)
+                full_name = _numbered_law_name(text, start, m.end("law"))
+                if full_name:
+                    law_name, start = full_name
             if len(law_name) < 2:
                 continue
             previous_law = base if same_law and same_law.group("sub") else law_name
@@ -1332,6 +1349,22 @@ def _law_name_offset(raw: str) -> int:
     if start > 0 and raw[start - 1] in "「『'‘\"“":
         start -= 1
     return start
+
+
+def _numbered_law_name(text: str, start: int, end: int):
+    """'5·18민주화운동 등에 관한 특별법'처럼 이름에 날짜 숫자가 든 법령은 이름 전체를 돌려준다.
+
+    낫표 안이면 여는 낫표부터, 낫표가 없으면 바로 앞에 붙은 숫자부터 이름으로 본다.
+    """
+    opened = max(text.rfind("「", max(0, end - 90), end), text.rfind("『", max(0, end - 90), end))
+    if opened >= 0 and text[end - 1] in "」』" and not re.search(r"[」』\n]", text[opened + 1:end - 1]):
+        inner = text[opened + 1:end - 1].strip()
+        return (inner, opened) if re.search(r"\d", inner) else None
+    head = re.search(r"(?<![\d.])(?:[가-힣]{1,6})?\d{1,2}[·ㆍ]\d{1,2}\s?$", text[max(0, start - 14):start])
+    if head and text[start:end].strip():
+        begin = max(0, start - 14) + head.start()
+        return text[begin:end].strip(), begin
+    return None
 
 
 def _law_name_start(m: "re.Match") -> int:
