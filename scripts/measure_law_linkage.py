@@ -148,6 +148,26 @@ class Laws:
         self.adapter, self.deadline = adapter, deadline
         self.history: Dict[str, Any] = {}
         self.bodies: Dict[Tuple[str, str], Any] = {}
+        self.resolved: Dict[Tuple[str, str, str], Any] = {}
+
+    def as_of(self, law_name: str, article: str, date: str) -> Any:
+        """제품과 같은 경로(resolve_statute)로 기준일 시행본을 고른다. 같은 시행일 판이 여럿이면 조문 문언이 같을 때만 확정한다."""
+        versions = self.versions(law_name)
+        if isinstance(versions, str):
+            return versions
+        try:
+            chosen = select_version(versions, date)
+            body = self.body(chosen)
+            return body if isinstance(body, str) else {**body, **{k: chosen[k] for k in ("version_id", "effective_from")}}
+        except ValueError as exc:
+            if "share the requested" not in str(exc):
+                return str(exc)[:80]
+        key = (canonical_law_name(law_name).replace(" ", ""), article, date)
+        if key not in self.resolved:
+            with source_lookup_session(120, max_attempts=3, request_timeout=25):
+                found = self.adapter.resolve_statute(law_name, as_of=date, article=article)
+            self.resolved[key] = found.records[0] if found.ok and found.records else str(found.message)[:80]
+        return self.resolved[key]
 
     def compare_all(self, jobs: List[Tuple[Dict[str, Any], str]]) -> List[Dict[str, Any]]:
         """법령별로 묶어 한 법령은 한 작업자만 맡는다. 같은 연혁·본문을 겹쳐 받지 않고 결과는 입력 순서대로 돌려준다."""
@@ -209,26 +229,32 @@ class Laws:
         linked = next((v for v in versions if str(v["version_id"]) == mst and v["effective_from"] == effective), None)
         if linked is None:
             return {"result": "UNRESOLVED", "reason": "연결 시행본이 연혁 목록에 없음"}
-        try:
-            other = select_version(versions, as_of)
-        except ValueError as exc:
-            return {"result": "UNRESOLVED", "reason": str(exc)[:80]}
+        other = self.as_of(name, article, as_of)
+        if isinstance(other, str):
+            return {"result": "UNRESOLVED", "reason": "기준일 시행본: " + other}
         base = {"linked": f"{mst}@{effective}", "other": f"{other['version_id']}@{other['effective_from']}"}
         if base["linked"] == base["other"]:
             return {**base, "result": "SAME_VERSION"}
-        texts = []
-        for record in (linked, other):
-            law = self.body(record)
-            if isinstance(law, str):
-                return {**base, "result": "UNRESOLVED", "reason": "본문: " + law}
-            found = select_provision(law, article, row.get("항번호") or None, row.get("호번호") or None,
-                                     str(row.get("목번호") or "").rstrip(".") or None)
-            if record is other and found["status"] in ("NOT_FOUND", "DELETED"):
-                return {**base, "result": "DIFF_TEXT", "similarity": 0.0, "note": found["status"],
-                        "linked_text": texts[0][:300], "other_text": str(found.get("text") or "")[:300]}
-            if found["status"] != "VERIFIED":
-                return {**base, "result": "UNRESOLVED", "reason": f"조문 단위: {found.get('reason', '')[:70]}"}
-            texts.append(found["text"])
+        law = self.body(linked)
+        if isinstance(law, str):
+            return {**base, "result": "UNRESOLVED", "reason": "본문: " + law}
+        unit = (row.get("항번호") or None, row.get("호번호") or None, str(row.get("목번호") or "").rstrip(".") or None)
+        whole = [select_provision(body, article) for body in (law, other)]
+        titles = [re.sub(r"[\s·ㆍ]", "", str(found.get("article_title") or "")) for found in whole]
+        base.update(linked_title=titles[0], other_title=titles[1])
+        if whole[0]["status"] != "VERIFIED":
+            return {**base, "result": "UNRESOLVED", "reason": "연결 시행본에서 조문을 찾지 못함"}
+        if whole[1]["status"] in ("NOT_FOUND", "DELETED"):
+            return {**base, "result": "ARTICLE_GONE", "note": whole[1]["status"]}
+        if all(titles) and titles[0] != titles[1] and difflib.SequenceMatcher(None, *titles).ratio() < 0.5:
+            return {**base, "result": "ARTICLE_REPLACED"}  # 번호는 같고 제목이 다른 조문: 조 번호가 옮겨진 것으로 본다
+        parts = [select_provision(body, article, *unit) for body in (law, other)]
+        base["scope"] = "UNIT"
+        if any(found["status"] != "VERIFIED" for found in parts):
+            parts, base["scope"] = whole, "ARTICLE"  # 인용 단위를 확정하지 못하면 조 전체로 견준다
+        if any(found["status"] != "VERIFIED" for found in parts):
+            return {**base, "result": "UNRESOLVED", "reason": "조문 단위를 확정하지 못함"}
+        texts = [found["text"] for found in parts]
         left, right = map(norm_text, texts)
         if left == right:
             return {**base, "result": "SAME_TEXT"}
@@ -310,6 +336,28 @@ def measure_search(client: Client, laws: Laws, documents: List[Dict[str, Any]], 
     counts = Counter((law, art) for d in documents for law, art in {(s[0], s[1]) for s in d["statutes"]})
     chosen = counts.most_common(limit)
 
+    def sweep(law: str, article: str, code: str, versions: List[Dict[str, Any]], current: Dict[str, Any]) -> Dict[str, Any]:
+        """현행과 조문 문구가 같은 이전 시행본까지 거슬러 조회했을 때의 판례 수. 본문은 최근 것부터 최대 10판만 받는다."""
+        base = laws.body(current)
+        if isinstance(base, str):
+            return {"status": base}
+        want = norm_text(select_provision(base, article).get("text") or "")
+        distinct, used, asked = set(), 0, 0
+        for record in sorted(versions, key=lambda v: v["effective_from"], reverse=True):
+            if record["effective_from"] > current["effective_from"]:
+                continue
+            if used >= 10:
+                break
+            body = laws.body(record)
+            if isinstance(body, str) or norm_text(select_provision(body, article).get("text") or "") != want:
+                break
+            used += 1
+            payload, status = client.get("joRltPrec", display=100, MST=record["version_id"],
+                                         efYd=record["effective_from"].replace("-", ""), JO=code)
+            asked += 1
+            distinct |= {re.sub(r"\s", "", str(r.get("사건번호"))) for r in rows_with(payload, "사건번호")} if payload else set()
+        return {"versions": used, "requests": asked, "distinct_cases": len(distinct)}
+
     def measure(item: Tuple[Tuple[str, str], int]) -> Dict[str, Any]:
         (law, article), used = item
         entry: Dict[str, Any] = {"statute": f"{law} 제{article}조", "documents": used}
@@ -330,7 +378,8 @@ def measure_search(client: Client, laws: Laws, documents: List[Dict[str, Any]], 
         text_hits = {re.sub(r"\s", "", str(r.get("case_number"))) for r in _normalize_case_payload(payload)} if payload else set()
         return {**entry, "status": "OK", "current_version_links": units, "linked_distinct": len(linked),
                 "text_search_total": total_of(payload) if status == "OK" else status,
-                "text_search_received": len(text_hits), "overlap": len(linked & text_hits)}
+                "text_search_received": len(text_hits), "overlap": len(linked & text_hits),
+                "same_text_versions": sweep(law, article, code, versions, current)}
 
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(laws.versions, {law: None for (law, _), _ in chosen}))  # 법령별로 연혁을 먼저 한 번씩 받는다
@@ -354,7 +403,7 @@ def summarize(report: Dict[str, Any]) -> str:
                   f"{k} {int(statistics.median(v))}/{max(v)} (n={len(v)})" for k, v in report["latency_ms"].items() if v),
               f"- 끝내 실패한 요청 {report['errors']}", "", "## 묶음 A 문구가 다른 쌍", ""]
     for p in pairs:
-        if "DIFF_TEXT" in (p["vs_document"]["result"], p["vs_current"]["result"]):
+        if {"DIFF_TEXT", "ARTICLE_REPLACED", "ARTICLE_GONE"} & {p["vs_document"]["result"], p["vs_current"]["result"]}:
             lines.append(f"- {p['doc']} · {p['case']} · {p['statute']} {p['unit']} · 문서 기준일 {p['reference_date']}: "
                          f"{p['vs_document']['result']} / 현행 {p['vs_current']['result']} · 확인필요 {p['needs_check']}")
     lines += ["", "## 조문으로 판례 찾기", ""] + [f"- {json.dumps(s, ensure_ascii=False)}" for s in report["search"]]
@@ -461,10 +510,15 @@ def main(argv: Optional[List[str]] = None) -> int:
          "needs_check": row.get("확인필요여부"), **{k: v for k, v in result.items() if k not in ("linked_text", "other_text")}}
         for (number, row), result in zip(unique, laws.compare_all([(row, today) for _, row in unique]))]
 
+    # 시제품을 저장소 밖에서 되돌려 볼 수 있게 연결 행을 남긴다(공개 판례·법령 자료, 인증키는 가린다).
+    kept = ("법령명", "법령ID", "법령일련번호", "시행일자", "법령적용기준일자", "적용기준일자출처", "확인필요여부", "참조조문출처코드",
+            "안내문", "조번호", "조문제목", "항번호", "호번호", "목번호")
+    link_table = {number: [{k: str(row.get(k) or "") for k in kept} for row in rows] for number, rows in links.items()}
+
     report = {"measured_on": today, "commit": os.getenv("GITHUB_SHA", ""), "environment": "GitHub Actions" if os.getenv("CI") else "local",
               "access": access, "cases": cases, "pairs": pairs, "search": search, "linked_vs_current": linked_vs_current,
               "latency_ms": client.latency, "errors": dict(client.errors), "deadline_reached": time.monotonic() > deadline,
-              "documents": len(documents)}
+              "documents": len(documents), "links": link_table}
     Path(args.out).write_text(json.dumps(mask_oc(report), ensure_ascii=False, indent=1), encoding="utf-8")
     summary = summarize(report)
     Path(args.summary_out).write_text(summary, encoding="utf-8")
