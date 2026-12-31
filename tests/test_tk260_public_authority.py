@@ -599,3 +599,10 @@ def test_repeated_number_with_no_matching_date_is_reported(adapter, monkeypatch)
 @pytest.mark.parametrize("prefix", ["이른바 ", "(구) ", "개정 "])
 def test_modifier_before_event_date_is_dropped(prefix):
     assert [c.law_name for c in extract_from_text(f"「{prefix}5·18민주화운동 등에 관한 특별법」 제2조")] == ["5·18민주화운동 등에 관한 특별법"]
+
+
+def test_confirmed_rule_does_not_keep_the_statute_search_note(adapter, monkeypatch):  # noqa: F811
+    name = "시험위원회 소속 공무원의 징계 및 소청 절차 등에 관한 규정"
+    serve(monkeypatch, adapter, {"admrul": [{"행정규칙일련번호": "9", "행정규칙명": name, "소관부처명": "시험위원회"}]})
+    result = verifier(adapter).verify_citations(extract_from_text(f"「{name}」 제3조"))
+    assert not any("법령 후보가 없다" in n for n in result.data["verdicts"][0]["notes"])

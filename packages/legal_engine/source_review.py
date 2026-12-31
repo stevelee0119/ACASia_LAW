@@ -665,6 +665,7 @@ def _admin_rule_lookup(verdict, verifier) -> bool:
     verdict.official_record = same[0]
     verdict.levels.update(existence="VERIFIED" if len(agencies) == 1 else "PARTIALLY_VERIFIED",
                           article="UNVERIFIED", provision="UNVERIFIED")
+    verdict.notes = [n for n in verdict.notes if "약칭 추정:" not in n]  # 법령 목록에서 찾던 기록은 더 맞지 않는다
     verdict.notes.append(f"법령이 아니라 행정규칙 목록에서 「{same[0]['rule_name']}」({', '.join(agencies[:5])})을 확인했다. "
                          + ("같은 이름이 여러 기관에 있어 소관을 확인해야 한다. " if len(agencies) > 1 else "")
                          + "조문 내용은 대조하지 않았다")
