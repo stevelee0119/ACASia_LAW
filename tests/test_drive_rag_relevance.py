@@ -447,10 +447,12 @@ def test_web_shows_drive_health_selection_and_duplicates(tmp_path):
             # 2026-10-25(평가 측 개정, TK-127): 참고문헌 처리 기록은 표 위 상태 줄을 펼쳐 본다.
             page.locator("#referenceStatus summary").first.click()
             section = page.locator(".reference-section")
-            expect(section.locator("h3")).to_have_text("주요 참고문헌 검토 결과(RAG)")
-            expect(section.locator("p", has_text="부분색인.pdf")).to_have_count(1)
-            expect(section).to_contain_text("텍스트 색인 29/30쪽")
-            expect(section).to_contain_text("텍스트 미추출 쪽: 2")
+            expect(section.locator("h3")).to_have_text("주요 참고문헌 검토 결과")
+            # TK-264(2027-01-01 사용자 선택 '시안 3'): 자료별 기록은 읽지 못한 쪽이 있는 자료만 목록으로 보인다.
+            partial = section.locator(".ref-list li", has_text="부분색인.pdf")
+            expect(partial).to_have_count(1)
+            expect(partial.locator(".ref-count")).to_have_text("30쪽 중 1쪽")
+            expect(partial.locator(".ref-pages")).to_contain_text("읽지 못한 쪽: 2쪽")
             # V1.0.0 R1(사용자 승인 11-13): 인증 방식 코드(api_key)는 한글로 보인다.
             expect(section).to_contain_text("인증 API 키 · 목록 조회 성공 · API 호출 9건(오류 0건)")
             expect(section).to_contain_text("중복 사본 1묶음")

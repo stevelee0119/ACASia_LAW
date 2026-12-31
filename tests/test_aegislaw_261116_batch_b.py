@@ -320,6 +320,10 @@ def test_browser_ai_scope_text_for_rule_only_sample_and_full():
         page.locator('button[data-tab="ai-verification"]').click()
         ai_panel = page.locator('section[data-panel="ai-verification"]')
         expect(ai_panel).to_contain_text("규칙 기반 35674자 전수 검사 완료 · 외부 AI 모델 0/35674자 (호출 실패·차단)")
+        # TK-264(2027-01-01 사용자 선택 '시안 3'): 본문 전체를 검토한 정상 문서의 범위 설명은 '점수와 검토 범위'에 접혀 있다. 펼쳐서 확인한다.
+        assert "8803/8803자" not in ai_panel.inner_text()
+        for more in ai_panel.locator("details.score-details").all():
+            more.locator("summary").click()
         ai_text = ai_panel.inner_text()
         assert "외부 AI 모델 표본 24000/35674자 · 일부 표본 (규칙 기반 35674자 전수 검사 완료)" in ai_text
         assert "8803/8803자 · 대상 본문 전체 (규칙 전수 8803자)" in ai_text

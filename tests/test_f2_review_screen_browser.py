@@ -375,7 +375,7 @@ def test_f2_review_table_renders_four_columns(f2_browser_page):
     expect(headers).to_have_count(4)
     expect(headers.nth(0)).to_have_text("위치")
     expect(headers.nth(1)).to_have_text("문서 주장 및 인용 내용")
-    expect(headers.nth(2)).to_have_text("인용 오류·미확인 근거 및 주장 평가 (작성 주체 판단에 쓰지 않음)")
+    expect(headers.nth(2)).to_have_text("검토 결과")  # TK-264(2027-01-01 사용자 선택 '시안 3'): 머리글 축약
     expect(headers.nth(3)).to_have_text("확인이 필요한 내용")
 
     # 3단 법률적으로 무리한 주장 표는 독립 탭(legal-claims)에 있다 (2026-10-25 보완, 사용자 10-19 개선안 4항)
@@ -399,7 +399,8 @@ def test_f2_review_table_renders_four_columns(f2_browser_page):
     # 4열 확인이 필요한 내용 요약 박스 검증
     summary_box = rows.first.locator(".review-summary-box")
     expect(summary_box).to_be_visible()
-    expect(summary_box.locator(".summary-target")).to_contain_text("확인 대상")
+    # TK-264(2027-01-01 사용자 선택 '시안 3'): 2열의 인용과 같은 '확인 대상'은 되풀이하지 않는다.
+    expect(summary_box.locator(".summary-target")).to_have_count(0)
     expect(summary_box.locator(".summary-reason")).to_contain_text("의심 사유")
     expect(summary_box.locator(".summary-action")).to_have_count(0)  # 2026-10-25 보완: 반복되는 '확인 방법' 줄 삭제(사용자 요구)
 
@@ -443,8 +444,9 @@ def test_f2_review_summary_content_elements(f2_browser_page):
 
     # 1번째 행 확인 요약 검증 (라벨뿐만 아니라 기존 필드값으로부터 조합되었는지 실제 내용 검증 - TK-87)
     box = rows.nth(0).locator(".review-summary-box")
-    expect(box.locator(".summary-target")).to_be_visible()
-    expect(box.locator(".summary-target")).to_contain_text("대법원 2022다99999 판결")
+    # TK-264(2027-01-01 사용자 선택 '시안 3'): 대상 인용은 같은 행 2열에 한 번만 적는다.
+    expect(box.locator(".summary-target")).to_have_count(0)
+    expect(rows.nth(0).locator("td").nth(1)).to_contain_text("대법원 2022다99999 판결")
     expect(box.locator(".summary-reason")).to_be_visible()
     expect(box.locator(".summary-reason")).to_contain_text("타당성 검토 결과: 해당 판례 미존재")
     expect(box.locator(".summary-action")).to_have_count(0)  # 2026-10-25 보완: '확인 방법' 줄 삭제
@@ -562,7 +564,7 @@ def test_f2_derived_findings_bundle_and_multi_save(f2_browser_page):
     # 대신 4열에 확인이 필요한 내용 요약 블록(.review-summary-box)이 렌더링되어 있어야 함 (TK-87 요구 2)
     summary_box = row_multi.locator(".review-summary-box")
     expect(summary_box).to_be_visible()
-    expect(summary_box.locator(".summary-target")).to_be_visible()
+    expect(summary_box.locator(".summary-reason")).to_be_visible()  # TK-264(2027-01-01 사용자 선택 '시안 3'): 중복되는 '확인 대상' 줄 대신 사유로 확인
 
 
 def test_f2_references_and_unverified_scope_rendered(f2_browser_page):
@@ -577,14 +579,14 @@ def test_f2_references_and_unverified_scope_rendered(f2_browser_page):
 
     # 미확인 범위 확인
     unverified = panel.locator("#unverifiedScopeContainer")
-    expect(unverified).to_contain_text("미확인 범위 1건")
+    expect(unverified).to_contain_text("확인하지 못한 범위 1건")
     expect(unverified).to_contain_text("관련 별지 서증")
 
     # RAG 주요 참고문헌 및 관련 법조문 확인
     # 2026-10-25 사용자 요구(평가 측 개정): 참고문헌 처리 기록은 하단 절이 아니라 표 위 상태 줄(펼침)에 둔다.
     status = panel.locator("#referenceStatus")
     status.locator("summary").first.click()
-    expect(status).to_contain_text("주요 참고문헌 검토 결과(RAG)")
+    expect(status).to_contain_text("주요 참고문헌 검토 결과")
     ref_container = panel.locator("#reviewReferencesContainer")
     expect(ref_container).to_contain_text("추가 관련 법조문 검토")
     expect(ref_container).to_contain_text("민법 제750조")

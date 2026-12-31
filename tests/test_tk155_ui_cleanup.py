@@ -218,7 +218,7 @@ def test_search_box_and_security_banner_removed(browser):
     expect(page.locator("#findingSearch")).to_have_count(0)
     expect(page.locator("#highSecurityAlertBanner")).to_have_count(0)
     card = page.locator("details.unverified-card")
-    expect(card).to_contain_text("미확인 범위 2건")
+    expect(card).to_contain_text("확인하지 못한 범위 2건")
     expect(card).to_contain_text("인용 1")
     expect(card).to_contain_text("참고자료 1")
 
@@ -272,10 +272,10 @@ def test_reference_processing_record_has_no_codes_and_korean_time(browser):
     section = panel.locator(".reference-section").first
     # 탭 전환·결과 적재가 각각 다시 그리며 <details>를 닫는다. 닫힌 <details> 안의 innerText는 빈 문자열이므로
     # 열림 상태와 무관한 textContent로 읽고, 자동 대기 단언으로 마지막 그리기를 기다린다.
-    expect(section).to_contain_text("조회 2026-11-13 10:00")  # ISO 시각 → 한국 시각
+    expect(section).to_contain_text("2026-11-13 10:00 기준")  # ISO 시각 → 한국 시각
     text = section.text_content()
     assert _codes(text) == [], _codes(text)
-    assert "조회 2026-11-13 10:00" in text
+    assert "2026-11-13 10:00 기준" in text
     assert "서비스 계정" in text and "일부 색인" in text and "지시문 의심으로 보안 격리" in text
     assert "None" not in text
 
