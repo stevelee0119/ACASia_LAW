@@ -90,7 +90,7 @@ index 480e3fa..d00577b 100644
      return m.start("law") + _law_name_offset(m.group("law"))
 diff --git a/packages/legal_engine/public_authority.py b/packages/legal_engine/public_authority.py
 new file mode 100644
-index 0000000..53ec898
+index 0000000..bceb0ec
 --- /dev/null
 +++ b/packages/legal_engine/public_authority.py
 @@ -0,0 +1,106 @@
@@ -137,7 +137,7 @@ index 0000000..53ec898
 +    r"(?P<no>(?:조심|국심)\s*(?:19|20)?\d{2}\s*[가-힣]{1,2}\s*\d{1,5}(?!\d))\s*(?:결정|재결)?")
 +_APPEAL = re.compile(
 +    rf"(?P<agency>(?:[가-힣]{{2,8}}\s?)?행정심판위원회|중앙행심위|행심위)?\s*(?:(?P<date>{DATE})\s*(?:자\s*)?(?:재결\s*)?[(,]?\s*(?:사건번호\s*)?)?"
-+    r"(?P<no>[가-힣]{0,3}행심\s*(?:19|20)\d{2}\s*-\s*\d{1,6}(?!\d)|(?:19|20)\d{2}\s*[가-힣]{2,4}행심\s*\d{1,6}(?!\d)|(?:19|20)\d{2}\s*-\s*\d{4,6}(?!\d))"
++    r"(?P<no>[가-힣]{0,3}행심\s*(?:19|20)\d{2}\s*-\s*\d{1,6}(?!\d)|(?:19|20)\d{2}\s*[가-힣]{1,4}행심\s*\d{1,6}(?!\d)|(?:19|20)\d{2}\s*-\s*\d{4,6}(?!\d))"
 +    r"\)?\s*(?:재결|결정)?")
 +_RIGHTS = re.compile(
 +    rf"(?:국가인권위원회|인권위)\s*(?:(?P<date>{DATE})\s*(?:자\s*)?,?\s*)?(?P<no>\d{{2}}\s*진(?:정|차|인|기)?\s*\d{{1,7}}(?!\d))\s*(?:결정|권고)?")
