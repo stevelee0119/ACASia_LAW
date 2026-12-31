@@ -56,10 +56,12 @@ jobs:
       - name: 실측(공적 근거 종류별 확인)
         if: inputs.mode == 'authority-coverage' || contains(github.event.head_commit.message, '[authority-coverage]')
         run: |
-          cp -r . "$RUNNER_TEMP/reference"
-          git -C "$RUNNER_TEMP/reference" apply docs/handoff/tickets/TK-259_reference.patch
-          python scripts/measure_authority_coverage.py --code . --out coverage-base.json | tee law-linkage.md
-          python scripts/measure_authority_coverage.py --code "$RUNNER_TEMP/reference" --out coverage-reference.json --no-others | tee -a law-linkage.md
+          cp -r . "$RUNNER_TEMP/authority"
+          git -C "$RUNNER_TEMP/authority" apply docs/handoff/tickets/TK-260_reference.patch
+          python scripts/measure_authority_coverage.py --code . --out coverage-base.json --no-others > base.txt & BASE=$!
+          python scripts/measure_authority_coverage.py --code "$RUNNER_TEMP/authority" --out coverage-reference.json --no-others --wider > reference.txt & NEW=$!
+          wait $BASE; wait $NEW
+          { echo "기준 코드"; cat base.txt; echo "TK-260 참고 구현"; cat reference.txt; } | tee law-linkage.md
       - name: 실측(번호로 찾기와 본문 꼴)
         if: contains(github.event.head_commit.message, '[authority-probe]')
         run: python scripts/measure_authority_coverage.py --probe --out coverage-probe.json | tee law-linkage.md
@@ -69,7 +71,7 @@ jobs:
           cp -r . "$RUNNER_TEMP/reference"
           git -C "$RUNNER_TEMP/reference" apply docs/handoff/tickets/TK-259_reference.patch
           export LV_SOURCE_LOOKUP_BUDGET_SECONDS=600   # 기준·참고 구현의 차이만 보려고 조회 한도 부족을 없앤다
-          DOCS=HO-06.pdf,TC-01.pdf,SD-02.pdf
+          DOCS=TC-01.pdf,SD-02.pdf
           export LV_DATA_DIR="$RUNNER_TEMP/base-data"; mkdir -p "$LV_DATA_DIR" "$RUNNER_TEMP/reference-data"
           python scripts/measure_tk259_flow.py --run . --out flow-base.json --documents $DOCS & BASE=$!
           LV_DATA_DIR="$RUNNER_TEMP/reference-data" python scripts/measure_tk259_flow.py --run "$RUNNER_TEMP/reference" --out flow-reference.json --documents $DOCS & NEW=$!

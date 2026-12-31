@@ -22,6 +22,17 @@ CORE = {  # 이름: (target, 검색어, 번호 칸, 날짜 칸, 문장 틀)
     "법제처 해석례": ("expc", {"query": "건축"}, "안건번호", "회신일자", "법제처 {d} 회신 {n} 해석례"),
     "행정규칙": ("admrul", {"query": "징계"}, "발령번호", "발령일자", "「{t}」 제2조"),
 }
+WIDER = {  # TK-260 참고 구현에서 새로 조회하는 자료
+    "조세심판원 재결": ("ttSpecialDecc", {}, "청구번호", "의결일자", "조세심판원 {d} {n} 결정"),
+    "국가인권위 결정": ("nhrck", {}, "사건번호", "의결일자", "국가인권위원회 {d} {n} 결정"),
+    "고용노동부 해석": ("moelCgmExpc", {}, "안건번호", "해석일자", "고용노동부 {d} {n} 회신"),
+    "국세청 해석": ("ntsCgmExpc", {}, "안건번호", "해석일자", "국세청 {d} {n} 해석"),
+    "행정안전부 해석": ("moisCgmExpc", {}, "안건번호", "해석일자", "행정안전부 {d} {n} 회신"),
+    "국방부 해석": ("mndCgmExpc", {}, "안건번호", "해석일자", "국방부 {d} {n} 회신"),
+}
+# 실재 법률: 이름에 날짜 숫자가 들어 추출 때 잘리기 쉬운 것
+NUMBERED_LAWS = ("5·18민주화운동 등에 관한 특별법", "4·16세월호참사 진상규명 및 안전사회 건설 등을 위한 특별법",
+                 "제주4·3사건 진상규명 및 희생자 명예회복에 관한 특별법", "6·25 전사자유해의 발굴 등에 관한 법률")
 OTHERS = {
     "조세심판원": "ttSpecialDecc", "해양안전심판원": "kmstSpecialDecc", "권익위 특별행정심판": "acrSpecialDecc", "인사혁신처 소청심사위": "adapSpecialDecc",
     "공정거래위원회": "ftc", "국가인권위원회": "nhrck", "노동위원회": "nlrc", "국민권익위원회": "acr", "개인정보보호위원회": "ppc",
@@ -48,6 +59,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--each", type=int, default=3)
     parser.add_argument("--no-others", action="store_true")
+    parser.add_argument("--wider", action="store_true", help="새 조회 대상과 숫자가 든 법령명도 실재·가공으로 잰다")
     parser.add_argument("--probe", action="store_true", help="번호로 바로 찾을 수 있는지와 재결례 본문 꼴만 잰다")
     args = parser.parse_args()
     sys.path.insert(0, str(args.code.resolve()))
@@ -92,6 +104,7 @@ def main():
         response, payload = ask(target, **params)
         rows = [r for r in rows_of(payload) if str(r.get(number_key) or "").strip() and day(r.get(date_key))]
         out = {"목록": str(response.status), "최상위 키": list(payload) if isinstance(payload, dict) else None, "실재": [], "가공": []}
+        rows = [r for r in rows if re.search(r"\d$", str(r[number_key]).strip())] if target.endswith(("Decc", "Expc", "nhrck")) else rows
         for row in rows[:args.each]:
             fill = {"n": re.split(r"[,(]", str(row[number_key]))[0].strip(), "d": day(row[date_key]),
                     "c": row.get("법원명") or "", "t": row.get("행정규칙명") or ""}
@@ -163,13 +176,16 @@ def main():
         return
 
     with ThreadPoolExecutor(3) as pool:
-        report = {"공식 확인 경로": dict(pool.map(core, CORE.items())),
+        report = {"공식 확인 경로": dict(pool.map(core, {**CORE, **(WIDER if args.wider else {})}.items())),
+                  "숫자가 든 법령명": list(pool.map(judge, [f"「{n}」 제2조" for n in NUMBERED_LAWS])),
                   "조회하지 않는 자료": {} if args.no_others else dict(pool.map(other, OTHERS.items()))}
     report = mask_oc(report)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     for name, r in report["공식 확인 경로"].items():
         for kind in ("실재", "가공"):
             print(name, kind, [(x["판정"], len(x["지적"])) for x in r[kind]])
+    for x in report["숫자가 든 법령명"]:
+        print(x["문장"], x["판정"], x["지적"])
     for name, r in report["조회하지 않는 자료"].items():
         print(name, r["상태"], r["총건수"], r["번호 칸"], r["추출"])
 
