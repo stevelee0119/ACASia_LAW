@@ -107,7 +107,7 @@ def main():
         response, payload = ask(target, **params)
         rows = [r for r in rows_of(payload) if str(r.get(number_key) or "").strip() and day(r.get(date_key))]
         out = {"목록": str(response.status), "최상위 키": list(payload) if isinstance(payload, dict) else None, "실재": [], "가공": []}
-        rows = [r for r in rows if re.search(r"\d$", str(r[number_key]).strip())] if target.endswith(("Decc", "Expc", "nhrck")) else rows
+        rows = [r for r in rows if re.search(r"\d$", re.split(r"[,(]", str(r[number_key]))[0].strip())] if target.endswith(("Decc", "Expc", "nhrck")) else rows
         for row in rows[:args.each]:
             fill = {"n": re.split(r"[,(]", str(row[number_key]))[0].strip(), "d": day(row[date_key]),
                     "c": row.get("법원명") or "", "a": row.get("재결청") or "", "t": row.get("행정규칙명") or ""}
