@@ -58,8 +58,8 @@ jobs:
           export LV_DATA_DIR="$RUNNER_TEMP/base-data"; mkdir -p "$LV_DATA_DIR" "$RUNNER_TEMP/reference-data"
           python scripts/measure_tk259_flow.py --run . --out flow-base.json & BASE=$!
           LV_DATA_DIR="$RUNNER_TEMP/reference-data" python scripts/measure_tk259_flow.py --run "$RUNNER_TEMP/reference" --out flow-reference.json & NEW=$!
-          python scripts/measure_tk259_flow.py --out references.json --references "$(cat docs/scorecards/tk259_reference_cases.txt)" & REF=$!
-          wait $BASE; wait $NEW; wait $REF
+          python scripts/measure_tk259_flow.py --probe-decisions --out decisions.json & PROBE=$!
+          wait $BASE; wait $NEW; wait $PROBE
           python scripts/measure_tk259_flow.py --compare flow-base.json flow-reference.json | tee law-linkage.md
       - name: 실측(판례 → 조문)
         if: inputs.mode == 'law-linkage' || contains(github.event.head_commit.message, '[law-linkage]')
@@ -79,5 +79,5 @@ jobs:
             linked-authorities.json
             flow-base.json
             flow-reference.json
-            references.json
+            decisions.json
           retention-days: 30

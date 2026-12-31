@@ -21,7 +21,7 @@ index c66b226..7c68109 100644
        if (!related) continue;
 diff --git a/packages/legal_engine/linkage_lines.py b/packages/legal_engine/linkage_lines.py
 new file mode 100644
-index 0000000..a899ee1
+index 0000000..3ef8dd7
 --- /dev/null
 +++ b/packages/legal_engine/linkage_lines.py
 @@ -0,0 +1,45 @@
@@ -52,8 +52,8 @@ index 0000000..a899ee1
 +    for article in (linked or {}).get("articles") or []:
 +        if not article.get("cases") and not article.get("interpretations"):
 +            continue
-+        lines.append(f"[조문 연결 자료] {article['law_name']} {article_label(article['article'])} — 문구가 같은 시행본에 연결된 "
-+                     f"판례 {article['cases_total']}건·해석례 {article['interpretations_total']}건 확인, 대법원 최근 순으로 표시 / 검토 자료")
++        lines.append(f"[조문 연결 자료] {article['law_name']} {article_label(article['article'])} — 문구가 같은 시행본에서 연결된 "
++                     f"판례 {article['cases_total']}건·해석례 {article['interpretations_total']}건 확인. 대법원 판례는 최근 순, 해석례는 이 조를 다룬 것만 표시 / 검토 자료")
 +        for c in article["cases"]:
 +            kind = f", {c['case_kind']}" if c.get("case_kind") else ""
 +            holding = f" — {c['holding']}" if c.get("holding") else ""
@@ -72,10 +72,10 @@ index 0000000..a899ee1
 +    return out
 diff --git a/packages/legal_engine/linked_authorities.py b/packages/legal_engine/linked_authorities.py
 new file mode 100644
-index 0000000..bdf0772
+index 0000000..990939a
 --- /dev/null
 +++ b/packages/legal_engine/linked_authorities.py
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,170 @@
 +"""서면이 인용한 조문을 다룬 대법원 판례·법제처 해석례를 공식 조문 관계로 찾는 보충 단계(TK-259).
 +
 +- 관계는 시행본마다 따로 달려 있어 현행 시행본만 보면 대부분 비어 있다. 오래 시행된 판부터 정해진 횟수만 묻는다.
@@ -94,11 +94,14 @@ index 0000000..bdf0772
 +from packages.source_adapters.legal_history import select_provision, today_korea
 +
 +from .precedent_provision import _key, _text
++from .related_authorities import article_label
 +
 +MAX_ARTICLES = 2
 +MAX_VERSIONS = 4
 +MAX_SHOWN = 3
-+MAX_SECONDS = 25.0
++MAX_CANDIDATES = MAX_SHOWN + 2   # 원문 법원명 확인에서 떨어질 것을 감안한 여유
++MAX_HOLDING = 150
++MAX_SECONDS = 20.0
 +MIN_CALL_SECONDS = 4.0
 +
 +
@@ -134,6 +137,15 @@ index 0000000..bdf0772
 +    return sorted(past, key=lambda v: (days(v), v["effective_from"]), reverse=True)
 +
 +
++def _clip(value: Any) -> str:
++    text = re.sub(r"\s+", " ", str(value or "")).strip()
++    return text if len(text) <= MAX_HOLDING else text[:MAX_HOLDING].rstrip() + "…"
++
++
++def _names_article(title: str, article: str) -> bool:
++    return bool(re.search(re.escape(article_label(article)) + r"(?!의\d)", re.sub(r"\s", "", title or "")))
++
++
 +def discover_linked_authorities(legal: Any, citations: List[Any], verdicts: List[Dict[str, Any]], *,
 +                                reference_date: Optional[str], known: Iterable[str] = (),
 +                                clock=time.monotonic) -> Dict[str, Any]:
@@ -166,41 +178,54 @@ index 0000000..bdf0772
 +        notes: Dict[str, Dict[str, Any]] = {}
 +        item = {"law_name": base["law_name"], "article": article, "reference_date": when,
 +                "reference_effective_from": base["effective_from"], "versions_checked": 0, "other_text_versions": 0}
-+        versions = _by_time_in_force(base.get("version_history") or [], when, _last_amended(want["text"]))[:MAX_VERSIONS]
-+        same: Dict[str, bool] = {}
++        versions = _by_time_in_force(base.get("version_history") or [], when, _last_amended(want["text"]))
++        same_from, changed_until = base["effective_from"], ""   # 문구가 같다고 확인한 가장 이른 판 / 다르다고 확인한 가장 늦은 판
 +
-+        def same_text(version: Dict[str, Any]) -> bool:
-+            key = f"{version['version_id']}@{version['effective_from']}"
-+            if key == f"{base['version_id']}@{base['effective_from']}":
++        def same_text(version: Dict[str, Any]) -> Optional[bool]:
++            """기준일 시행본과 조문 문구가 같은지. 같은 판보다 뒤에 시행된 판은 다시 받지 않는다. 못 받으면 None."""
++            nonlocal same_from, changed_until
++            if version["effective_from"] >= same_from:
 +                return True
-+            if key not in same:
-+                body = adapter.fetch_law_version({**version, "law_name": base["law_name"]}) if left() else None
-+                if body is None or not body.ok or not body.records:
-+                    out["status"] = "BUDGET_EXHAUSTED" if body is None else "INCOMPLETE"
-+                    return False
-+                old = select_provision(body.records[0], article)
-+                same[key] = old["status"] == "VERIFIED" and _text(old["text"]) == _text(want["text"])
-+                item["other_text_versions"] += not same[key]
-+            return same[key]
++            body = adapter.fetch_law_version({**version, "law_name": base["law_name"]}) if left() else None
++            if body is None or not body.ok or not body.records:
++                out["status"] = "BUDGET_EXHAUSTED" if body is None else "INCOMPLETE"
++                return None
++            old = select_provision(body.records[0], article)
++            if old["status"] == "VERIFIED" and _text(old["text"]) == _text(want["text"]):
++                same_from = version["effective_from"]
++                return True
++            changed_until = max(changed_until, version["effective_from"])
++            item["other_text_versions"] += 1
++            return False
 +
-+        # 해석례는 드물어 판례를 모두 물은 뒤 남은 시간에 묻는다.
-+        for store, lookup in ((cases, adapter.provision_cases), (notes, adapter.provision_interpretations)):
-+            for version in versions:
++        def ask(lookup, chosen, store, enough) -> List[Dict[str, Any]]:
++            asked: List[Dict[str, Any]] = []
++            for version in chosen:
++                if len(asked) == MAX_VERSIONS or enough():
++                    break
++                if version["effective_from"] <= changed_until:
++                    continue                                    # 문구가 달라진 판보다 오래된 판은 묻지 않는다
 +                if not left():
 +                    out["status"] = "BUDGET_EXHAUSTED"
 +                    break
 +                got = lookup(str(version["version_id"]), version["effective_from"], article)
++                asked.append(version)
 +                out["looked_up"] += 1
-+                item["versions_checked"] += store is cases
 +                if not got.ok:
 +                    out["status"] = "INCOMPLETE"
 +                elif got.records and same_text(version):
 +                    for row in got.records:
 +                        store.setdefault(_number(row["case_number"]), {**row, "linked_effective_from": version["effective_from"]})
++            return asked
++
++        def candidates() -> List[Dict[str, Any]]:
++            found_cases = [c for n, c in cases.items() if n not in skip and _maybe_supreme(c)]
++            return sorted(found_cases, key=lambda c: (str(c.get("decision_date")), str(c["case_number"])), reverse=True)
++
++        asked = ask(adapter.provision_cases, versions, cases, lambda: len(candidates()) >= MAX_CANDIDATES)
++        item["versions_checked"] = len(asked)
 +        shown: List[Dict[str, Any]] = []
-+        candidates = sorted((c for n, c in cases.items() if n not in skip and _maybe_supreme(c)),
-+                            key=lambda c: (str(c.get("decision_date")), str(c["case_number"])), reverse=True)
-+        for candidate in candidates[:MAX_SHOWN + 2]:
++        for candidate in candidates()[:MAX_CANDIDATES]:
 +            if len(shown) == MAX_SHOWN:
 +                break
 +            if not left():
@@ -210,8 +235,11 @@ index 0000000..bdf0772
 +            record = detail.records[0] if detail.ok and detail.records else {}
 +            if "대법원" in str(record.get("court")):
 +                shown.append({**candidate, "court": record["court"], "case_kind": str(record.get("case_kind") or ""),
-+                              "holding": re.sub(r"\s+", " ", str(record.get("holding") or "")).strip()[:200]})
-+        listed = sorted((r for n, r in notes.items() if n not in skip), key=lambda r: str(r.get("decision_date")), reverse=True)
++                              "holding": _clip(record.get("holding"))})
++        # 해석례는 드물어 판례를 마친 뒤, 이미 물은 판에서만 찾는다. 안건명이 그 조를 말하는 것만 싣는다.
++        ask(adapter.provision_interpretations, asked, notes, lambda: False)
++        listed = sorted((r for n, r in notes.items() if n not in skip and _names_article(str(r.get("case_name")), article)),
++                        key=lambda r: str(r.get("decision_date")), reverse=True)
 +        item.update(cases_total=len(cases), cases=shown,
 +                    interpretations_total=len(notes), interpretations=listed[:MAX_SHOWN])
 +        out["articles"].append(item)

@@ -99,6 +99,38 @@ def references(numbers, out: Path) -> None:
     out.write_text(json.dumps(found, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def probe_decisions(out: Path) -> None:
+    """실재하는 해석례·행정심판례 번호가 기존 확인 경로에서 어떻게 되는지와 공식 응답의 칸 이름을 남긴다."""
+    sys.path.insert(0, str(ROOT))
+    from packages.source_adapters.law_go_kr import LawGoKrAdapter, mask_oc
+    from packages.source_adapters.transport import source_lookup_session
+    adapter, report = LawGoKrAdapter(), {}
+
+    def shape(node, depth=0):
+        if isinstance(node, dict):
+            return {k: shape(v, depth + 1) if depth < 3 else type(v).__name__ for k, v in node.items()}
+        if isinstance(node, list):
+            return [len(node), shape(node[0], depth + 1) if node else None]
+        return str(node)[:60]
+
+    calls = {"해석례 안건번호": ("expc", {"itmno": "130200"}), "해석례 검색어": ("expc", {"query": "저수조"}),
+             "행정심판 검색어": ("decc", {"query": "영업정지", "search": 1})}
+    for name, (target, params) in calls.items():
+        with source_lookup_session(60, max_attempts=3, request_timeout=25):
+            response, payload = adapter._legal_json("probe", target=target, display=2, page=1, **params)
+        report[name] = {"status": str(response.status), "message": response.message, "shape": shape(payload)}
+    with source_lookup_session(60, max_attempts=3, request_timeout=25):
+        response, payload = adapter._legal_json("probe", detail=True, target="expc", ID="314318")
+    report["해석례 본문"] = {"status": str(response.status), "message": response.message, "shape": shape(payload)}
+    for name, search, number in (("해석례", adapter.search_interpretation, "13-0200"),):
+        with source_lookup_session(60, max_attempts=3, request_timeout=25):
+            got = search(number)
+            detail = adapter.fetch_interpretation(got.records[0]) if got.ok and got.records else None
+        report[f"기존 경로 {name}"] = {"status": str(got.status), "message": got.message, "records": len(got.records or []),
+                                   "detail": None if detail is None else [str(detail.status), detail.message, detail.complete]}
+    out.write_text(json.dumps(mask_oc(report), ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def compare(a: Path, b: Path) -> int:
     base, new = (json.loads(p.read_text(encoding="utf-8")) for p in (a, b))
     changed = 0
@@ -117,11 +149,14 @@ if __name__ == "__main__":
     parser.add_argument("--run", type=Path)
     parser.add_argument("--compare", type=Path, nargs=2)
     parser.add_argument("--references")
+    parser.add_argument("--probe-decisions", action="store_true")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.run:
         run(args.run.resolve(), args.out)
     if args.references:
         references(args.references.split(","), args.out)
+    if args.probe_decisions:
+        probe_decisions(args.out)
     if args.compare:
         raise SystemExit(compare(*args.compare))
