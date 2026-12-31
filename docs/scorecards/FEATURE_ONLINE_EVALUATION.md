@@ -201,3 +201,22 @@ TK-206·208·209 구현 수용·병합 뒤 재배포하고, 2회차에서는 (�
 - **대조:** `MASKED` 프로젝트는 이전처럼 1건을 보내되 가린 글만 보낸다(요청 본문은 운영에서 볼 수 없어 오프라인 시험으로 확인).
 - **회귀 보호:** case9 RAG 대조 항목 5개, 뽑힌 자료 목록.
 - **미측정:** 운영에서 이미 전송된 분량.
+
+## TK-262 검사하지 못한 것의 표시 — 온라인 평가 계획 (2027-01-01, 구현 후보, 운영 미실행)
+- **사용자 원문:** "개선 구현은 실측을 통해 효과가 있는 것으로 확인되는 사항에 한해 진행해."(2026-12-31). 근거: [TK-262](../handoff/tickets/TK-262.md).
+- **영향 경로:** `document_engine.pdf_parser._apply_ocr`, `verification_engine.manifest.RunManifest.stage`·`pipeline`, `rag_engine.review.review_document`, `source_adapters.transport`, `report_engine.summary`, 화면 미확인 항목 분류.
+- **성공 조건:** 쪽번호·접수 표시만 글자로 있는 스캔 PDF의 쪽 상태가 `OCR_EXTRACTED`다. 판례표만 맞는 주장에서 `drive_used`가 참이다.
+- **대조:** 글자가 충분한 PDF는 OCR 쪽 수가 이전과 같다. 무관한 판례표 행만 있으면 모델을 부르지 않는다.
+- **회귀 보호:** 숨은 글자 대조(`test_ocr_layer_injection_detected`), case9 RAG 대조 항목.
+- **합성·오프라인 결과:** `tests/test_tk262_visible_failures.py` 통과. 온라인은 실행하지 않았다.
+- **미측정:** 운영 OCR 시간, 새로 대조하는 문서의 모델 비용, 실제 의뢰 서면에서의 빈도, 검사 단계 고장의 운영 발생.
+
+## TK-263 사람 이름 가림 — 온라인 평가 계획 (2027-01-01, 구현 후보, 운영 미실행)
+- **사용자 원문:** 위와 같음. 근거: [TK-263](../handoff/tickets/TK-263.md).
+- **영향 경로:** `pii_engine.detector`(라벨·번호), `pii_engine.engine.mask_text`·`mask_document` → 모델 전송문 전체.
+- **성공 조건:** `MASKED` 프로젝트의 모델 요청 본문에 당사자 이름 원문이 없다(요청 본문은 운영에서 볼 수 없어 오프라인 시험으로 확인).
+- **대조:** 일반 낱말·기관명·법률명은 가려지지 않는다. 인용 근거 대조 결과가 이전과 같다.
+- **회귀 보호:** TK-43 낱말 시험, 점수 게이트.
+- **합성·오프라인 결과:** `tests/test_tk263_repeated_names.py` 통과, 문서 67건 전후 비교.
+- **미측정:** 실제 의뢰 서면의 과잉 가림 비율, 이미 전송된 분량.
+
