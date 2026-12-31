@@ -957,12 +957,6 @@ def _verify_public_authority(verifier, verdict, source):
         matches = [r for r in response.records if public_authority.same_number(target, r["case_number"])]
         if matches:
             break
-    if not matches and source.dated and citation.decision_date:
-        # 공식 번호 칸에 날짜 등이 붙어 있으면 번호 검색이 비어 돌아온다. 그날 회신이 한 쪽에 다 담기면 그 안에서 찾는다.
-        response = law.search_public_authority(source, None, citation.decision_date)
-        verdict.source_records.extend(response.source_records)
-        if response.ok and response.complete:
-            matches = [r for r in response.records if public_authority.same_number(target, r["case_number"])]
     if not matches:
         _authority_not_found(verdict, source.label, numbered=source.numbered)
         return verdict

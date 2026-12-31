@@ -72,8 +72,8 @@ _RIGHTS = re.compile(
 _REPLY_WORD = r"(?:행정해석|유권해석|법령해석|질의\s*회신|질의\s*회시|질의\s*회답|회신|회시|회답|해석)"
 _TAX_REPLY_NO = r"(?:서면|사전|기준|적부)-(?:19|20)\d{2}-[가-힣]{2,12}-\d{1,6}"  # 국세청 해석에만 붙는 번호 꼴
 _REPLY = re.compile(
-    rf"(?<![가-힣])(?P<agency>{_MINISTRY}){_PARTICLE}(?:(?P<before>{_REPLY_WORD})\s*)?(?:[(,]\s*)?(?:회시번호\s*(?::\s*)?)?"
-    rf"{_BEFORE}(?:(?P<middle>{_REPLY_WORD})\s*(?:\(\s*)?)?"
+    rf"(?<![가-힣])(?P<agency>{_MINISTRY}){_PARTICLE}(?:(?P<before>{_REPLY_WORD})(?![가-힣])\s*)?(?:[(,]\s*)?(?:회시번호\s*(?::\s*)?)?"
+    rf"{_BEFORE}(?:(?P<middle>{_REPLY_WORD})(?![가-힣])\s*(?:\(\s*)?)?"
     rf"(?P<no>(?:{_TAX_REPLY_NO}|[가-힣]{{2,14}}\d?(?:과|팀|단|담당관|(?<!상담)센터)-\d{{1,6}}|(?!고시|예규|훈령|공고|지침|조례|법률)[가-힣]{{2,6}}\s?(?:\d{{5}}|(?:19|20)\d{{2}})-\d{{1,6}}"
     rf"|(?P<unlabelled>[가-힣]{{2,12}}(?:운영|정책|제도|기획|관리|지원|행정|총괄|협력|보호|안전|개선|심사|재정|세제)-\d{{1,6}}))(?!\d))(?:\s*\[[^\]\n]{{1,30}}\])?"
     rf"(?:\s*호)?{_AFTER}\)?(?:\s*(?:(?:에\s*(?:따른|의한)|의|에서의)\s*)?(?P<after>{_REPLY_WORD}))?")
@@ -104,7 +104,8 @@ def find(text: str):
         # 기관 이름('행정심판위원회')과 번호('법령해석과-1')에 든 말은 결정 표지가 아니다.
         words = m[0].replace(m["no"] if "no" in dates and m["no"] else "", " ")
         # 법제처 안건번호('13-0200')는 다른 데 쓰이지 않는 형식이라 그 자체로 해석례를 가리킨다.
-        decided = bool(agency == "법제처" or _WORD.search(words) or _CITED.match(text, m.end()))
+        # 번호 뒤에 적은 날짜는 결정일이다. 번호 앞의 날짜는 접수일일 수도 있다.
+        decided = bool(agency == "법제처" or dates.get("closed") or dates.get("listed") or _WORD.search(words) or _CITED.match(text, m.end()))
         if _UNFINISHED.match(text, m.end()):
             kind = None
         elif not decided and (_OWN.search(text[max(0, m.start() - 16):m.start()]) or _FILED.match(text, m.end())):

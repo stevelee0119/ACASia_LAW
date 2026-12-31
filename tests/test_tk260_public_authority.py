@@ -475,19 +475,11 @@ def test_same_number_listed_under_two_agencies_picks_the_written_one(adapter, mo
     assert result.data["verdicts"][0]["official_record"]["source_id"] == chosen
 
 
-@pytest.mark.parametrize("official,status", [("시험해석과-1234(2020. 3. 4.)", "PARTIALLY_VERIFIED"), ("시험해석과-9999", "UNVERIFIED")])
-def test_reply_missed_by_number_search_is_sought_among_replies_of_that_day(adapter, monkeypatch, official, status):  # noqa: F811
-    """공식 번호 칸에 날짜 등이 붙어 있으면 번호 검색이 비어 돌아온다. 그날의 회신 목록에서 같은 번호를 찾는다."""
-    row = {"법령해석일련번호": "5", "안건번호": official, "안건명": "시험", "해석기관명": "국방부", "해석일자": "20200304"}
-
-    def request(url, *, params):
-        rows = [] if "query" in params else [row]
-        return httpx.Response(200, json={"CgmExpc": {"totalCnt": len(rows), "page": 1, "cgmExpc": rows}} if "ID" not in params
-                              else {"CgmExpcService": {"법령해석일련번호": "5", "회답": "회답"}})
-
-    monkeypatch.setattr(adapter, "_http_get", request)
-    result = verifier(adapter).verify_citations(extract_from_text("국방부 2020. 3. 4. 시험해석과-1234 회신"))
-    assert [v["status"] for v in result.data["verdicts"]] == [status], result.data["verdicts"][0]["notes"]
+@pytest.mark.parametrize("text,number", [
+    ("국방부 2011. 11. 24. 법령해석총괄과-5724 회신", "법령해석총괄과-5724"), ("국방부 법령해석지원팀-1419 회신", "법령해석지원팀-1419"),
+    ("고용노동부 질의회신(해석지원과-12, 2020. 1. 2.)", "해석지원과-12"), ("국세청 2020. 1. 2. 회신담당관-34 회신", "회신담당관-34")])
+def test_reply_word_inside_a_division_name_is_part_of_the_number(text, number):
+    assert [c.case_number for c in extract_from_text(text)] == [number]
 
 
 # --- 재검토(2026-12-31)에서 재현된 결함 ----------------------------------------------------------------
@@ -502,6 +494,7 @@ def test_reply_missed_by_number_search_is_sought_among_replies_of_that_day(adapt
     ("조세심판원은 조심 2019서1234호로 원고의 심판청구를 일부 인용하였다.", ["조심2019서1234"]),
     ("중앙행정심판위원회는 2020. 2. 3. 2020-12345호로 청구인의 신청을 기각하였다.", ["2020-12345"]),
     ("조심 2019서1234 결정, 조심 2020서1111(심리 중)", ["조심2019서1234"]),
+    ("조심 2019서1234, 2020. 5. 1. (세무조사 중 중복조사)", ["조심2019서1234"]),
     ("중앙행정심판위원회 2020. 2. 3. 2020-12345 재결\n요구사항 정리", ["2020-12345"]),
     ("법제처 13-0200 해석례\n공문서 관리", ["13-0200"]), ("국세청 2020. 1. 2. 법인세과-77 회신 공문은 다음과 같다.", ["법인세과-77"]),
     ("국가인권위원회 2018. 5. 1. 결정 17진정0123456", ["17진정0123456"]),
