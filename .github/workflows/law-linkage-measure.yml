@@ -4,13 +4,14 @@ name: 조문 관계 API 확인 실측
 # 실행: Actions → "조문 관계 API 확인 실측" → Run workflow, 또는 커밋 메시지에 표지를 넣어 push
 #   [law-linkage] 판례 → 조문(전체), [linked-authorities] 조문 → 판례·해석례(시행본별 분포와 쓸모),
 #   [tk259-flow] 기준 코드와 TK-259 참고 구현을 같은 문서로 견줌
+#   [authority-coverage] 공적 근거 종류별로 실재·가공 인용의 확인 여부
 on:
   workflow_dispatch:
     inputs:
       mode:
         description: "실측 종류"
         type: choice
-        options: [law-linkage, linked-authorities, tk259-flow]
+        options: [law-linkage, linked-authorities, tk259-flow, authority-coverage]
   push:
     branches: ["claude/**"]
 
@@ -29,7 +30,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        contains(github.event.head_commit.message, '[law-linkage]') ||
        contains(github.event.head_commit.message, '[linked-authorities]') ||
-       contains(github.event.head_commit.message, '[tk259-flow]'))
+       contains(github.event.head_commit.message, '[tk259-flow]') ||
+       contains(github.event.head_commit.message, '[authority-coverage]'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -50,6 +52,13 @@ jobs:
       - name: 실측(조문 → 판례·해석례)
         if: inputs.mode == 'linked-authorities' || contains(github.event.head_commit.message, '[linked-authorities]')
         run: python scripts/measure_linked_authorities.py --out linked-authorities.json --minutes 20
+      - name: 실측(공적 근거 종류별 확인)
+        if: inputs.mode == 'authority-coverage' || contains(github.event.head_commit.message, '[authority-coverage]')
+        run: |
+          cp -r . "$RUNNER_TEMP/reference"
+          git -C "$RUNNER_TEMP/reference" apply docs/handoff/tickets/TK-259_reference.patch
+          python scripts/measure_authority_coverage.py --code . --out coverage-base.json | tee law-linkage.md
+          python scripts/measure_authority_coverage.py --code "$RUNNER_TEMP/reference" --out coverage-reference.json --no-others | tee -a law-linkage.md
       - name: 실측(TK-259 참고 구현 전체 흐름)
         if: inputs.mode == 'tk259-flow' || contains(github.event.head_commit.message, '[tk259-flow]')
         run: |
@@ -82,4 +91,6 @@ jobs:
             flow-base.json
             flow-reference.json
             decisions.json
+            coverage-base.json
+            coverage-reference.json
           retention-days: 30
