@@ -1,0 +1,110 @@
+diff --git a/tests/test_tk259_precedent_provision.py b/tests/test_tk259_precedent_provision.py
+new file mode 100644
+index 0000000..7f96a6c
+--- /dev/null
++++ b/tests/test_tk259_precedent_provision.py
+@@ -0,0 +1,104 @@
++"""TK-259 판례 적용 조문 대조(참고 정보). 법령명·번호·문구는 합성이다."""
++import pytest
++from packages.common.enums import AdapterStatus, CitationType
++from packages.common.schemas import Citation
++from packages.legal_engine.precedent_provision import MAX_CASES, review_precedent_provisions
++from packages.source_adapters.base import AdapterResponse
++from packages.source_adapters.law_go_kr import LawGoKrAdapter
++
++OK = AdapterStatus.READY
++
++
++def law(version, eff, text, title="합성", number="7"):
++    return {"version_id": version, "effective_from": eff, "law_name": "합성법", "law_id": "1", "provisions": [
++        {"number": number, "title": title, "text": text, "deleted": False, "paragraphs": [], "items": []}]}
++
++
++def row(**kw):
++    return {"law_name": "합성법", "law_id": "1", "version_id": "10", "effective_from": "2001-01-01", "article": "7",
++            "applied_date": "2002-01-01", "applied_date_source": "선고일", "needs_check": False, "from_reference": True, **kw}
++
++
++class Fake:
++    def __init__(self, rows, new, old=None, status=OK, rel=OK):
++        self.rows, self.new, self._s, self.rel = rows, new, status, rel
++        self.old = old or law("10", "2001-01-01", "제7조(합성) 십일 안에 낸다."); self.calls = []
++    def status(self): return self._s
++    def case_provisions(self, sid): self.calls.append(sid); return AdapterResponse(self.rel, list(self.rows), None, "")
++    def resolve_statute(self, name, as_of=None, article=None):
++        self.as_of = as_of; return AdapterResponse(OK, [self.new] if self.new else [], None, "")
++    def search_law_history(self, name): return AdapterResponse(OK, [self.old], None, "")
++    def fetch_law_version(self, sel): return AdapterResponse(OK, [self.old], None, "")
++
++
++def run(fake, *, law_name="합성법", article="7", status="VERIFIED", n=1, date="2010-05-05", **kw):
++    cites = [Citation(citation_id="s", type=CitationType.STATUTE, raw_text="x", law_name=law_name, article=article)]
++    verdicts = []
++    for i in range(n):
++        cites.append(Citation(citation_id=f"c{i}", type=CitationType.CASE, raw_text="y", case_number=f"2090다{i}"))
++        verdicts.append({"citation_id": f"c{i}", "status": status, "official_record": {
++            "source_id": str(i), "case_number": f"2090다{i}", "decision_date": "2003-01-01"}})
++    legal = type("L", (), {"registry": type("R", (), {"law": fake})()})()
++    return review_precedent_provisions(legal, cites, verdicts, reference_date=date, **kw)
++
++
++NEW = "2009-01-01"
++@pytest.mark.parametrize("new,expected", [
++    (law("20", NEW, "제7조(합성) 이십일 안에 낸다."), "DIFFERENT_TEXT"),
++    (law("20", NEW, "제7조(합성) 십일 안에 낸다. <개정 2008. 1. 1.>"), "SAME_TEXT"),
++    (law("20", NEW, "제7조(위원회) 위원회를 둔다.", title="위원회"), "ARTICLE_REPLACED"),
++    (law("20", NEW, "x", number="8"), "ARTICLE_GONE"),
++    (law("10", "2001-01-01", "같은 판"), "SAME_VERSION"),
++])
++def test_compare(new, expected):
++    fake = Fake([row()], new); out = run(fake)
++    assert [i["status"] for i in out["items"]] == [expected] and fake.as_of == "2010-05-05" and "findings" not in out
++
++
++BODY = "신청인은 정한 서류를 갖추어 관할 관청에 십일 안에 내야 한다."
++@pytest.mark.parametrize("old_title,old,new_title,new,expected", [
++    ("전과같음", BODY, "불복신청", BODY.replace("십일", "이십일"), "DIFFERENT_TEXT"),   # 제목만 바뀐 같은 조문
++    ("전과같음", BODY, "불복신청", BODY, "SAME_TEXT"),
++    ("目的", "이 法은 申請을 정한다.", "목적", "이 법은 신청을 정한다.", "NOT_ASSESSED"),   # 한자 → 한글 표기
++    ("目的", "이 法은 十日로 한다.", "目的", "이 法은 二十日로 한다.", "DIFFERENT_TEXT"),
++])
++def test_title_and_hanja(old_title, old, new_title, new, expected):
++    fake = Fake([row()], law("20", NEW, new, title=new_title), old=law("10", "2001-01-01", old, title=old_title))
++    assert run(fake)["items"][0]["status"] == expected
++
++
++def test_reference_rows_win_and_body_extracted_rows_are_not_compared():
++    new = law("20", NEW, "제7조(합성) 이십일 안에 낸다.")
++    assert run(Fake([row(from_reference=False)], new))["items"][0]["reason"] == "BODY_EXTRACTED_LINK"
++    out = run(Fake([row(from_reference=False), row()], new))
++    assert [i["status"] for i in out["items"]] == ["DIFFERENT_TEXT"]
++
++
++@pytest.mark.parametrize("kw", [{"needs_check": True}, {"applied_date": "2004-01-01"}])
++def test_uncertain_date_is_not_compared(kw):
++    assert run(Fake([row(**kw)], law("20", NEW, "다름")))["items"][0]["reason"] == "APPLIED_DATE_UNCERTAIN"
++
++
++def test_controls():
++    f = Fake([row()], law("20", NEW, "다름"))
++    assert run(f, article="8")["items"] == [] and run(f, law_name="다른법")["items"] == []
++    g = Fake([row()], None)
++    assert run(g, status="UNVERIFIED")["status"] == "NO_TARGET" and g.calls == []
++    assert run(Fake([row()], None, status=AdapterStatus.DISABLED))["status"] == "SOURCE_UNAVAILABLE"
++    assert run(Fake([row()], None, rel=AdapterStatus.ERROR))["status"] == "INCOMPLETE"
++    h = Fake([row(), row(applied_date_source="중복")], law("20", NEW, "다름"))
++    assert len(run(h)["items"]) == 1
++    k = Fake([], None); run(k, n=MAX_CASES + 3); assert len(k.calls) == MAX_CASES
++    t = iter(range(0, 1000, 9)); assert run(Fake([row()], None), n=5, clock=lambda: next(t))["status"] == "BUDGET_EXHAUSTED"
++
++
++@pytest.mark.parametrize("payload,status,n", [
++    ({"PrecRltJo": {"resultCode": "00", "totalCnt": "1", "precRltJo": {"조번호": "000702", "법령명": "합성법", "확인필요여부": "N", "참조조문출처코드": "380401"}}}, OK, 1),
++    ({"PrecRltJo": {"resultCode": "00", "totalCnt": "0"}}, OK, 0),
++    ({"PrecRltJo": {"resultCode": "03"}}, AdapterStatus.ERROR, 0), ({"x": 1}, AdapterStatus.ERROR, 0)])
++def test_adapter(monkeypatch, payload, status, n):
++    a = LawGoKrAdapter()
++    monkeypatch.setattr(a, "_legal_json", lambda *x, **k: (AdapterResponse(OK, [], None, ""), payload))
++    got = a.case_provisions("1")
++    assert got.status == status and len(got.records or []) == n
++    if n: assert got.records[0]["article"] == "7의2" and got.records[0]["needs_check"] is False and got.records[0]["from_reference"]
