@@ -68,13 +68,13 @@ _APPEAL = re.compile(
     rf"(?:\s*호)?{_AFTER}\)?(?:\s*(?:재결|결정))?")
 _RIGHTS = re.compile(
     rf"(?:국가인권위원회|인권위){_PARTICLE}{_BEFORE}(?:결정\s*\(\s*)?"
-    rf"(?P<no>\d{{2}}\s*(?:-\s*)?진(?:정|차|인|기)?\s*(?:-\s*)?\d{{1,7}}(?!\d)){_AFTER}(?:\s*(?:결정|권고))?")
+    rf"(?P<no>\d{{2}}\s*(?:-\s*)?(?:진(?:정|차|인|기)?|직권)\s*(?:-\s*)?\d{{1,7}}(?!\d)){_AFTER}(?:\s*(?:결정|권고))?")
 _REPLY_WORD = r"(?:행정해석|유권해석|법령해석|질의\s*회신|질의\s*회시|질의\s*회답|회신|회시|회답|해석)"
 _TAX_REPLY_NO = r"(?:서면|사전|기준|적부)-(?:19|20)\d{2}-[가-힣]{2,12}-\d{1,6}"  # 국세청 해석에만 붙는 번호 꼴
 _REPLY = re.compile(
     rf"(?<![가-힣])(?P<agency>{_MINISTRY}){_PARTICLE}(?:(?P<before>{_REPLY_WORD})\s*)?(?:[(,]\s*)?(?:회시번호\s*(?::\s*)?)?"
     rf"{_BEFORE}(?:(?P<middle>{_REPLY_WORD})\s*(?:\(\s*)?)?"
-    rf"(?P<no>(?:{_TAX_REPLY_NO}|[가-힣]{{2,14}}\d?(?:과|팀|단|담당관|(?<!상담)센터)-\d{{1,6}}|[가-힣]{{2,6}}\s?(?:\d{{5}}|(?:19|20)\d{{2}})-\d{{1,6}})(?!\d))"
+    rf"(?P<no>(?:{_TAX_REPLY_NO}|[가-힣]{{2,14}}\d?(?:과|팀|단|담당관|(?<!상담)센터)-\d{{1,6}}|[가-힣]{{2,6}}\s?(?:\d{{5}}|(?:19|20)\d{{2}})-\d{{1,6}}|(?P<unlabelled>[가-힣]{{2,14}}(?<!상담센터)-\d{{1,6}}))(?!\d))"
     rf"(?:\s*호)?{_AFTER}\)?(?:\s*(?:(?:에\s*(?:따른|의한)|의|에서의)\s*)?(?P<after>{_REPLY_WORD}))?")
 # 번호 바로 뒤가 이러면 아직 결론이 없는 사건·공문이다. "…호로 심판청구를 하였다", "…의 회신 기한", "…호)은 현재 심리 중"
 _PENDING = re.compile(
@@ -115,6 +115,8 @@ def _matches(text: str):
             yield "ADMIN_APPEAL", "국가인권위원회", m["no"].replace("-", ""), m
     if "-" in text:
         for m in _REPLY.finditer(text):
+            if m["unlabelled"] and not (m["date"] or m["closed"] or m["listed"]):
+                continue  # '과·팀'이 없는 이름은 회신일이 함께 있을 때만 문서번호로 본다.
             agency = _FORMER.get(m["agency"], m["agency"])
             if m["before"] or m["middle"] or m["after"] or (agency == "국세청" and re.match(_TAX_REPLY_NO, m["no"])):
                 yield "INTERPRETATION", agency, m["no"], m
@@ -152,7 +154,7 @@ def same_agency(written: Optional[str], official: Optional[str]) -> bool:
 def _core(number: str) -> str:
     """공백과 앞에 붙는 기관 약칭(조심·국심·행심·경행심)을 뺀 번호. 두 자리 연도는 네 자리로 편다."""
     bare = re.sub(r"^(?:조심|국심|[가-힣]{0,3}행심)-?", "", re.sub(r"\s", "", str(number or "").translate(_DASHES)))
-    rights = re.fullmatch(r"(\d{2})-?(진[정차인기]?)-?(\d+)", bare)
+    rights = re.fullmatch(r"(\d{2})-?(진[정차인기]?|직권)-?(\d+)", bare)
     if rights:
         return "".join(rights.groups())
     tax = re.fullmatch(r"((?:19|20)?\d{2})-?([가-힣]{1,2})-?(\d+)", bare)

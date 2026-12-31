@@ -404,3 +404,31 @@ def test_constitutional_citation_with_comma_keeps_its_type():
 def test_high_court_branch_panel_is_the_same_court(official):
     citation = extract_from_text("서울고등법원 2020. 5. 1. 선고 2019나1234 판결")[0]
     assert LegalVerifier._compare_metadata(citation, {"court": official}) == []
+
+
+# --- 온라인 실측(2026-12-31)에서 드러난 것 -------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["시험위원회 적극행정 공무원의 징계절차에서의 소명 또는 소송 등에 관한 지원 지침", "시험공무원 징계령 세부시행규칙"])
+def test_listed_admin_rule_with_long_or_unusual_name_is_confirmed(adapter, monkeypatch, name):  # noqa: F811
+    serve(monkeypatch, adapter, {"admrul": [{"행정규칙일련번호": "9", "행정규칙명": name, "소관부처명": "시험청"}]})
+    citations = extract_from_text(f"피고는 「{name}」 제2조를 든다.")
+    assert [c.law_name for c in citations] == [name]
+    result = verifier(adapter).verify_citations(citations)
+    assert [f for f in result.findings if f.severity != Severity.INFO] == []
+
+
+def test_enforcement_rule_of_a_statute_is_not_looked_up_as_admin_rule(adapter, monkeypatch):  # noqa: F811
+    asked = serve(monkeypatch, adapter, {})
+    verifier(adapter).verify_citations(extract_from_text("「가상시험진흥법 시행규칙」 제2조"))
+    assert "admrul" not in {p["target"] for p in asked}
+
+
+@pytest.mark.parametrize("text,number", [
+    ("국가인권위원회 2018. 1. 26. 17직권0001234 결정", "17직권0001234"), ("행정안전부 2018. 1. 29. 지방세운영-123 회신", "지방세운영-123")])
+def test_other_official_number_forms(text, number):
+    assert [c.case_number for c in extract_from_text(text)] == [number]
+
+
+@pytest.mark.parametrize("text", ["행정안전부 회신 별지-123", "고용노동부 2020. 1. 2. 고객상담센터-1350 회신"])
+def test_unlabelled_number_without_date_is_not_a_reply(text):
+    assert [c.case_number for c in extract_from_text(text) if c.case_number] == []

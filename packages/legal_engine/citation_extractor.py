@@ -852,7 +852,7 @@ def extract_from_text(
             else:
                 law_name = canonical_law_name(raw_law)
                 start = _law_name_start(m)
-                full_name = _numbered_law_name(text, start, m.end("law"))
+                full_name = _full_law_name(text, start, m.end("law"))
                 if full_name:
                     law_name, start = full_name
             if len(law_name) < 2:
@@ -1362,10 +1362,13 @@ _DATED_EVENT_RE = re.compile(
     r"(?:여수[·ㆍ]순천\s?|제주\s?)?(?<!\d)(?:6[·ㆍ]25\s?|\d{1,2}[·ㆍ]\d{1,2})(?=[가-힣]{0,8}(?:민주|사건|운동|참사|법난|전사자|전쟁|항쟁|혁명|의거))")
 
 
-def _numbered_law_name(text: str, start: int, end: int):
-    """'5·18민주화운동 등에 관한 특별법'처럼 이름에 사건 날짜가 든 법령은 (이름 전체, 시작 위치)를 돌려준다."""
+def _full_law_name(text: str, start: int, end: int):
+    """이름에 사건 날짜가 들었거나 낫표 안 이름이 길어 앞이 잘린 법령은 (이름 전체, 시작 위치)를 돌려준다."""
     opened = max(text.rfind("「", max(0, end - 90), end), text.rfind("『", max(0, end - 90), end))
     if opened >= 0 and text[end - 1] in "」』" and not re.search(r"[」』\n]", text[opened + 1:end - 1]):
+        inner = text[opened + 1:end - 1]
+        if start > opened + 1 and len(inner) > 40 and re.fullmatch(r"[가-힣A-Za-z· ]+", inner):
+            return canonical_law_name(inner), opened  # 이름이 길어 앞이 잘린 것
         event = _DATED_EVENT_RE.search(text, opened + 1, end - 1)
         if not event or re.search(r"제\s*\d+\s*조", text[opened + 1:end - 1]):
             return None

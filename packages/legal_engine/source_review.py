@@ -622,7 +622,7 @@ def _admin_rule_lookup(verdict, verifier) -> bool:
     """
     citation = verdict.citation
     name = re.sub(r"[「」『』\s]", "", citation.law_name or "")
-    rule_like = name.endswith("규칙") and not name.endswith("시행규칙")
+    rule_like = name.endswith("규칙") and not re.search(r"(?:법|법률|령)시행규칙$", name)
     search = getattr(getattr(getattr(verifier, "registry", None), "law", None), "search_admin_rule", None)
     if search is None or not (rule_like or _is_internal_or_admin_rule(citation.law_name)) or _is_ordinance_form(citation.law_name):
         return False
