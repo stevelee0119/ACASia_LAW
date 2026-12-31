@@ -432,3 +432,15 @@ def test_other_official_number_forms(text, number):
 @pytest.mark.parametrize("text", ["행정안전부 회신 별지-123", "고용노동부 2020. 1. 2. 고객상담센터-1350 회신"])
 def test_unlabelled_number_without_date_is_not_a_reply(text):
     assert [c.case_number for c in extract_from_text(text) if c.case_number] == []
+
+
+def test_impossible_date_is_not_counted_as_an_official_lookup(adapter, monkeypatch, tmp_path):  # noqa: F811
+    """없는 날짜라서 불일치인 해석은 공식 DB를 조회한 것이 아니다. '공식 출처 미확인' 안내가 남아야 한다."""
+    serve(monkeypatch, adapter, {})
+    doc = document("원고는 국방부 시험관리관실 2025. 2. 31.자 유권해석을 근거로 든다.")
+    monkeypatch.setattr(SourceRegistry, "law", property(lambda self: adapter))
+    monkeypatch.setattr(module, "parse_document", lambda *args, **kw: doc)
+    monkeypatch.setattr(module, "PseudonymStore", lambda project_id: PseudonymStore(project_id, root=tmp_path))
+    result = module.VerificationPipeline(registry=SourceRegistry()).run(
+        "run-260", module.ProjectContext("project-260"), [module.DocumentInput("doc", "synthetic.txt", "synthetic.txt")]).documents[0]
+    assert any("유권해석 미확인" in f.title for f in result.findings), [f.title for f in result.findings]

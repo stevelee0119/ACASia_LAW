@@ -863,7 +863,7 @@ def verify_decision_source(verifier, citation):
         verdict.status = VerificationStatus.CONTRADICTED
         description = "; ".join(f"{field}: 문서 {doc} / 공식 {off}" for field, doc, off in mismatches)
         verdict.notes.append(description)
-        _mismatch(verdict, "해석례·재결례 메타데이터 불일치", description, official["full_text"])
+        _mismatch(verdict, "해석례·재결례 번호·일자 등이 공식 기록과 다름", description, official["full_text"])
     if citation.quoted_text:
         level, ratio = verifier._compare_quote(citation.quoted_text, official["full_text"])
         verdict.levels["quote"] = level
@@ -893,7 +893,7 @@ def _authority_not_found(verdict, label, *, numbered=True, nearby=""):
         type=FindingType.LAW_CITATION_ERROR, status=verdict.status, severity=Severity.MEDIUM if numbered else Severity.INFO,
         evidence_grade=EvidenceGrade.B, title=f"조회 범위 내에서 찾지 못한 재결례·해석례 인용: {citation.raw_text}",
         detail=(f"국가법령정보 {label} DB에서 번호 '{citation.case_number}'와 같은 기록을 찾지 못했다. DB가 모든 재결·해석을 싣는 것은 "
-                "아니므로 존재하지 않는다고 단정하지 않는다. 번호·일자 오기 여부와 원문을 확인해야 한다."
+                "아니므로 부존재로 단정하지 않는다. 번호·일자 오기 여부와 원문을 확인해야 한다."
                 + (f" {nearby}." if nearby else "")),
         document_id=citation.document_id, block_id=citation.block_id, page=citation.page, span=citation.span,
         engine="legal_engine", source_record_ids=ids, tags=["LEGAL", "PUBLIC_AUTHORITY", "SOURCE_LIMIT"],
@@ -955,7 +955,7 @@ def _verify_public_authority(verifier, verdict, source):
         verdict.levels["metadata"] = "CONTRADICTED"
         description = "; ".join(f"{field}: 문서 {doc} / 공식 {off}" for field, doc, off in mismatches)
         verdict.notes.append(description)
-        _mismatch(verdict, "해석례·재결례 메타데이터 불일치", description, official.get("full_text") or official["case_name"])
+        _mismatch(verdict, "해석례·재결례 번호·일자 등이 공식 기록과 다름", description, official.get("full_text") or official["case_name"])
     verdict.notes.append(f"{source.label}에서 존재를 확인했다. 취지·사건 적용 가능성은 별도로 확인해야 한다")
     return verdict
 
