@@ -29,7 +29,8 @@ OTHERS = {
     "고용노동부 해석": "moelCgmExpc", "국토교통부 해석": "molitCgmExpc", "행정안전부 해석": "moisCgmExpc", "국방부 해석": "mndCgmExpc",
     "국세청 해석": "ntsCgmExpc", "법무부 해석": "mojCgmExpc", "인사혁신처 해석": "mpmCgmExpc", "보건복지부 해석": "mohwCgmExpc",
 }
-NUMBER_KEYS = ("사건번호", "안건번호", "청구번호", "의안번호", "결정번호", "문서번호", "재결번호")
+PROBE_WAYS = (("query,search=1", {"search": 1}, "query"), ("query,search=2", {"search": 2}, "query"), ("itmno", {}, "itmno"), ("nb", {}, "nb"))
+NUMBER_KEYS = ("의결번호", "사건번호", "안건번호", "청구번호", "의안번호", "결정번호", "문서번호", "재결번호")
 
 
 def rows_of(node):
@@ -47,6 +48,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--each", type=int, default=3)
     parser.add_argument("--no-others", action="store_true")
+    parser.add_argument("--probe", action="store_true", help="번호로 바로 찾을 수 있는지와 재결례 본문 꼴만 잰다")
     args = parser.parse_args()
     sys.path.insert(0, str(args.code.resolve()))
     from packages.document_engine.registry import parse_document
@@ -108,6 +110,57 @@ def main():
         total = next((v.get("totalCnt") for v in (payload or {}).values() if isinstance(v, dict)), None) if isinstance(payload, dict) else None
         return name, {"target": target, "상태": str(response.status), "총건수": total, "칸": sorted(row)[:20], "번호 칸": key,
                       "표본 문장": sentence, "추출": [str(c.type) for c in extract(sentence)] if sentence else None}
+
+    def shape(node, depth=0):
+        if isinstance(node, dict):
+            return {k: shape(v, depth + 1) if depth < 2 else type(v).__name__ for k, v in list(node.items())[:30]}
+        return [len(node)] if isinstance(node, list) else str(node)[:40]
+
+    def total_of(payload):
+        return next((v.get("totalCnt") for v in (payload or {}).values() if isinstance(v, dict)), None) if isinstance(payload, dict) else None
+
+    def by_number(item):
+        """목록에서 받은 번호를 검색 방법별로 되물어 그 행이 나오는지 본다."""
+        name, target = item
+        _, payload = ask(target)
+        rows = rows_of(payload)
+        picked = next(((r, k) for r in rows for k in NUMBER_KEYS if re.search(r"\d", str(r.get(k) or ""))), None)
+        out = {"번호 있는 행": sum(any(re.search(r"\d", str(r.get(k) or "")) for k in NUMBER_KEYS) for r in rows), "행": len(rows)}
+        if picked:
+            row, key = picked
+            number, ident = str(row[key]), next(v for k, v in row.items() if k.endswith("일련번호"))
+            out.update(칸=key, 번호=number, 방법={})
+            for label, extra, field in PROBE_WAYS:
+                core_number = re.sub(r"^(?:조심|국심)\s*", "", number)
+                value = re.sub(r"\D", "", number) if field == "itmno" else core_number
+                _, found = ask(target, **extra, **{field: value})
+                got = rows_of(found)
+                out["방법"][label] = [total_of(found), any(ident in r.values() for r in got)]
+        return name, out
+
+    if args.probe:
+        from packages.source_adapters.transport import source_lookup_session as budget
+        report = {"번호 조회": {}, "본문 꼴": {}, "하급심": []}
+        with ThreadPoolExecutor(4) as pool:
+            report["번호 조회"] = dict(pool.map(by_number, {**OTHERS, "행정심판": "decc", "법제처 해석례": "expc"}.items()))
+        for target in ("decc", "ttSpecialDecc", "nhrck", "moelCgmExpc"):
+            _, payload = ask(target)
+            ident = next((v for r in rows_of(payload) for k, v in r.items() if k.endswith("일련번호")), None)
+            with budget(90, max_attempts=3, request_timeout=25):
+                response, body = LawGoKrAdapter()._legal_json("probe", detail=True, target=target, ID=str(ident))
+            report["본문 꼴"][target] = {"상태": str(response.status), "꼴": shape(body)}
+        for sentence in ("서울행정법원 2026. 1. 15. 선고 2025구합53785 판결", "서울중앙지방법원 2025. 5. 1. 선고 2023가합96954 판결"):
+            citations = extract(sentence)
+            with budget(90, max_attempts=3, request_timeout=25):
+                result = LegalVerifier(SourceRegistry()).verify_citations(citations)
+            verdict = result.data["verdicts"][0]
+            official = verdict.get("official_record") or {}
+            report["하급심"].append({"문장": sentence, "판정": verdict["status"], "공식": {k: official.get(k) for k in ("case_number", "court", "decision_date", "case_kind")},
+                                  "지적": [[f.title[:80], f.detail[:200]] for f in result.findings]})
+        text = json.dumps(mask_oc(report), ensure_ascii=False, indent=1)
+        args.out.write_text(text, encoding="utf-8")
+        print(text[:1500])
+        return
 
     with ThreadPoolExecutor(3) as pool:
         report = {"공식 확인 경로": dict(pool.map(core, CORE.items())),
