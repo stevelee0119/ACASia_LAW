@@ -1,9 +1,15 @@
 name: 조문 관계 API 확인 실측
 
 # 법제처가 2026-12-30 개방한 '판례·해석례 - 법조문' 관계 API의 도입 효과를 구현 전에 잰다.
-# 실행: Actions → "조문 관계 API 확인 실측" → Run workflow, 또는 커밋 메시지에 [law-linkage]를 넣어 push
+# 실행: Actions → "조문 관계 API 확인 실측" → Run workflow, 또는 커밋 메시지에 표지를 넣어 push
+#   [law-linkage] 판례 → 조문(전체), [linked-authorities] 조문 → 판례·해석례(시행본별 분포와 쓸모)
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "실측 종류"
+        type: choice
+        options: [law-linkage, linked-authorities]
   push:
     branches: ["claude/**"]
 
@@ -20,7 +26,8 @@ jobs:
     if: >-
       github.event.repository.fork == false &&
       (github.event_name == 'workflow_dispatch' ||
-       contains(github.event.head_commit.message, '[law-linkage]'))
+       contains(github.event.head_commit.message, '[law-linkage]') ||
+       contains(github.event.head_commit.message, '[linked-authorities]'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -38,7 +45,11 @@ jobs:
           cache: pip
       - name: 의존성 설치
         run: pip install -r requirements.txt
-      - name: 실측
+      - name: 실측(조문 → 판례·해석례)
+        if: inputs.mode == 'linked-authorities' || contains(github.event.head_commit.message, '[linked-authorities]')
+        run: python scripts/measure_linked_authorities.py --out linked-authorities.json --minutes 20
+      - name: 실측(판례 → 조문)
+        if: inputs.mode == 'law-linkage' || contains(github.event.head_commit.message, '[law-linkage]')
         run: |
           python scripts/measure_law_linkage.py --out law-linkage.json --summary-out law-linkage.md --minutes 30
       - name: 요약
@@ -52,4 +63,5 @@ jobs:
           path: |
             law-linkage.json
             law-linkage.md
+            linked-authorities.json
           retention-days: 30
