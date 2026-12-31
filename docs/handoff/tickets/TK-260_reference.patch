@@ -90,10 +90,10 @@ index 480e3fa..d00577b 100644
      return m.start("law") + _law_name_offset(m.group("law"))
 diff --git a/packages/legal_engine/public_authority.py b/packages/legal_engine/public_authority.py
 new file mode 100644
-index 0000000..bceb0ec
+index 0000000..c6bac18
 --- /dev/null
 +++ b/packages/legal_engine/public_authority.py
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,108 @@
 +"""재결례·위원회 결정·부처 유권해석의 표기 규칙과 공식 조회 대상 표.
 +
 +번호 꼴과 기관(또는 '해석·회신' 같은 말)이 함께 있을 때만 인용으로 본다. 부서 문서번호("총무과-1234호로 통지")는
@@ -147,11 +147,13 @@ index 0000000..bceb0ec
 +    rf"(?P<no>{_MINISTRY_NO})(?P<tail>[^.\n]{{0,30}})")
 +_MOLEG = re.compile(
 +    r"법제처\s*(?:법령해석(?:례|\s*사례)?\s*)?(?:안건번호\s*)?(?P<no>\d{2}\s*-\s*\d{4})(?!\d)\s*(?:해석례|법령해석례)?")
++_DASHES = str.maketrans("－–‐‑", "----")  # 공식 목록과 문서에 섞여 쓰이는 줄표. 길이가 같아 위치가 바뀌지 않는다.
 +_REPLY_WORD = re.compile(r"해석|회신|질의|회답")
 +
 +
 +def find(text: str):
 +    """(종류, 기관, 번호, 날짜, 시작, 끝)을 낸다. 종류는 ADMIN_APPEAL 또는 INTERPRETATION."""
++    text = text.translate(_DASHES)
 +    if "조심" in text or "국심" in text:
 +        for m in _TAX_TRIBUNAL.finditer(text):
 +            yield "ADMIN_APPEAL", "조세심판원", m["no"], m["date"], m.start(), m.end()
@@ -179,7 +181,7 @@ index 0000000..bceb0ec
 +
 +def _core(number: str) -> str:
 +    """공백과 앞에 붙는 기관 약칭(조심·국심·행심·경행심)을 뺀 번호."""
-+    return re.sub(r"^(?:조심|국심|[가-힣]{0,3}행심)", "", re.sub(r"\s", "", str(number or "")))
++    return re.sub(r"^(?:조심|국심|[가-힣]{0,3}행심)", "", re.sub(r"\s", "", str(number or "").translate(_DASHES)))
 +
 +
 +def number_key(number: str) -> str:
