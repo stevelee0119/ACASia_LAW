@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from packages.common.enums import CitationType, ExternalAIPolicy, Severity
+from packages.legal_engine.actionable_guidance import SCOURT_RULING_SEARCH_URL
 from packages.legal_engine.argument_validity_verifier import verify_argument_validity
 from packages.legal_engine.citation_extractor import extract_from_text
 from packages.legal_engine.public_authority import number_key, queries, same_agency
@@ -254,7 +255,7 @@ def test_court_case_rows_keep_their_wording():
     verdict = {"citation_id": citation.citation_id, "type": "CASE", "status": "NOT_FOUND"}
     result = asyncio.run(verify_argument_validity(doc, [citation], [verdict], [], external_ai_policy=ExternalAIPolicy.LOCAL_ONLY))
     assert "판결문 사본" in result.rows[0].recommended_counteraction
-    assert result.rows[0].actionable_guidance["official_portal_url"].startswith("https://www.scourt.go.kr")
+    assert result.rows[0].actionable_guidance["official_portal_url"] == SCOURT_RULING_SEARCH_URL
 
 
 @pytest.mark.parametrize("code,shown", [("ADMIN_APPEAL", "재결례·결정례"), ("INTERPRETATION", "해석례"), ("ADMIN_RULE", "행정규칙")])
