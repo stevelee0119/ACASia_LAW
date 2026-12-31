@@ -83,11 +83,23 @@ WORK_NOUNS = frozenset({
     "접근권한", "접속기록", "열람기록", "처리기록", "이용기록", "동의기록", "관리대장", "업무기록", "근무기록", "교육기록",
 })
 
+# Category: shares, standing and measures that follow a procedural role (TK-263).
+# Sources: 민법 (공유/상속/유류분/기여분), 민사소송법 (참가/승계/경정),
+# 학교폭력예방 및 대책에 관한 법률 (제16조 보호조치, 제17조 가해학생 조치).
+# https://www.law.go.kr/법령/민법
+# https://www.law.go.kr/법령/학교폭력예방및대책에관한법률
+STANDING_NOUNS = frozenset({
+    "전원", "전부", "모두", "공동", "상호", "사이", "이외", "상대", "지위", "지분", "유족", "유류분", "기여분", "상속분",
+    "조치", "보호조치", "선도", "지도", "심의", "지정", "반성", "화해", "승계", "수계", "경정", "추가", "표시", "부담",
+    "고의", "과실", "서명란", "이름",
+})
+
 PERSON_STOPWORD_CATEGORIES = {
     "procedure": PROCEDURE_NOUNS,
     "records": RECORD_NOUNS,
     "financial": FINANCIAL_NOUNS,
     "identity": IDENTITY_NOUNS,
     "work": WORK_NOUNS,
+    "standing": STANDING_NOUNS,
 }
 PERSON_CATEGORY_STOPWORDS = frozenset().union(*PERSON_STOPWORD_CATEGORIES.values())
