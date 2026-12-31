@@ -129,6 +129,20 @@ def _open(playwright, *, detector=DETECTOR, unverified=(), library=LIBRARY, doc_
     return browser, page
 
 
+def _measure(page, selector):
+    """화면에 붙어 있는 요소를 찾는 일과 재는 일을 브라우저 안에서 한 번에 끝낸다.
+
+    결과 적재와 탭 전환이 표를 비동기로 다시 그린다. 요소를 먼저 잡고 나중에 재면 그 사이 떨어져 나간 요소의
+    빈 스타일('')과 높이 0을 읽는다(2027-01-01 CI 실패 2건의 원인)."""
+    expect(page.locator(selector).first).to_be_visible()
+    boxes = page.evaluate("""selector => [...document.querySelectorAll(selector)].map(e => {
+        const s = getComputedStyle(e);
+        return {text: e.textContent, justify: s.justifyContent, align: s.textAlign, space: s.whiteSpace,
+                wordBreak: s.wordBreak, overflowWrap: s.overflowWrap, height: e.getBoundingClientRect().height}; })""", selector)
+    assert boxes, selector
+    return boxes
+
+
 def test_ai_card_shows_conclusion_and_folds_technical_detail():
     """③④: 판정은 한 줄, 분포·정의·검토 범위는 접어 두고, 모델명은 한 번만 적는다."""
     with sync_playwright() as playwright:
@@ -168,7 +182,7 @@ def test_limits_that_change_how_to_read_the_result_stay_visible():
             expect(page.locator("#aiSummaryCards .scope-limited")).to_be_visible()
             expect(page.locator("#aiSummaryCards .scope-limited")).to_contain_text("일부 표본")
             basis = page.locator("details.injection-basis")
-            assert basis.evaluate("e => e.open")
+            expect(basis).to_have_attribute("open", "")
             expect(basis.get_by_text("흰 글씨 문장", exact=False)).to_be_visible()
         finally:
             browser.close()
@@ -185,21 +199,20 @@ def test_review_table_badges_and_wrapping():
             row = table.locator("#row_i1")
             skipped = row.locator(".loc-chips .badge", has_text="대조 안 함")
             expect(skipped).to_be_visible()
-            for badge in row.locator(".badge").all():
-                style = badge.evaluate("e => { const s = getComputedStyle(e); return [s.justifyContent, s.textAlign, s.whiteSpace, e.getBoundingClientRect().height]; }")
-                assert style[0] == "center" and style[1] == "center", style
-                assert style[3] < 30, f"배지가 두 줄로 넘어감: {badge.inner_text()} {style}"
-            assert skipped.evaluate("e => getComputedStyle(e).whiteSpace") == "nowrap"
-            view = row.locator(".loc-chips button", has_text="1쪽 보기")
-            assert view.evaluate("e => e.getBoundingClientRect().height") < 40
+            badges = _measure(page, "#row_i1 .badge")
+            for badge in badges:
+                assert badge["justify"] == "center" and badge["align"] == "center", badge
+                assert 0 < badge["height"] < 30, f"배지가 두 줄로 넘어감: {badge}"
+            assert [b["space"] for b in badges if b["text"] == "대조 안 함"] == ["nowrap"]
+            views = [b for b in _measure(page, "#row_i1 .loc-chips button") if b["text"] == "1쪽 보기"]
+            assert len(views) == 1 and 0 < views[0]["height"] < 40, views
             verdict = row.locator(".validity-verdict")
             expect(verdict).to_have_text("공식 DB 미확인")
             assert verdict.get_attribute("title") == LONG_VERDICT
             detail = row.get_by_role("button", name="상세 보기: 조회 범위 내에서 찾지 못한 재결례·해석례 인용: 조심 2019서9999, 2020. 3. 4. 결정")
             expect(detail).to_have_text("상세 보기")
-            cell = row.locator("td").nth(1)
-            assert cell.evaluate("e => getComputedStyle(e).wordBreak") == "keep-all"
-            assert cell.evaluate("e => getComputedStyle(e).overflowWrap") == "break-word"
+            cell = _measure(page, "#row_i1 td:nth-child(2)")[0]
+            assert cell["wordBreak"] == "keep-all" and cell["overflowWrap"] == "break-word", cell
             # 2열에 이미 있는 인용을 4열 '확인 대상'으로 되풀이하지 않는다. 일치 확인 행은 '확인 결과'로 적는다.
             expect(row.locator(".summary-target")).to_have_count(0)
             reason = row.locator(".summary-reason")
@@ -310,8 +323,7 @@ def test_tab_guides_are_one_sentence():
             expect(panel.locator(".reference-status-brief")).to_have_count(0)
             expect(panel.locator(".reference-legend")).to_have_text("참고문헌은 판례·법령과 달리 법적 구속력은 없습니다.")
             row = panel.locator("#row_i3")
-            verdict = row.locator(".validity-verdict")
-            assert verdict.evaluate("e => getComputedStyle(e).textAlign") == "center"
+            assert [b["align"] for b in _measure(page, "#row_i3 .validity-verdict")] == ["center"]
             expect(row.locator(".summary-target")).to_have_count(0)
             expect(row.locator(".summary-verification")).to_contain_text("확인 필요 사항:")
             page.locator('.tabs [data-tab="review"]').click()
