@@ -97,6 +97,8 @@ class OfficialLegalMixin:
                                        response.message, sources)
             try:
                 container = payload.get(root)
+                if container is None and target in ("expc", "decc"):
+                    container = payload.get(root + "Search")
                 if container is None and isinstance(payload, dict):
                     # 응답 최상위 키의 대소문자 표기가 대상마다 다르다(AdmRulSearch 등).
                     container = next((v for k, v in payload.items() if k.lower() == root.lower()), None)
@@ -343,10 +345,52 @@ class OfficialLegalMixin:
         return self._search_decision(query, "expc", **filters)
 
     def search_admin_decision(self, query):
-        return self._search_decision(query, "decc", query=query, search=2)
+        return self._search_decision(query, "decc", query=query, search=1)
+
+    def search_public_authority(self, source, number, decided=None):
+        """재결례·위원회 결정·부처 해석을 번호로 찾는다. 번호 검색은 몇 건만 돌려주므로 한 쪽만 읽는다.
+
+        '법인세과-28'처럼 짧은 번호는 앞부분만 같은 기록까지 나오므로 부처 해석은 해석일로 좁힌다.
+        """
+        narrowed = {"explYd": "~".join([decided.replace("-", "")] * 2)} if decided and source.dated else {}
+        response, payload = self._legal_json(number, target=source.target, query=number, search=1, display=100, page=1, **narrowed)
+        if not response.ok:
+            return response
+        try:
+            container = next(v for v in payload.values() if isinstance(v, dict) and "totalCnt" in v)
+            rows = next((objects(v) for k, v in container.items() if k.lower() == source.target.lower()), None)
+            if rows is None:
+                rows = next((objects(v) for v in container.values() if isinstance(v, (list, dict))), [])
+            if int(container["totalCnt"]) != len(rows):
+                raise ValueError("번호가 짧아 한 기록으로 좁히지 못했다")
+            response.records = [{
+                "source_id": str(next((v for k, v in row.items() if k.endswith("일련번호")), "")), "source_target": source.target,
+                "case_number": re.sub(r"\s+", "", body_text(row.get(source.number_key))),
+                "case_name": body_text(row.get("사건명") or row.get("안건명") or row.get("제목")),
+                "court": body_text(row.get(source.agency_key)), "decision_date": legal_date(row.get(source.date_key)),
+            } for row in rows]
+            response.complete = True
+        except (StopIteration, ValueError, TypeError, KeyError, AttributeError) as exc:
+            response.status, response.message = AdapterStatus.ERROR, str(exc) or "Unexpected official list shape"
+        return response
+
+    def fetch_public_authority(self, record):
+        response, payload = self._legal_json(record["case_number"], detail=True, target=record["source_target"], ID=record["source_id"])
+        if not response.ok:
+            return response
+        try:
+            raw = next(v for v in payload.values() if isinstance(v, dict))
+            if not any(str(v) == record["source_id"] for k, v in raw.items() if k.endswith("일련번호")):
+                raise ValueError("Official list/detail identity mismatch")
+            text = "\n".join(filter(None, (body_text(raw.get(k)) for k in (
+                "질의요지", "회답", "결정요지", "주문", "이유", "결정례전문") if isinstance(raw.get(k), str))))
+            response.records, response.complete = [{"full_text": text}], bool(text)
+        except (StopIteration, ValueError, TypeError, AttributeError) as exc:
+            response.status, response.message = AdapterStatus.ERROR, str(exc) or "Unexpected official detail shape"
+        return response
 
     def _search_decision(self, audit_query, target, **filters):
-        response = self._legal_list(audit_query, target, target.title() + "Search", target, **filters)
+        response = self._legal_list(audit_query, target, target.title(), target, **filters)
         if response.ok:
             try:
                 response.records = [_decision(row, target) for row in response.records]
@@ -371,7 +415,8 @@ class OfficialLegalMixin:
         if not response.ok:
             return response
         try:
-            raw = payload.get(target.title() + "Service", payload)
+            # 행정심판 재결례 본문은 최상위 키가 PrecService다(2026-12-31 실측).
+            raw = payload.get(target.title() + "Service") or (payload.get("PrecService") if target == "decc" else None) or payload
             if not isinstance(raw, dict):
                 raise ValueError("Unexpected official detail shape")
             detail = _decision(raw, target, detail=True)

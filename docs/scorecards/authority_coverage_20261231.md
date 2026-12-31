@@ -1,6 +1,6 @@
 # 서면이 드는 공적 근거의 공식 확인 점검 (2026-12-31)
 
-- **대상**: 제품 코드 `6989b53`(0.32.1과 같음)과 [TK-260 참고 구현](../handoff/tickets/TK-260_reference.patch)
+- **대상**: 제품 코드 `6989b53`(0.32.1과 같음)과 [TK-260](../handoff/tickets/TK-260.md) 참고 구현(커밋 `4f44921`에 보존)
 - **조건**: GitHub Actions에서 국가법령정보 공동활용 API 실조회. 공식 목록에서 받은 실재 자료를 흔한 표기로 적은 문장(실재)과 번호·이름만 바꾼 문장(가공)을 `LegalVerifier`에 넣었다. AI 모델은 부르지 않았다.
 - **도구**: `scripts/measure_authority_coverage.py`
 - **실행**: 전 종류 3건씩 [52964850789](https://github.com/stevelee0119/ACASia_LAW/actions/runs/52964850789), 하급심·조세심판 6건씩 [52965864876](https://github.com/stevelee0119/ACASia_LAW/actions/runs/52965864876), 행정심판·고용노동부·국세청 12건씩 [52966307881](https://github.com/stevelee0119/ACASia_LAW/actions/runs/52966307881)과 최종 [52966997092](https://github.com/stevelee0119/ACASia_LAW/actions/runs/52966997092), 번호 검색 방법 [52963654275](https://github.com/stevelee0119/ACASia_LAW/actions/runs/52963654275)

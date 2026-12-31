@@ -434,12 +434,25 @@ def review_document(result, library, router, context, pii):
     max_claims = getattr(settings, "rag_claim_max_per_document", 30)
     eligible = [c for c in getattr(result, "claims", []) if c.get("type") not in ("DOCUMENT_META", "ADVERSARIAL_INSTRUCTION")]
     citations = getattr(result, "citations", []) or []
+    from .hybrid_retriever import OUTBOUND_TEXT
+
     citation_by_id = {getattr(c, "citation_id", None) or (c.get("citation_id") if isinstance(c, dict) else None): c
                       for c in citations}
 
     from . import relevance
 
-    selection = library.select(document + "\n" + "\n".join(context.requested_issues))
+    # 외부 임베딩도 모델 호출과 같은 전송 정책을 따른다. 전송하지 않는 설정이면 어휘 검색만 한다.
+    outbound = None
+    if getattr(context, "profile", None) != VerificationProfile.QUICK:
+        if context.external_ai_policy == ExternalAIPolicy.ORIGINAL:
+            outbound = str
+        elif context.external_ai_policy == ExternalAIPolicy.MASKED:
+            outbound = lambda value: pii.mask_text(value).masked_text  # noqa: E731
+    token = OUTBOUND_TEXT.set(outbound)
+    try:
+        selection = library.select(document + "\n" + "\n".join(context.requested_issues))
+    finally:
+        OUTBOUND_TEXT.reset(token)
     hits = selection.pop("sources")
     whole_doc_hits_count = len(hits)
     # Direct local identifier queries are independent of document-level relevance.

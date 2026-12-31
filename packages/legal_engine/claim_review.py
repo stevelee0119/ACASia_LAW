@@ -952,16 +952,24 @@ _ADMIN_INTERP_RE = re.compile(r"(?:유권해석|행정해석|질의회신|법령
 _ADMIN_CONTEXT_RE = re.compile(r"(?:\d{4}\s*\.\s*\d{1,2}\s*\.|(?:부|청|처|위원회|관리관실|법제처)\b)")
 
 
-def _unverified_admin_interpretations(text: str) -> List[ClaimMatch]:
-    """Flag administrative/authoritative interpretation citations as UNVERIFIED (SRC-UNV)."""
+def _unverified_admin_interpretations(text: str, checked: Iterable[str] = ()) -> List[ClaimMatch]:
+    """Flag administrative/authoritative interpretation citations as UNVERIFIED (SRC-UNV).
+
+    checked: 공식 DB 조회를 마친 해석 인용의 원문. 그 인용만 있는 문장에 '대조하지 않았다'고 적지 않는다(TK-260).
+    """
     if not text:
         return []
     out: List[ClaimMatch] = []
+    # 줄바꿈 때문에 문장과 인용 원문의 띄어쓰기가 다를 수 있어 공백 차이는 무시하고 뺀다.
+    done = [re.compile(r"\s*".join(map(re.escape, re.sub(r"\s+", "", c)))) for c in checked if c]
     for start, end in sentence_bounds(text):
         sentence = text[start:end].strip()
         if len(sentence) < 10:
             continue
-        if _ADMIN_INTERP_RE.search(sentence) and _ADMIN_CONTEXT_RE.search(sentence):
+        remaining = sentence
+        for citation in done:
+            remaining = citation.sub(" ", remaining)
+        if _ADMIN_INTERP_RE.search(remaining) and _ADMIN_CONTEXT_RE.search(remaining):
             out.append(ClaimMatch(
                 claim_type="UNVERIFIED_ADMIN_INTERPRETATION",
                 sentence=sentence,
@@ -977,8 +985,10 @@ def _unverified_admin_interpretations(text: str) -> List[ClaimMatch]:
 
 
 def review_claims(doc: NormalizedDocument, *, lookup: Optional[HistoryLookup] = None,
-                  provisions: Sequence[Dict[str, Any]] = (), skip_sentences: Iterable[str] = ()) -> List[Finding]:
-    """문서의 법리 주장을 유형별로 검토한다. skip_sentences: 다른 규칙이 이미 판정한 문장(이중 판정 방지)."""
+                  provisions: Sequence[Dict[str, Any]] = (), skip_sentences: Iterable[str] = (),
+                  checked_interpretations: Iterable[str] = ()) -> List[Finding]:
+    """문서의 법리 주장을 유형별로 검토한다. skip_sentences: 다른 규칙이 이미 판정한 문장(이중 판정 방지).
+    checked_interpretations: 공식 DB 조회를 마친 해석 인용의 원문."""
     reading = build_reading_text(doc)
     text = reading.text
     skip = {re.sub(r"\s+", "", s) for s in skip_sentences if s}
@@ -993,7 +1003,7 @@ def review_claims(doc: NormalizedDocument, *, lookup: Optional[HistoryLookup] = 
         + req_matches
         + _provisional_relief_references(text)
         + overclaims
-        + _unverified_admin_interpretations(text)
+        + _unverified_admin_interpretations(text, checked_interpretations)
     )
     out, seen = [], set()
     for match in matches:

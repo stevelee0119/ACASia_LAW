@@ -64,6 +64,14 @@ FORMAT_RULE_LABELS = {
 QUOTE_FUZZY_THRESHOLD = 0.88
 
 
+def _full_court_name(name) -> str:
+    """공식 목록의 줄인 법원명(서울중앙지법)을 정식 이름(서울중앙지방법원)으로 맞춘다."""
+    text = re.sub(r"\s+", "", str(name or ""))
+    for short, full in (("지법", "지방법원"), ("고법", "고등법원"), ("행법", "행정법원"), ("가법", "가정법원")):
+        text = re.sub(short + r"(?=$|\(|[가-힣]+(?:지원|재판부)$)", full, text)
+    return text
+
+
 @dataclass
 class CitationVerdict:
     citation: Citation
@@ -283,7 +291,8 @@ class LegalVerifier:
                     verdict.levels["level1"] = "UNVERIFIED"
                     # 법령 목록 미발견(STATUTE_NONEXISTENT)도 같다. 약칭 후보 조회가 시간 초과로 끝나면 부존재 근거가 아니다(TK-130b).
                     verdict.findings = [f for f in verdict.findings
-                                        if f.type not in (FindingType.CASE_NOT_FOUND, FindingType.STATUTE_NONEXISTENT)]
+                                        if f.type not in (FindingType.CASE_NOT_FOUND, FindingType.STATUTE_NONEXISTENT)
+                                        and "PUBLIC_AUTHORITY" not in f.tags]
                     verdict.findings.append(self._unverified_finding(
                         verdict.citation, verdict.notes[-1], None))
             # 같은 인용에서 나온 finding을 한 묶음으로 보여 줄 수 있게 인용 식별자를 남긴다.
@@ -880,8 +889,8 @@ class LegalVerifier:
     def _compare_metadata(citation: Citation, official: Dict[str, Any]) -> List[Tuple[str, str, str]]:
         mismatches: List[Tuple[str, str, str]] = []
         if citation.court and official.get("court"):
-            doc_court = re.sub(r"\s+", "", citation.court)
-            off_court = re.sub(r"\s+", "", str(official["court"]))
+            doc_court = _full_court_name(citation.court)
+            off_court = _full_court_name(official["court"])
             if doc_court not in off_court and off_court not in doc_court:
                 mismatches.append(("법원", citation.court, str(official["court"])))
         if citation.decision_date and official.get("decision_date"):

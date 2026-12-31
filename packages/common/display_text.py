@@ -290,6 +290,7 @@ WORD_NAMES: Dict[str, str] = {
     "UNCERTAIN": "판단 유보", "VERIFIED": "확인됨", "UNVERIFIED": "확인 불가", "CONTRADICTED": "불일치",
     "SUSPICIOUS": "확인 필요", "SKIPPED": "미실행", "ERROR": "처리 오류", "COMPLETED": "검증 완료", "FAILED": "실행 실패",
     "STATUTE": "법령", "CASE": "판례", "ACADEMIC": "학술 문헌",
+    "ADMIN_APPEAL": "재결례·결정례", "INTERPRETATION": "해석례", "ADMIN_RULE": "행정규칙", "CONSTITUTIONAL": "헌재 결정",
     # 참고문헌 라이브러리·검토 상태(화면 statuses와 같은 말)와 참고 의견 관계
     "READY": "동기화 완료", "PARTIAL": "부분 처리·제한 있음",
     # 참고 의견 관계는 화면 REFERENCE_RELATIONS와 같은 말

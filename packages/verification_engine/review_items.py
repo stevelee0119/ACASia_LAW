@@ -175,6 +175,19 @@ def claim_verdict_of(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"code": code, "label": row.get("claim_verdict_label"), "note": row.get("claim_verdict_note")}
 
 
+def _confirmed_label(verdict: Dict[str, Any]) -> str:
+    """공식 목록에서 존재만 확인한 재결례·해석례·행정규칙의 표시. 내용까지 확인한 것처럼 적지 않는다(TK-260)."""
+    record = verdict.get("official_record") or {}
+    if str(verdict.get("status")) != "PARTIALLY_VERIFIED":
+        return ""
+    if record.get("rule_name"):
+        return "공식 목록과 이름 일치 (내용·사건 적용은 직접 검토)"
+    if str(verdict.get("type")) in ("ADMIN_APPEAL", "INTERPRETATION"):
+        return ("공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)" if record
+                else "같은 번호의 기록이 여러 건 (직접 선택 필요)")
+    return ""
+
+
 def build_document_review_items(
     doc_result: Any,
     norm_doc: Optional[Any] = None,
@@ -324,7 +337,7 @@ def build_document_review_items(
             elif off_status == OfficialConfirmationStatus.UNVERIFIED_SCOPE:
                 verdict_label = "미확인 범위"
             else:
-                verdict_label = "검토 필요" if linked_fids else "검토 완료"
+                verdict_label = "검토 필요" if linked_fids else _confirmed_label(v_row) or "검토 완료"
 
         # 주장 텍스트(claim_text)
         claim_text = h_row.get("claim_text")

@@ -2513,13 +2513,24 @@ class ReferenceLibrary:
             "files": file_obs_list,
         }
         from packages.rag_engine.applicability_filter import annotate_applicability
-        from packages.rag_engine.hybrid_retriever import build_rag_adapters_from_env, retrieve_hybrid_chunks
+        from packages.rag_engine.hybrid_retriever import (OUTBOUND_TEXT, OutboundEmbeddingAdapter,
+                                                            build_rag_adapters_from_env, retrieve_hybrid_chunks)
 
         env_diag: dict[str, Any] = {}
         if embedding_adapter is None and reranker_adapter is None:
             embedding_adapter, reranker_adapter, env_diag = build_rag_adapters_from_env(
                 allow_network=bool(getattr(self.settings, "allow_network", False))
             )
+            outbound = OUTBOUND_TEXT.get()
+            if embedding_adapter is not None and outbound is None:
+                embedding_adapter = None
+                env_diag = {**env_diag, "effective_mode": "LEXICAL_ONLY", "fallback_reason": "EXTERNAL_TEXT_NOT_ALLOWED",
+                            "fallback_reasons": ["EXTERNAL_TEXT_NOT_ALLOWED"]}
+            elif embedding_adapter is not None:
+                query = scan_text[:6000]
+                # 이름은 당사자란 등 전체 문맥으로 알아보므로, 앞부분만 잘라 가리지 않고 전체를 가린 뒤 자른다.
+                embedding_adapter = OutboundEmbeddingAdapter(
+                    embedding_adapter, lambda value: outbound(scan_text)[:6000] if value == query else outbound(value))
 
         retrieval_mode = "LEXICAL_ONLY"
         retrieval_warnings: list[str] = []
@@ -2598,6 +2609,8 @@ class ReferenceLibrary:
             retrieval_mode = hybrid_out["retrieval_mode"]
             retrieval_warnings = hybrid_out["retrieval_warnings"]
             retrieval_telemetry = hybrid_out.get("retrieval_telemetry") or retrieval_telemetry
+            if env_diag.get("fallback_reason") == "EXTERNAL_TEXT_NOT_ALLOWED":
+                retrieval_telemetry["fallback_reasons"] = [*env_diag["fallback_reasons"], *retrieval_telemetry["fallback_reasons"]]
             result = hybrid_out["chunks"]
         else:
             result = annotate_applicability(

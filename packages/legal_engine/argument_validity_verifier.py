@@ -134,6 +134,10 @@ def _fabrication_finding(c: Any, doc: Any) -> Finding:
     )
 
 
+# 법원 판례가 아닌 공적 근거의 이름(TK-260). 받침이 없어 조사는 판례와 같다.
+AUTHORITY_NOUNS = {CitationType.ADMIN_APPEAL: "재결례·결정례", CitationType.INTERPRETATION: "해석례"}
+
+
 def _basis_for(citation: Any, status: str) -> str:
     """표에 오른 이유를 가른다.
 
@@ -652,7 +656,7 @@ async def verify_argument_validity(
             continue
 
         statute = c.type in (CitationType.STATUTE, CitationType.ADMIN_RULE)
-        noun = "행정규칙" if c.type == CitationType.ADMIN_RULE else ("법령" if statute else "판례")
+        noun = "행정규칙" if c.type == CitationType.ADMIN_RULE else ("법령" if statute else AUTHORITY_NOUNS.get(c.type, "판례"))
         # 받침에 맞는 조사(V1.0.0 D6: '판례을(를)' 같은 조사 오류 제거). 법령·행정규칙은 받침 있음, 판례는 받침 없음.
         obj, subj = ("을", "이") if statute else ("를", "가")
 
@@ -714,6 +718,24 @@ async def verify_argument_validity(
             )
             counteraction = "상대방에게 판결문 사본 제출을 요청하거나 법원 판결서 열람 서비스를 통해 인용 부분의 원문 일치 여부를 대조할 것."
             auth_status = LegalVerificationStatus.UNCONFIRMED_SOURCE_LIMIT.value
+        elif c.type in AUTHORITY_NOUNS:
+            # 재결례·결정례·해석례(TK-260): 법원 판례의 문구·조회 경로를 쓰지 않는다.
+            if mismatch:
+                ai_basis = f"공식 기록은 조회되었으나 문서에 적힌 기관·일자 등이 공식 기록과 다름. {noun} 원문과 대조가 필요함."
+                verdict_text = "인용 내용 불일치 (원문 대조 필요)"
+                legal_reason = (f"{noun}{subj} 조회되지만 적힌 내용이 공식 기록과 달라, 그 취지를 전제로 한 주장은 "
+                                "원문 대조 전까지 근거가 확정되지 않습니다.")
+                counteraction = f"공식 기록의 기관·일자·번호와 대조해 정정하고, {noun} 원문의 취지가 주장을 뒷받침하는지 다시 확인할 것."
+                auth_status = LegalVerificationStatus.CONTRADICTED.value
+            else:
+                ai_basis = (f"국가법령정보센터의 해당 기관 목록에서 같은 번호의 {noun}{obj} 찾지 못함. 공개 목록은 모든 자료를 "
+                            "수록하지 않으므로 이 사실만으로 부존재나 임의 생성으로 단정하지 않음.")
+                verdict_text = "공식 DB 미확인 (원문 확인 필요)"
+                legal_reason = (f"공식 DB에서 찾지 못한 {noun}{obj} 근거로 삼고 있어, 원문을 확인하기 전까지 "
+                                f"그 주장의 근거가 확정되지 않습니다. {noun}{subj} 실재하지 않는다는 의미는 아닙니다.")
+                counteraction = (f"기관명·번호·일자를 다시 확인하고 {noun} 원문 사본을 확보할 것. 소관 기관의 누리집이나 "
+                                 "정보공개 청구로도 확인되지 않을 때 비로소 부존재를 다툴 수 있음.")
+                auth_status = LegalVerificationStatus.UNCONFIRMED_SOURCE_LIMIT.value
         elif mismatch:
             ai_basis = (
                 "공식 기록은 조회되었으나 인용된 내용이 공식 기록과 일치하지 않음. "
@@ -843,7 +865,7 @@ async def verify_argument_validity(
         finding_title = (
             f"판례 취지 왜곡 인용: {c.raw_text}" if contradiction
             else f"판례 사실관계 및 적용 차이 (전문가 검토 필요): {c.raw_text}" if distinguishable
-            else f"인용 내용이 공식 기록과 다른 판례: {c.raw_text}" if mismatch
+            else f"인용 내용이 공식 기록과 다른 {noun if c.type in AUTHORITY_NOUNS else '판례'}: {c.raw_text}" if mismatch
             else f"공식 DB에서 확인되지 않은 {noun} 인용: {c.raw_text}"
         )
         finding_tags = ["LEGAL", "ARGUMENT_VALIDITY"] + (

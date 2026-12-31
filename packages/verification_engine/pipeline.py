@@ -384,6 +384,13 @@ _ESCALATION_ALLOWANCE = 4096  # 정밀 검토 단계가 붙이는 1차 판단(JS
 _QUESTION_ALLOWANCE = 4096    # 과업 문구·형식 안내·메타데이터(예산 계산용 여유, 실제 크기는 보내기 직전에 다시 잰다)
 
 
+def _looked_up_interpretations(citations, verdicts) -> List[str]:
+    """공식 DB 조회를 마친 부처 해석 인용의 원문. 조회하지 못한 것과 날짜 형식만으로 판정한 것은 넣지 않는다(TK-260)."""
+    done = {v.get("citation_id") for v in verdicts if v.get("status") == "PARTIALLY_VERIFIED" or v.get("official_record")
+            or (v.get("review") or {}).get("absence_scope")}
+    return [c.raw_text for c in citations if c.type == CitationType.INTERPRETATION and c.citation_id in done]
+
+
 def _router_input_cap(router) -> int:
     from packages.llm_router.budget import budget_settings
 
@@ -1254,7 +1261,9 @@ class VerificationPipeline:
                 result.findings.extend(review_claims(
                     doc, lookup=getattr(self.registry.law, "constitutional_history", None),
                     provisions=provision_texts(result.engine_data.get("legal_verdicts", []), citations),
-                    skip_sentences=judged))
+                    skip_sentences=judged,
+                    checked_interpretations=_looked_up_interpretations(
+                        citations, result.engine_data.get("legal_verdicts", []))))
             except Exception as exc:  # pragma: no cover - 방어
                 stage.error = type(exc).__name__
                 result.warnings.append(f"법리 주장 검토 경고: {exc}")

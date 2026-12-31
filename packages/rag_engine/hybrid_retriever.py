@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 import ipaddress
 import math
 import time
+from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
@@ -70,6 +71,24 @@ class CallableEmbeddingAdapter(EmbeddingAdapter):
 
     def embed(self, texts: Sequence[str]) -> List[List[float]]:
         return self._fn(texts)
+
+
+# 지금 다루는 문서를 외부로 보낼 때 거칠 함수. 정해지지 않았으면 외부 임베딩을 부르지 않는다.
+OUTBOUND_TEXT: ContextVar[Optional[Callable[[str], str]]] = ContextVar("rag_outbound_text", default=None)
+
+
+class OutboundEmbeddingAdapter(EmbeddingAdapter):
+    """외부 임베딩에 넘기는 글을 전송 정책에 맞게 바꾼 뒤 보낸다. 점수를 매기고 보여 주는 글은 원문 그대로 둔다."""
+
+    def __init__(self, inner: EmbeddingAdapter, outbound: Callable[[str], str]) -> None:
+        self._inner = inner
+        self._outbound = outbound
+        self.name = inner.name
+        self.model = getattr(inner, "model", "")
+        self.available = inner.available
+
+    def embed(self, texts: Sequence[str]) -> List[List[float]]:
+        return self._inner.embed([self._outbound(text) for text in texts])
 
 
 class RerankerAdapter(ABC):

@@ -24,6 +24,11 @@ from .summary import (FULL_RECORD_NOTE, SUMMARY, assessed_claims, component_line
 KOREAN_FONT = "HYSMyeongJo-Medium"
 
 
+def _citation_kind(citation: Dict[str, Any], verdict: Dict[str, Any]) -> str:
+    """검증표 '구분' 칸. 「…규정」처럼 법령 꼴로 읽었지만 행정규칙으로 확인된 것은 행정규칙으로 적는다(TK-260)."""
+    return "행정규칙" if (verdict.get("official_record") or {}).get("rule_name") else word(citation.get("type"))
+
+
 def _register_font() -> str:
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
@@ -213,7 +218,7 @@ def build_report_pdf(
             pages = ", ".join(str(p) for p in sorted(row["pages"])) or "-"
             citation_rows.append([
                 row["filename"], pages + (f"\n({row['count']}회)" if row["count"] > 1 else ""),
-                citation.get("raw_text") or "", str(citation.get("type")),
+                citation.get("raw_text") or "", _citation_kind(citation, verdict),
                 word(verdict.get("status", "UNVERIFIED")) + component_line(verdict.get("components") or []),
                 "A" if verdict.get("official_record") else "U"])
     else:
@@ -226,7 +231,7 @@ def build_report_pdf(
                         d.filename,
                         str(citation.get("page") or "-"),
                         (citation.get("raw_text") or ""),
-                        str(citation.get("type")),
+                        _citation_kind(citation, verdict),
                         word(verdict.get("status", "UNVERIFIED")) + "".join(
                             f"\n· {c['label']}: {c['meaning']}" for c in verdict.get("components") or []),
                         "A" if verdict.get("official_record") else "U",

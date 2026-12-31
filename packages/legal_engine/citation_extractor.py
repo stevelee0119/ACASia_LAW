@@ -18,7 +18,8 @@ from packages.common.schemas import Citation, NormalizedDocument, new_id
 from packages.document_engine.reading_text import (QUOTE_SPAN_RE, build_reading_text, ensure_running_heads,
                                                     iter_sentence_bounds, join_separator, sentence_bounds)
 
-from .normalize import (canonical_case_number, canonical_date, canonical_law_name as _raw_canonical_law_name,
+from . import public_authority
+from .normalize import (canonical_case_number, case_code_meaning, canonical_date, canonical_law_name as _raw_canonical_law_name,
                         law_name_suffix)
 
 # 법령명 정규화 결과 캐시 (문서 내 반복 인용 시 수십 개 정규식 재컴파일/탐색 방지, TK-72)
@@ -26,7 +27,7 @@ canonical_law_name = lru_cache(maxsize=4096)(_raw_canonical_law_name)
 
 # 스캔 OCR은 '헌법 재판소'처럼 법원명을 띄어 읽기도 한다(추가지시 G2). 법원명 안의 공백은 표준화 때 없앤다.
 COURT_RE = r"(?:대법원|헌법\s?재판소|헌재|[가-힣]{2,10}(?:지방|고등|가정|행정|회생|특허|군사)?법원(?:\s*[가-힣]{2,6}지원)?|서울행정법원|특허법원|군사법원|중앙지역군사법원|고등군사법원)"
-COURT_ALIASES = {"헌재": "헌법재판소"}  # 약칭은 조회·호환성 검사에 쓰는 공식 명칭으로 바꾼다
+COURT_ALIASES = {"헌재": "헌법재판소", "대판": "대법원", "대결": "대법원"}  # 약칭은 조회·호환성 검사에 쓰는 공식 명칭으로 바꾼다
 
 
 def _court_name(raw: str) -> str:
@@ -41,9 +42,9 @@ KIND_RE = r"(?:전원합의체\s*)?(?:판결|결정|명령|선고|자)"
 
 # 대법원 2024. 1. 15. 선고 2023도12345 판결
 FULL_CASE_RE = re.compile(
-    rf"(?P<court>{COURT_RE})(?:\s*(?P<particle>은|는|도|이|가|의))?\s*"
+    rf"(?P<court>{COURT_RE}|(?<![가-힣])대[판결](?:\s*\(전합\))?)(?:\s*(?P<particle>은|는|도|이|가|의))?\s*"
     rf"(?P<date>{DATE_RE})\s*"
-    rf"(?:선고|자)?\s*"
+    rf"(?:(?:선고|자)\s*)?(?P<comma>,\s*)?"
     rf"(?P<case_no>{CASE_NO_RE})"
     # 사건번호와 판결 사이의 사건명("2006두20631 징계처분취소 판결"). 판결·결정이 바로 뒤따를 때만 잡는다.
     rf"(?:\s*(?!전원합의체)(?P<case_name>[가-힣·()]{{2,24}}?)(?=\s*(?:전원합의체\s*)?(?:판결|결정)))?\s*"
@@ -53,7 +54,7 @@ FULL_CASE_RE = re.compile(
 BARE_CASE_RE = re.compile(rf"(?P<case_no>{CASE_NO_RE})\s*(?P<kind>판결|결정|명령)")
 # 헌재 2020. 3. 26. 2018헌바123 / 헌법재판소 2020. 3. 26. 선고 2018헌바123 결정
 CONST_RE = re.compile(
-    rf"(?P<court>헌법\s?재판소|헌재)(?:\s*(?P<particle>은|는|도|이|가|의))?\s*(?P<date>{DATE_RE})?\s*"
+    rf"(?P<court>헌법\s?재판소|헌재)(?:\s*(?P<particle>은|는|도|이|가|의))?\s*(?:(?P<date>{DATE_RE})(?:\s*,)?)?\s*"
     rf"(?:(?:선고|자)\s*)?"
     # 일련번호 자릿수를 제한하면 뒷자리가 잘린 다른 사건번호가 된다(2018헌바 90044 → 2018헌바9004). 숫자 경계까지 읽는다.
     rf"(?P<case_no>(?:(?:19|20)\d{{2}}|\d{{2}})\s*헌\s*[가-힣]{{1,2}}\s*\d{{1,6}}(?!\d))"
@@ -244,16 +245,16 @@ INTERPRETATION_RE = re.compile(
 DATED_INTERPRETATION_RE = re.compile(
     rf"(?P<authority>[가-힣]{{2,12}}(?:\s*[가-힣]{{2,12}})?(?:부|처|청|원|실|관|국|과|위원회))"
     r"(?:도|은|는|이|가|의|에서)?\s*"  # 기관명 뒤 조사("법무관리관실도 2025. 4. 30.자")
-    rf"(?P<date>{DATE_RE})\s*자?\s*(?:유권해석|법령해석|질의\s*회신|회신|해석)(?P<no>)"
+    rf"(?P<date>(?:19|20)\d{{2}}\s*\.\s*\d{{1,2}}\s*\.\s*\d{{1,2}}(?:\s*\.)?)\s*(?:자\s*)?(?:유권해석|법령해석|질의\s*회신|회신|해석)(?P<no>)"
 )
 INTERPRETATION_FULL_RE = re.compile(
     rf"(?P<authority>법제처)\s*(?:(?P<date>{DATE_RE})\s*)?(?:회신\s*)?"
-    r"(?P<no>\d{2}\s*-\s*\d{4})(?!\d)\s*(?:해석례|법령해석례)?"
+    r"(?P<no>\d{2}\s*-\s*\d{4})(?!\d|\s*-\s*\d)\s*(?:해석례|법령해석례)?"
 )
 ADMIN_APPEAL_RE = re.compile(
     rf"(?P<authority>중앙행정심판위원회|행정심판위원회)\s*"
     rf"(?:(?P<date>{DATE_RE})\s*)?(?:재결\s*)?"
-    r"(?P<no>\d{4}\s*-\s*\d{1,8}(?!\d))?\s*(?:재결)?"
+    r"(?P<no>\d{4}\s*-\s*\d{1,8}(?!\d|\s*년))?\s*(?:재결)?"
 )
 # 학술: 저자, 「제목」, 학술지 권(호), 연도 / DOI
 DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+\b")
@@ -680,6 +681,21 @@ def extract_from_text(
     has_quotes = any(q in text for q in ('"', "“"))
     quote_near = (lambda idx: _quote_near(text, idx)) if has_quotes else (lambda idx: None)
 
+    # 번호가 있는 재결례·위원회 결정·부처 해석. 판례 사건번호로 잘못 읽히지 않도록 먼저 잡는다.
+    for kind, authority, number, decided_on, start, end, decided in public_authority.find(text):
+        if overlaps(start, end):
+            continue
+        consumed.append((start, end))
+        if kind is None:  # 진행 중인 사건·공문 번호는 근거로 든 것이 아니다. 뒤의 규칙도 인용으로 읽지 않게 자리만 표시한다.
+            continue
+        number = re.sub(r"\s+", "", number)
+        citations.append(_create(
+            CitationType[kind], text[start:end].strip(), document_id=document_id, block_id=block_id, page=page,
+            span=(start, end), case_number=number, canonical_case_number=number, court=authority,
+            decision_date=canonical_date(decided_on or ""), quoted_text=quote_near(end),
+            context=text[max(0, start - 120):end + 200], attributes={} if decided else {"undecided": True}))
+    consumed.seal_pattern()
+
     # 해석례 및 행정심판: 관련 키워드가 있는 경우에만 정규식 탐색 수행 (TK-72)
     if any(k in text for k in ("해석", "회신", "심판", "법제처")):
         for pattern, kind in (
@@ -733,10 +749,15 @@ def extract_from_text(
     consumed.seal_pattern()
 
     # 2) 완전한 판례 인용. 종결어가 없어도 매칭한다.
-    for m in (FULL_CASE_RE.finditer(text) if "원" in text or "헌" in text else ()):
+    for m in (FULL_CASE_RE.finditer(text) if any(k in text for k in ("원", "헌", "대판", "대결")) else ()):
         if overlaps(m.start(), m.end()):
             continue
         case_no = m.group("case_no")
+        # 날짜 뒤의 시각·수량은 사건번호가 아니다("2020. 1. 2. 10시 30분", "대결 2020. 1. 2. 20대 10").
+        code = re.sub(r"[\d\s]", "", case_no)
+        short = m.group("comma") or m.group("court").startswith(("대판", "대결"))
+        if code in tuple("시층월일년분쪽만건명회") or (short and case_code_meaning(code) is None):
+            continue
         citations.append(
             _create(
                 CitationType.CASE,
@@ -746,7 +767,7 @@ def extract_from_text(
                 block_id=block_id,
                 page=page,
                 span=(m.start(), m.end()),
-                court=_court_name(m.group("court")),
+                court=_court_name(re.sub(r"\s*\(전합\)", "", m.group("court"))),
                 decision_date=canonical_date(m.group("date")),
                 case_number=re.sub(r"\s+", "", case_no),
                 canonical_case_number=canonical_case_number(case_no),
@@ -832,6 +853,9 @@ def extract_from_text(
             else:
                 law_name = canonical_law_name(raw_law)
                 start = _law_name_start(m)
+                full_name = _full_law_name(text, start, m.end("law"))
+                if full_name:
+                    law_name, start = full_name
             if len(law_name) < 2:
                 continue
             previous_law = base if same_law and same_law.group("sub") else law_name
@@ -1332,6 +1356,31 @@ def _law_name_offset(raw: str) -> int:
     if start > 0 and raw[start - 1] in "「『'‘\"“":
         start -= 1
     return start
+
+
+# 이름에 사건 날짜가 든 법령("5·18민주화운동 …", "제주4·3사건 …", "6·25 전사자유해 …"). 목록 번호("쟁점 1·2 근로기준법")와 구별한다.
+_DATED_EVENT_RE = re.compile(
+    r"(?:여수[·ㆍ]순천\s?|제주\s?)?(?<!\d)(?:6[·ㆍ]25\s?|\d{1,2}[·ㆍ]\d{1,2})(?=[가-힣]{0,8}(?:민주|사건|운동|참사|법난|전사자|전쟁|항쟁|혁명|의거))")
+
+
+def _full_law_name(text: str, start: int, end: int):
+    """이름에 사건 날짜가 들었거나 낫표 안 이름이 길어 앞이 잘린 법령은 (이름 전체, 시작 위치)를 돌려준다."""
+    opened = max(text.rfind("「", max(0, end - 90), end), text.rfind("『", max(0, end - 90), end))
+    if opened >= 0 and text[end - 1] in "」』" and not re.search(r"[」』\n]", text[opened + 1:end - 1]):
+        inner = text[opened + 1:end - 1]
+        if start > opened + 1 and (len(inner) > 40 or re.search(r"(?:필요한|위한)\s", inner)) and re.fullmatch(r"[가-힣A-Za-z· ]+", inner):
+            # 이름이 길어 앞이 잘린 것. '…에 필요한·위한' 앞을 떼는 문장용 정리는 하지 않는다.
+            return re.sub(r"^\s*구\s+", "", inner).strip(), opened
+        event = _DATED_EVENT_RE.search(text, opened + 1, end - 1)
+        if not event or re.search(r"제\s*\d+\s*조", text[opened + 1:end - 1]):
+            return None
+        # 앞에 붙은 말이 '구'·개정 연도·목록 번호가 아니면 이름의 일부다. 떼면 다른 규칙으로 확인하게 된다.
+        before = re.sub(r"^\s*(?:\d+\)\s*)?(?:이른바\s+)?(?:구\s+|\(구\)\s*)?(?:(?:(?:19|20)\d{2}년\s*)?(?:개정|제정)\s+)?", "", text[opened + 1:event.start()])
+        return (before + text[event.start():end - 1]).strip(), opened
+    for event in _DATED_EVENT_RE.finditer(text, max(0, start - 14), min(len(text), end)):
+        if event.end() >= start and event.start() <= start:
+            return text[event.start():end].strip(), event.start()
+    return None
 
 
 def _law_name_start(m: "re.Match") -> int:
