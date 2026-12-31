@@ -1,8 +1,12 @@
 """TK-260: 재결례·위원회 결정·부처 해석·행정규칙·법원명 확인. 응답 꼴은 2026-12-31 공식 API 실측을 따른다."""
+import asyncio
+import json
+
 import httpx
 import pytest
 
-from packages.common.enums import CitationType, Severity
+from packages.common.enums import CitationType, ExternalAIPolicy, Severity
+from packages.legal_engine.argument_validity_verifier import verify_argument_validity
 from packages.legal_engine.citation_extractor import extract_from_text
 from packages.legal_engine.public_authority import number_key, queries, same_agency
 from packages.legal_engine.claim_review import review_claims
@@ -10,7 +14,9 @@ from packages.legal_engine.verifier import LegalVerifier
 from packages.verification_engine.ai_document_detector import _unconfirmed_authority
 from packages.verification_engine import pipeline as module
 from packages.verification_engine.gate import evaluate_gate
+from packages.verification_engine.review_items import build_document_review_items
 from packages.pii_engine import PseudonymStore
+from packages.report_engine.pdf_report import _citation_kind
 from packages.source_adapters import SourceRegistry
 from tests.test_analysis_completion import document
 from tests.test_legal_completion import adapter, verifier  # noqa: F401
@@ -221,3 +227,55 @@ def test_pipeline_reports_one_consistent_result_per_reply(adapter, monkeypatch, 
     assert not [w for w in result.warnings if "법리 주장 검토" in w]
     about = [f for f in result.findings if "근로기준정책과" in f.title]
     assert [f.severity for f in about] == ([] if listed else [Severity.MEDIUM]), [f.title for f in about]
+
+
+@pytest.mark.parametrize("text,noun", [
+    ("원고는 중앙행정심판위원회 2021. 5. 6. 2021-98765 재결을 근거로 든다.", "재결례·결정례"),
+    ("조심 2019서9999, 2020. 3. 4. 결정에 따르면 원고의 주장은 타당하다.", "재결례·결정례"),
+    ("원고는 고용노동부 행정해석(근로기준정책과-1234, 2019. 3. 4.)을 근거로 든다.", "해석례"),
+])
+@pytest.mark.parametrize("status,basis", [("NOT_FOUND", "UNCONFIRMED"), ("CONTRADICTED", "CONTENT_MISMATCH")])
+def test_authority_rows_never_speak_of_court_judgments(text, noun, status, basis):
+    doc = document(text)
+    citation = extract_from_text(text)[0]
+    verdict = {"citation_id": citation.citation_id, "type": str(citation.type), "status": status,
+               "official_record": {"id": "5"} if status == "CONTRADICTED" else None}
+    result = asyncio.run(verify_argument_validity(doc, [citation], [verdict], [], external_ai_policy=ExternalAIPolicy.LOCAL_ONLY))
+    assert [r.basis for r in result.rows] == [basis]
+    shown = " ".join([json.dumps(r.to_dict(), ensure_ascii=False) for r in result.rows] + [f.title for f in result.findings])
+    assert noun in shown
+    for wrong in ("판례", "판결", "대법원", "사건번호", "CONFIRMED_NONEXISTENT"):
+        assert wrong not in shown, (wrong, shown)
+
+
+def test_court_case_rows_keep_their_wording():
+    text = "대법원 2099. 1. 15. 선고 2019다99999 판결을 근거로 든다."
+    doc, citation = document(text), extract_from_text(text)[0]
+    verdict = {"citation_id": citation.citation_id, "type": "CASE", "status": "NOT_FOUND"}
+    result = asyncio.run(verify_argument_validity(doc, [citation], [verdict], [], external_ai_policy=ExternalAIPolicy.LOCAL_ONLY))
+    assert "판결문 사본" in result.rows[0].recommended_counteraction
+    assert result.rows[0].actionable_guidance["official_portal_url"].startswith("https://www.scourt.go.kr")
+
+
+@pytest.mark.parametrize("code,shown", [("ADMIN_APPEAL", "재결례·결정례"), ("INTERPRETATION", "해석례"), ("ADMIN_RULE", "행정규칙")])
+def test_report_type_column_is_korean(code, shown):
+    assert _citation_kind({"type": code}, {}) == shown
+
+
+def test_statute_shaped_admin_rule_is_labelled_as_admin_rule():
+    assert _citation_kind({"type": "STATUTE"}, {"official_record": {"rule_name": "규정"}}) == "행정규칙"
+    assert _citation_kind({"type": "STATUTE"}, {"official_record": {"law_name": "법"}}) == "법령"
+
+
+@pytest.mark.parametrize("kind,status,record,label", [
+    ("ADMIN_APPEAL", "PARTIALLY_VERIFIED", {"source_id": "1"}, "공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)"),
+    ("INTERPRETATION", "PARTIALLY_VERIFIED", {"source_id": "1"}, "공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)"),
+    ("STATUTE", "PARTIALLY_VERIFIED", {"source_id": "1", "rule_name": "규정"}, "공식 목록과 이름 일치 (내용·사건 적용은 직접 검토)"),
+    ("STATUTE", "PARTIALLY_VERIFIED", {"source_id": "1"}, "검토 완료"),
+    ("ADMIN_APPEAL", "PARTIALLY_VERIFIED", None, "검토 완료"),
+    ("ADMIN_APPEAL", "UNVERIFIED", None, "미확인 범위"),
+])
+def test_confirmed_authority_row_says_what_was_confirmed(kind, status, record, label):
+    result = module.DocumentResult("doc", "synthetic.txt", citations=[{"citation_id": "c1", "type": kind, "raw_text": "인용", "page": 1}])
+    result.engine_data["legal_verdicts"] = [{"citation_id": "c1", "type": kind, "status": status, "official_record": record}]
+    assert [i.verdict_label for i in build_document_review_items(result)] == [label]

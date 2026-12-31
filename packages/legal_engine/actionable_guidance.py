@@ -158,7 +158,36 @@ def _authority_kind(citation_type: Any) -> str:
         return "ADMIN_RULE"
     if text in ("STATUTE", "CITATIONTYPE.STATUTE"):
         return "STATUTE"
+    for name in ("ADMIN_APPEAL", "INTERPRETATION"):
+        if text in (name, f"CITATIONTYPE.{name}"):
+            return name
     return "CASE"
+
+
+def _authority_guidance(noun: str, cited: str, basis: str) -> Dict[str, Any]:
+    """재결례·결정례·해석례의 실무 안내(TK-260). 법원 판결서 열람·사본 제출 안내를 쓰지 않는다."""
+    if basis == "CONTENT_MISMATCH":
+        return {
+            "action_tier": "GENERAL", "action_type": "QUOTE_REVIEW",
+            "action_title": f"{noun} 원문 대조 및 표기 정정 안내",
+            "guidance_summary": f"{cited}의 기관·일자 등이 공식 기록과 다릅니다. 원문과 대조해 정확한 표기로 정정하십시오.",
+            "draft_motion_text": None, "official_portal_url": LAW_GO_KR_URL,
+            "recommended_steps": [f"1. 국가법령정보센터(law.go.kr)에서 {noun} 원문의 기관·일자·번호 확인",
+                                  "2. 원문의 취지가 주장을 뒷받침하는지 대조"],
+        }
+    return {
+        "action_tier": "SOURCE_LIMIT_SUSPICIOUS", "action_type": "SOURCE_VERIFICATION",
+        "action_title": f"{noun} 원문 확인 안내",
+        "guidance_summary": (f"국가법령정보센터의 해당 기관 목록에서 {cited}의 기록을 확인하지 못했습니다. "
+                             "공개되지 않았거나 번호를 잘못 적었을 수 있으므로 소관 기관에서 원문을 확인하십시오."),
+        "draft_motion_text": (f"[{noun} 원문 제출 요청 안]\n"
+                              f"상대방이 원용한 {cited}: 국가법령정보센터의 해당 기관 목록에서 확인되지 않습니다.\n"
+                              "상대방은 발령 기관, 번호, 일자를 특정하고 원문 사본을 제출하여 주시기 바랍니다."),
+        "official_portal_url": LAW_GO_KR_URL,
+        "recommended_steps": ["1. 기관명·번호·일자를 다시 확인하고 국가법령정보센터(law.go.kr)에서 검색",
+                              "2. 소관 기관 누리집 확인 또는 정보공개 청구",
+                              f"3. 원문 확보 전까지 해당 {noun}를 전제로 한 판단 유보"],
+    }
 
 
 def generate_actionable_guidance(
@@ -178,6 +207,8 @@ def generate_actionable_guidance(
     is_admin_rule = kind == "ADMIN_RULE"
     is_statute = kind == "STATUTE"
     is_statute_or_admin = is_statute or is_admin_rule
+    if kind in ("ADMIN_APPEAL", "INTERPRETATION"):
+        return _authority_guidance("재결례·결정례" if kind == "ADMIN_APPEAL" else "해석례", cited_authority, basis)
 
     # 1) 확정 부존재 (Tier 1: CONFIRMED_NONEXISTENT)
     if basis == "CONFIRMED_NONEXISTENT":
