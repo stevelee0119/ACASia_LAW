@@ -90,7 +90,7 @@ index 480e3fa..d00577b 100644
      return m.start("law") + _law_name_offset(m.group("law"))
 diff --git a/packages/legal_engine/public_authority.py b/packages/legal_engine/public_authority.py
 new file mode 100644
-index 0000000..6936f2c
+index 0000000..1f4db73
 --- /dev/null
 +++ b/packages/legal_engine/public_authority.py
 @@ -0,0 +1,98 @@
@@ -141,7 +141,7 @@ index 0000000..6936f2c
 +    r"\)?\s*(?:재결|결정)?")
 +_RIGHTS = re.compile(
 +    rf"(?:국가인권위원회|인권위)\s*(?:(?P<date>{DATE})\s*(?:자\s*)?,?\s*)?(?P<no>\d{{2}}\s*진(?:정|차|인|기)?\s*\d{{1,7}}(?!\d))\s*(?:결정|권고)?")
-+_MINISTRY_NO = r"(?:(?:서면|사전|기준|적부)-(?:19|20)\d{2}-[가-힣]{2,12}-\d{1,6}|[가-힣]{2,14}(?:과|팀|담당관|센터)-\d{1,6}|[가-힣]{2,6}\d{5}-\d{1,6})(?!\d)"
++_MINISTRY_NO = r"(?:(?:서면|사전|기준|적부)-(?:19|20)\d{2}-[가-힣]{2,12}-\d{1,6}|[가-힣]{2,14}\d?(?:과|팀|단|담당관|센터)-\d{1,6}|[가-힣]{2,6}\s?\d{5}-\d{1,6})(?!\d)"
 +_REPLY = re.compile(
 +    rf"(?P<agency>{_MINISTRY})(?:의|은|는|이|가|도)?\s*(?:행정해석|유권해석|질의회신|법령해석)?\s*[(,]?\s*(?:(?P<date>{DATE})\s*(?:자\s*)?,?\s*)?"
 +    rf"(?P<no>{_MINISTRY_NO})(?P<tail>[^.\n]{{0,30}})")
@@ -193,7 +193,7 @@ index 0000000..6936f2c
 +        out.append(head[1] + head[2].zfill(width))
 +    return out
 diff --git a/packages/legal_engine/source_review.py b/packages/legal_engine/source_review.py
-index 4cb455e..5897486 100644
+index 4cb455e..4ef1c97 100644
 --- a/packages/legal_engine/source_review.py
 +++ b/packages/legal_engine/source_review.py
 @@ -12,6 +12,7 @@ from packages.common.enums import CitationType, EvidenceGrade, FindingType, Seve
@@ -266,7 +266,7 @@ index 4cb455e..5897486 100644
      if len(matches) > 1 and citation.court:
          matches = [r for r in matches if r.get("court", "").replace(" ", "") == citation.court.replace(" ", "")]
      if len(matches) != 1 or not matches[0].get("source_id"):
-@@ -813,6 +842,68 @@ def verify_decision_source(verifier, citation):
+@@ -813,6 +842,72 @@ def verify_decision_source(verifier, citation):
      return verdict
  
  
@@ -293,8 +293,12 @@ index 4cb455e..5897486 100644
 +        return verdict
 +    target = public_authority.number_key(citation.case_number)
 +    matches = []
-+    for query in public_authority.queries(citation.case_number):
-+        response = law.search_public_authority(source, query)
++    # 해석일로 좁혀 못 찾으면 날짜 오기일 수 있으므로 날짜 없이 다시 묻는다.
++    attempts = [(q, d) for d in dict.fromkeys((citation.decision_date, None)) for q in public_authority.queries(citation.case_number)]
++    if not source.target.endswith("CgmExpc"):
++        attempts = [(q, None) for q in public_authority.queries(citation.case_number)]
++    for query, decided in attempts:
++        response = law.search_public_authority(source, query, decided)
 +        verdict.source_records.extend(response.source_records)
 +        if not response.ok or not response.complete:
 +            verdict.notes.append(response.message or "공식 목록 검색을 완료하지 못했다")
@@ -367,7 +371,7 @@ index 6c30529..2407349 100644
                  mismatches.append(("법원", citation.court, str(official["court"])))
          if citation.decision_date and official.get("decision_date"):
 diff --git a/packages/source_adapters/official_legal.py b/packages/source_adapters/official_legal.py
-index a052022..69c0504 100644
+index a052022..7025df1 100644
 --- a/packages/source_adapters/official_legal.py
 +++ b/packages/source_adapters/official_legal.py
 @@ -97,6 +97,8 @@ class OfficialLegalMixin:
@@ -379,16 +383,20 @@ index a052022..69c0504 100644
                  if container is None and isinstance(payload, dict):
                      # 응답 최상위 키의 대소문자 표기가 대상마다 다르다(AdmRulSearch 등).
                      container = next((v for k, v in payload.items() if k.lower() == root.lower()), None)
-@@ -343,10 +345,48 @@ class OfficialLegalMixin:
+@@ -343,10 +345,52 @@ class OfficialLegalMixin:
          return self._search_decision(query, "expc", **filters)
  
      def search_admin_decision(self, query):
 -        return self._search_decision(query, "decc", query=query, search=2)
 +        return self._search_decision(query, "decc", query=query, search=1)
 +
-+    def search_public_authority(self, source, number):
-+        """재결례·위원회 결정·부처 해석을 번호로 찾는다. 번호 검색은 몇 건만 돌려주므로 한 쪽만 읽는다."""
-+        response, payload = self._legal_json(number, target=source.target, query=number, search=1, display=100, page=1)
++    def search_public_authority(self, source, number, decided=None):
++        """재결례·위원회 결정·부처 해석을 번호로 찾는다. 번호 검색은 몇 건만 돌려주므로 한 쪽만 읽는다.
++
++        '법인세과-28'처럼 짧은 번호는 앞부분만 같은 기록까지 나오므로 부처 해석은 해석일로 좁힌다.
++        """
++        narrowed = {"explYd": "~".join([decided.replace("-", "")] * 2)} if decided and source.target.endswith("CgmExpc") else {}
++        response, payload = self._legal_json(number, target=source.target, query=number, search=1, display=100, page=1, **narrowed)
 +        if not response.ok:
 +            return response
 +        try:
@@ -397,7 +405,7 @@ index a052022..69c0504 100644
 +            if rows is None:
 +                rows = next((objects(v) for v in container.values() if isinstance(v, (list, dict))), [])
 +            if int(container["totalCnt"]) != len(rows):
-+                raise ValueError("Too many records for a number lookup")
++                raise ValueError("번호가 짧아 한 기록으로 좁히지 못했다")
 +            response.records = [{
 +                "source_id": str(next((v for k, v in row.items() if k.endswith("일련번호")), "")), "source_target": source.target,
 +                "case_number": re.sub(r"\s+", "", body_text(row.get(source.number_key))),
@@ -430,7 +438,7 @@ index a052022..69c0504 100644
          if response.ok:
              try:
                  response.records = [_decision(row, target) for row in response.records]
-@@ -371,7 +411,8 @@ class OfficialLegalMixin:
+@@ -371,7 +415,8 @@ class OfficialLegalMixin:
          if not response.ok:
              return response
          try:

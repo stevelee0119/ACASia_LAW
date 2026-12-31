@@ -18,7 +18,7 @@ CORE = {  # 이름: (target, 검색어, 번호 칸, 날짜 칸, 문장 틀)
     "판례(대법원)": ("prec", {"query": "해고", "curt": "대법원"}, "사건번호", "선고일자", "대법원 {d} 선고 {n} 판결"),
     "판례(하급심)": ("prec", {"query": "해고", "org": "400202"}, "사건번호", "선고일자", "{c} {d} 선고 {n} 판결"),
     "헌재 결정": ("detc", {"query": "재산권"}, "사건번호", "종국일자", "헌법재판소 {d} 선고 {n} 결정"),
-    "행정심판 재결": ("decc", {"query": "영업정지"}, "사건번호", "의결일자", "중앙행정심판위원회 {d} {n} 재결"),
+    "행정심판 재결": ("decc", {"query": "영업정지"}, "사건번호", "의결일자", "{a} {d} {n} 재결"),
     "법제처 해석례": ("expc", {"query": "건축"}, "안건번호", "회신일자", "법제처 {d} 회신 {n} 해석례"),
     "행정규칙": ("admrul", {"query": "징계"}, "발령번호", "발령일자", "「{t}」 제2조"),
 }
@@ -58,6 +58,7 @@ def main():
     parser.add_argument("--code", type=Path, default=Path("."))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--each", type=int, default=3)
+    parser.add_argument("--only", default="", help="쉼표로 나눈 이름만 잰다")
     parser.add_argument("--no-others", action="store_true")
     parser.add_argument("--wider", action="store_true", help="새 조회 대상과 숫자가 든 법령명도 실재·가공으로 잰다")
     parser.add_argument("--probe", action="store_true", help="번호로 바로 찾을 수 있는지와 재결례 본문 꼴만 잰다")
@@ -88,6 +89,7 @@ def main():
                 "판정": [v["status"] for v in result.data["verdicts"]],
                 "메모": [(v.get("notes") or [""])[-1][:120] for v in result.data["verdicts"]],
                 "지적": [f"{f.severity}/{f.status}/{f.title[:60]}" for f in result.findings],
+                "지적 내용": [f.detail[:160] for f in result.findings],
                 "초": round(time.monotonic() - started, 1)}
 
     def day(value):
@@ -107,7 +109,7 @@ def main():
         rows = [r for r in rows if re.search(r"\d$", str(r[number_key]).strip())] if target.endswith(("Decc", "Expc", "nhrck")) else rows
         for row in rows[:args.each]:
             fill = {"n": re.split(r"[,(]", str(row[number_key]))[0].strip(), "d": day(row[date_key]),
-                    "c": row.get("법원명") or "", "t": row.get("행정규칙명") or ""}
+                    "c": row.get("법원명") or "", "a": row.get("재결청") or "", "t": row.get("행정규칙명") or ""}
             out["실재"].append(judge(form.format(**fill)))
             out["가공"].append(judge(form.format(**{**fill, "n": fake(fill["n"]), "t": "없는업무 " + fill["t"]})))
         return name, out
@@ -176,8 +178,8 @@ def main():
         return
 
     with ThreadPoolExecutor(3) as pool:
-        report = {"공식 확인 경로": dict(pool.map(core, {**CORE, **(WIDER if args.wider else {})}.items())),
-                  "숫자가 든 법령명": list(pool.map(judge, [f"「{n}」 제2조" for n in NUMBERED_LAWS])),
+        report = {"공식 확인 경로": dict(pool.map(core, [x for x in {**CORE, **(WIDER if args.wider else {})}.items() if not args.only or x[0] in args.only.split(",")])),
+                  "숫자가 든 법령명": list(pool.map(judge, [f"「{n}」 제2조" for n in NUMBERED_LAWS if not args.only])),
                   "조회하지 않는 자료": {} if args.no_others else dict(pool.map(other, OTHERS.items()))}
     report = mask_oc(report)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
