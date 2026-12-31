@@ -161,7 +161,7 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.run:
-        run(args.run.resolve(, args.documents), args.out)
+        run(args.run.resolve(), args.out, args.documents)
     if args.references:
         references(args.references.split(","), args.out)
     if args.probe_decisions:
