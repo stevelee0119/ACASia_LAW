@@ -19,7 +19,7 @@ from packages.document_engine.reading_text import (QUOTE_SPAN_RE, build_reading_
                                                     iter_sentence_bounds, join_separator, sentence_bounds)
 
 from . import public_authority
-from .normalize import (canonical_case_number, canonical_date, canonical_law_name as _raw_canonical_law_name,
+from .normalize import (canonical_case_number, case_code_meaning, canonical_date, canonical_law_name as _raw_canonical_law_name,
                         law_name_suffix)
 
 # 법령명 정규화 결과 캐시 (문서 내 반복 인용 시 수십 개 정규식 재컴파일/탐색 방지, TK-72)
@@ -42,7 +42,7 @@ KIND_RE = r"(?:전원합의체\s*)?(?:판결|결정|명령|선고|자)"
 
 # 대법원 2024. 1. 15. 선고 2023도12345 판결
 FULL_CASE_RE = re.compile(
-    rf"(?P<court>{COURT_RE}|(?<![가-힣])대[판결])(?:\s*(?P<particle>은|는|도|이|가|의))?\s*"
+    rf"(?P<court>{COURT_RE}|(?<![가-힣])대[판결](?:\s*\(전합\))?)(?:\s*(?P<particle>은|는|도|이|가|의))?\s*"
     rf"(?P<date>{DATE_RE})\s*"
     rf"(?:(?:선고|자)\s*)?(?P<comma>,\s*)?"
     rf"(?P<case_no>{CASE_NO_RE})"
@@ -249,12 +249,12 @@ DATED_INTERPRETATION_RE = re.compile(
 )
 INTERPRETATION_FULL_RE = re.compile(
     rf"(?P<authority>법제처)\s*(?:(?P<date>{DATE_RE})\s*)?(?:회신\s*)?"
-    r"(?P<no>\d{2}\s*-\s*\d{4})(?!\d)\s*(?:해석례|법령해석례)?"
+    r"(?P<no>\d{2}\s*-\s*\d{4})(?!\d|\s*-\s*\d)\s*(?:해석례|법령해석례)?"
 )
 ADMIN_APPEAL_RE = re.compile(
     rf"(?P<authority>중앙행정심판위원회|행정심판위원회)\s*"
     rf"(?:(?P<date>{DATE_RE})\s*)?(?:재결\s*)?"
-    r"(?P<no>\d{4}\s*-\s*\d{1,8}(?!\d))?\s*(?:재결)?"
+    r"(?P<no>\d{4}\s*-\s*\d{1,8}(?!\d|\s*년))?\s*(?:재결)?"
 )
 # 학술: 저자, 「제목」, 학술지 권(호), 연도 / DOI
 DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+\b")
@@ -682,7 +682,7 @@ def extract_from_text(
     quote_near = (lambda idx: _quote_near(text, idx)) if has_quotes else (lambda idx: None)
 
     # 번호가 있는 재결례·위원회 결정·부처 해석. 판례 사건번호로 잘못 읽히지 않도록 먼저 잡는다.
-    for kind, authority, number, decided, start, end in public_authority.find(text):
+    for kind, authority, number, decided_on, start, end, decided in public_authority.find(text):
         if overlaps(start, end):
             continue
         consumed.append((start, end))
@@ -692,8 +692,8 @@ def extract_from_text(
         citations.append(_create(
             CitationType[kind], text[start:end].strip(), document_id=document_id, block_id=block_id, page=page,
             span=(start, end), case_number=number, canonical_case_number=number, court=authority,
-            decision_date=canonical_date(decided or ""), quoted_text=quote_near(end),
-            context=text[max(0, start - 120):end + 200]))
+            decision_date=canonical_date(decided_on or ""), quoted_text=quote_near(end),
+            context=text[max(0, start - 120):end + 200], attributes={} if decided else {"undecided": True}))
     consumed.seal_pattern()
 
     # 해석례 및 행정심판: 관련 키워드가 있는 경우에만 정규식 탐색 수행 (TK-72)
@@ -753,9 +753,10 @@ def extract_from_text(
         if overlaps(m.start(), m.end()):
             continue
         case_no = m.group("case_no")
-        # 날짜 뒤의 시각·층수는 사건번호가 아니다("2020. 1. 2. 10시 30분").
-        units = "시층월일년분쪽호번" if m.group("comma") or m.group("court") in ("대판", "대결") else "시층월일년분쪽"
-        if re.search(rf"\d\s*[{units}]\s*\d", case_no):
+        # 날짜 뒤의 시각·수량은 사건번호가 아니다("2020. 1. 2. 10시 30분", "대결 2020. 1. 2. 20대 10").
+        code = re.sub(r"[\d\s]", "", case_no)
+        short = m.group("comma") or m.group("court").startswith(("대판", "대결"))
+        if code in tuple("시층월일년분쪽만건명회") or (short and case_code_meaning(code) is None):
             continue
         citations.append(
             _create(
@@ -766,7 +767,7 @@ def extract_from_text(
                 block_id=block_id,
                 page=page,
                 span=(m.start(), m.end()),
-                court=_court_name(m.group("court")),
+                court=_court_name(re.sub(r"\s*\(전합\)", "", m.group("court"))),
                 decision_date=canonical_date(m.group("date")),
                 case_number=re.sub(r"\s+", "", case_no),
                 canonical_case_number=canonical_case_number(case_no),
@@ -1367,13 +1368,14 @@ def _full_law_name(text: str, start: int, end: int):
     opened = max(text.rfind("「", max(0, end - 90), end), text.rfind("『", max(0, end - 90), end))
     if opened >= 0 and text[end - 1] in "」』" and not re.search(r"[」』\n]", text[opened + 1:end - 1]):
         inner = text[opened + 1:end - 1]
-        if start > opened + 1 and len(inner) > 40 and re.fullmatch(r"[가-힣A-Za-z· ]+", inner):
-            return canonical_law_name(inner), opened  # 이름이 길어 앞이 잘린 것
+        if start > opened + 1 and (len(inner) > 40 or re.search(r"(?:필요한|위한)\s", inner)) and re.fullmatch(r"[가-힣A-Za-z· ]+", inner):
+            # 이름이 길어 앞이 잘린 것. '…에 필요한·위한' 앞을 떼는 문장용 정리는 하지 않는다.
+            return re.sub(r"^\s*구\s+", "", inner).strip(), opened
         event = _DATED_EVENT_RE.search(text, opened + 1, end - 1)
         if not event or re.search(r"제\s*\d+\s*조", text[opened + 1:end - 1]):
             return None
         # 앞에 붙은 말이 '구'·개정 연도·목록 번호가 아니면 이름의 일부다. 떼면 다른 규칙으로 확인하게 된다.
-        before = re.sub(r"^\s*(?:\d+\)\s*)?(?:구\s+)?(?:(?:19|20)\d{2}년\s*(?:개정|제정)\s*)?", "", text[opened + 1:event.start()])
+        before = re.sub(r"^\s*(?:\d+\)\s*)?(?:이른바\s+)?(?:구\s+|\(구\)\s*)?(?:(?:(?:19|20)\d{2}년\s*)?(?:개정|제정)\s+)?", "", text[opened + 1:event.start()])
         return (before + text[event.start():end - 1]).strip(), opened
     for event in _DATED_EVENT_RE.finditer(text, max(0, start - 14), min(len(text), end)):
         if event.end() >= start and event.start() <= start:

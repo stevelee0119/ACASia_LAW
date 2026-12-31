@@ -615,6 +615,22 @@ def _law_absent(verdict, response, verifier=None):
 UNDECIDED_INFERENCE = ("AMBIGUOUS", "INCOMPLETE", "LOOKUP_FAILED", "ARTICLE_NOT_IN_CANDIDATE")
 
 
+_PRIVATE_OWNER_RE = re.compile(
+    r"(?:회사|법인|학교|대학|공단|공사|병원|은행|조합|재단|협회|센터|[가-힣]{2,6}(?:시|군|구|도|특별자치[시도]))(?:의|\s)*[「『]?\s*$")
+
+
+def _same_rule_name(written, official) -> bool:
+    """행정규칙 이름 전체를 견준다. 법령명 정리는 '…에 필요한' 앞을 떼므로 뒷부분만 같은 다른 규칙이 같아진다."""
+    left, right = (re.sub(r"[\s「」『』·ㆍ․.,]", "", str(n or "")) for n in (written, official))
+    if not left or not right or left == right:
+        return bool(left) and left == right
+    from packages.source_adapters.law_go_kr import _same_law_name
+    from .normalize import canonical_law_name
+
+    # 문장 조각이 붙은 표기는 정리해서 견주되, 공식 이름이 정리로 잘리는 경우는 뒷부분만 같은 것이라 인정하지 않는다.
+    return re.sub(r"\s", "", canonical_law_name(official)) == re.sub(r"\s", "", official) and _same_law_name(written, official)
+
+
 def _admin_rule_lookup(verdict, verifier) -> bool:
     """법령 목록에 없는 규칙·규정·지침을 행정규칙 목록에서 찾는다. 결론을 냈으면 True(TK-260).
 
@@ -628,7 +644,8 @@ def _admin_rule_lookup(verdict, verifier) -> bool:
         return False
     if len(re.sub(r"(?:규칙|규정|지침|훈령|예규|고시|준칙|요령)$", "", name)) <= 4:
         return False
-    from packages.source_adapters.law_go_kr import _same_law_name
+    if _PRIVATE_OWNER_RE.search((citation.context or "").split(citation.raw_text)[0][-40:]):
+        return False  # 회사·학교·지방자치단체의 규정이다. 같은 이름의 부처 훈령으로 확인하지 않는다.
 
     listed = search(citation.law_name)
     verdict.source_records.extend(listed.source_records)
@@ -640,7 +657,7 @@ def _admin_rule_lookup(verdict, verifier) -> bool:
         verdict.notes.append(listed.message or "행정규칙 공식 목록 검색을 완료하지 못했다")
         verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], listed.source_record))
         return True
-    same = [r for r in listed.records if _same_law_name(citation.law_name, r.get("rule_name"))]
+    same = [r for r in listed.records if _same_rule_name(citation.law_name, r.get("rule_name"))]
     if not same:
         return False
     agencies = sorted({r.get("agency") or "소관 미상" for r in same})
@@ -855,6 +872,17 @@ def verify_decision_source(verifier, citation):
     mismatches = verifier._compare_metadata(citation, official if interpretation else {**official, "court": citation.court})
     if not interpretation and not citation.court:
         verdict.notes.append(f"문서에 재결기관이 없다. 같은 번호의 공식 기록은 {official.get('court')} 것이다")
+    elif not interpretation and not public_authority.same_agency(citation.court, official.get("court")):
+        note = f"번호와 의결일은 같지만 공식 기록의 재결청은 {official.get('court')}이다. 문서의 기관명({citation.court})을 확인해야 한다"
+        verdict.notes.append(note)
+        ids = [r.source_record_id for r in verdict.source_records]
+        verdict.findings.append(Finding.create(
+            type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.PARTIALLY_VERIFIED, severity=Severity.INFO,
+            evidence_grade=EvidenceGrade.B, title=f"재결기관 표기 확인: {citation.raw_text}", detail=note + ".",
+            document_id=citation.document_id, block_id=citation.block_id, page=citation.page, span=citation.span,
+            engine="legal_engine", source_record_ids=ids, tags=["LEGAL", "PUBLIC_AUTHORITY"],
+            evidence=[Evidence.create(description="공식 기록의 재결청", grade=EvidenceGrade.B, excerpt=str(official.get("court")),
+                                      source_record_ids=ids)]))
     verdict.levels["metadata"] = "CONTRADICTED" if mismatches else "UNVERIFIED" if metadata_missing else "VERIFIED"
     verdict.levels["full_text"] = "VERIFIED" if detail.complete else "UNVERIFIED"
     verdict.levels["applicability"] = "REVIEW_NEEDED"
@@ -889,6 +917,10 @@ def _authority_not_found(verdict, label, *, numbered=True, nearby=""):
     ids = [r.source_record_id for r in verdict.source_records]
     verdict.notes.append(f"{label} DB에서 같은 번호를 찾지 못했다(조회 범위 내 미발견)" + (f". {nearby}" if nearby else ""))
     verdict.review["absence_scope"] = "SEARCHED_SCOPE_ONLY"
+    if citation.attributes.get("undecided"):
+        # 번호만 적혔다. 서면의 자기 사건이나 진행 중인 사건·공문일 수 있어 지적하지 않는다.
+        verdict.notes.append("결정·회신이라는 표시 없이 번호만 적혀 있어 진행 중인 사건일 수 있다. 근거로 든 것이면 원문을 확인해야 한다")
+        return
     if numbered:
         verdict.status = VerificationStatus.NOT_FOUND
         verdict.levels["existence"] = "NOT_FOUND"
@@ -934,7 +966,7 @@ def _verify_public_authority(verifier, verdict, source):
         _authority_not_found(verdict, source.label, numbered=source.numbered)
         return verdict
     same_day = [r for r in matches if r["decision_date"] == citation.decision_date]
-    if source.dated and citation.decision_date and not same_day and all(r["decision_date"] for r in matches):
+    if (source.dated or len(matches) > 1) and citation.decision_date and not same_day and all(r["decision_date"] for r in matches):
         # 부서 문서번호는 해마다 되풀이된다. 날짜가 다르면 그 회신을 찾은 것도, 틀린 것으로 확인한 것도 아니다.
         days = ", ".join(sorted({r["decision_date"] for r in matches})[:3])
         _authority_not_found(verdict, source.label, numbered=source.numbered,
@@ -1050,7 +1082,7 @@ def verify_admin_rule_source(verifier, citation):
     from packages.source_adapters.law_go_kr import _same_law_name
 
     if name:
-        matched = [r for r in response.records if _same_law_name(name, r.get("rule_name"))]
+        matched = [r for r in response.records if _same_rule_name(name, r.get("rule_name"))]
     else:
         matched = [r for r in response.records if (not agency or agency in str(r.get("agency") or ""))
                    and (not kind or kind in str(r.get("rule_kind") or ""))]
@@ -1060,7 +1092,7 @@ def verify_admin_rule_source(verifier, citation):
         retried = search(alias)
         verdict.source_records.extend(retried.source_records)
         if retried.ok and retried.complete:
-            r_matched = [r for r in retried.records if _same_law_name(alias, r.get("rule_name"))]
+            r_matched = [r for r in retried.records if _same_rule_name(alias, r.get("rule_name"))]
             r_exact = [r for r in r_matched if not number or str(r.get("number") or "").replace(" ", "") == number]
             verdict.review["law_alias"] = {
                 "written": name, "resolved": alias, "basis": attrs.get("law_alias_basis"),
