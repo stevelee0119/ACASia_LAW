@@ -348,12 +348,13 @@ class OfficialLegalMixin:
         return self._search_decision(query, "decc", query=query, search=1)
 
     def search_public_authority(self, source, number, decided=None):
-        """재결례·위원회 결정·부처 해석을 번호로 찾는다. 번호 검색은 몇 건만 돌려주므로 한 쪽만 읽는다.
+        """재결례·위원회 결정·부처 해석을 번호로(번호가 없으면 해석일로만) 찾는다. 번호 검색은 몇 건만 돌려주므로 한 쪽만 읽는다.
 
         '법인세과-28'처럼 짧은 번호는 앞부분만 같은 기록까지 나오므로 부처 해석은 해석일로 좁힌다.
         """
         narrowed = {"explYd": "~".join([decided.replace("-", "")] * 2)} if decided and source.dated else {}
-        response, payload = self._legal_json(number, target=source.target, query=number, search=1, display=100, page=1, **narrowed)
+        asked = {"query": number, "search": 1} if number else {}
+        response, payload = self._legal_json(number or decided, target=source.target, display=100, page=1, **asked, **narrowed)
         if not response.ok:
             return response
         try:

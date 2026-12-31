@@ -349,7 +349,7 @@ def test_same_number_of_another_commission_is_not_a_match(adapter, monkeypatch, 
     """번호는 위원회마다 따로 붙는다. 번호와 의결일이 모두 같으면 재결청 표기 차이로 본다(옛 기록은 처분청을 적기도 한다)."""
     serve(monkeypatch, adapter, {"decc": [DECC]}, {"decc": ("PrecService", DECC_BODY)})
     result = verifier(adapter).verify_citations(extract_from_text(text))
-    assert [v["status"] for v in result.data["verdicts"]] == [status]
+    assert [v["status"] for v in result.data["verdicts"]] == [status], result.data["verdicts"][0]["notes"]
 
 
 @pytest.mark.parametrize("years", [(2009,), (2009, 2010)])
@@ -444,3 +444,47 @@ def test_impossible_date_is_not_counted_as_an_official_lookup(adapter, monkeypat
     result = module.VerificationPipeline(registry=SourceRegistry()).run(
         "run-260", module.ProjectContext("project-260"), [module.DocumentInput("doc", "synthetic.txt", "synthetic.txt")]).documents[0]
     assert any("유권해석 미확인" in f.title for f in result.findings), [f.title for f in result.findings]
+
+
+@pytest.mark.parametrize("written,name", [
+    ("없는업무 4·16세월호참사 시험위원회 징계규칙", "없는업무 4·16세월호참사 시험위원회 징계규칙"),
+    ("구 4·16세월호참사 시험위원회 징계규칙", "4·16세월호참사 시험위원회 징계규칙"),
+    ("2020년 개정 4·16세월호참사 시험위원회 징계규칙", "4·16세월호참사 시험위원회 징계규칙"),
+    ("1) 4·16세월호참사 시험위원회 징계규칙", "4·16세월호참사 시험위원회 징계규칙")])
+def test_words_before_event_date_inside_brackets_stay_in_the_name(written, name):
+    assert [c.law_name for c in extract_from_text(f"「{written}」 제2조를 든다.")] == [name]
+
+
+@pytest.mark.parametrize("text,flagged", [
+    ("「시험기관 업무처리 지침」 제2조를 든다.", False), ("「시험기관 업무처리 지침」(시험청 훈령 제7호) 제2조를 든다.", True)])
+def test_rule_kind_is_compared_only_when_the_document_states_it(adapter, monkeypatch, text, flagged):  # noqa: F811
+    """이름이 '지침'으로 끝나도 발령 형식은 예규·훈령일 수 있다. 문서가 발령 형식을 적었을 때만 견준다."""
+    row = {"행정규칙일련번호": "9", "행정규칙명": "시험기관 업무처리 지침", "소관부처명": "시험청", "행정규칙종류": "예규", "발령번호": "7"}
+    serve(monkeypatch, adapter, {"admrul": [row]}, {"admrul": ("AdmRulService", {"행정규칙기본정보": row, "조문내용": ["제2조(목적) 내용"]})})
+    result = verifier(adapter).verify_citations(extract_from_text(text))
+    assert any("식별정보 불일치" in f.title for f in result.findings) is flagged
+
+
+@pytest.mark.parametrize("written,chosen", [("경기도행정심판위원회", "2"), ("국민권익위원회", "2"), ("중앙행정심판위원회", "1")])
+def test_same_number_listed_under_two_agencies_picks_the_written_one(adapter, monkeypatch, written, chosen):  # noqa: F811
+    """위원회를 적지 않았으면 번호의 지역 약칭(경행심)으로 고른다."""
+    rows = [{**DECC, "행정심판재결례일련번호": i, "사건번호": "경행심2020-12345", "재결청": a} for i, a in (("1", "국민권익위원회"), ("2", "경기도행정심판위원회"))]
+    serve(monkeypatch, adapter, {"decc": rows}, {"decc": ("PrecService", {**DECC_BODY, "사건번호": "경행심2020-12345", "행정심판례일련번호": chosen})})
+    result = verifier(adapter).verify_citations(extract_from_text(f"{written} 2020. 2. 3. 경행심2020-12345 재결"))
+    assert [v["status"] for v in result.data["verdicts"]] == ["PARTIALLY_VERIFIED"]
+    assert result.data["verdicts"][0]["official_record"]["source_id"] == chosen
+
+
+@pytest.mark.parametrize("official,status", [("시험해석과-1234(2020. 3. 4.)", "PARTIALLY_VERIFIED"), ("시험해석과-9999", "UNVERIFIED")])
+def test_reply_missed_by_number_search_is_sought_among_replies_of_that_day(adapter, monkeypatch, official, status):  # noqa: F811
+    """공식 번호 칸에 날짜 등이 붙어 있으면 번호 검색이 비어 돌아온다. 그날의 회신 목록에서 같은 번호를 찾는다."""
+    row = {"법령해석일련번호": "5", "안건번호": official, "안건명": "시험", "해석기관명": "국방부", "해석일자": "20200304"}
+
+    def request(url, *, params):
+        rows = [] if "query" in params else [row]
+        return httpx.Response(200, json={"CgmExpc": {"totalCnt": len(rows), "page": 1, "cgmExpc": rows}} if "ID" not in params
+                              else {"CgmExpcService": {"법령해석일련번호": "5", "회답": "회답"}})
+
+    monkeypatch.setattr(adapter, "_http_get", request)
+    result = verifier(adapter).verify_citations(extract_from_text("국방부 2020. 3. 4. 시험해석과-1234 회신"))
+    assert [v["status"] for v in result.data["verdicts"]] == [status], result.data["verdicts"][0]["notes"]

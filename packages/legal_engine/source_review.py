@@ -824,7 +824,10 @@ def verify_decision_source(verifier, citation):
         if matches:
             break
     # 재결 번호는 위원회마다 따로 붙는다. 의결일까지 같으면 재결청 표기만 다른 같은 기록으로 본다(옛 기록은 처분청을 적기도 한다).
-    others = [] if interpretation else [
+    named = [] if interpretation or not citation.court else [
+        r for r in matches if public_authority.same_agency(citation.court, r.get("court"))]
+    matches = named or matches
+    others = [] if interpretation or named else [
         r for r in matches if not public_authority.same_agency(citation.court, r.get("court"))
         and not (citation.decision_date and r.get("decision_date") == citation.decision_date)]
     matches = [r for r in matches if r not in others]
@@ -921,6 +924,12 @@ def _verify_public_authority(verifier, verdict, source):
         matches = [r for r in response.records if public_authority.same_number(target, r["case_number"])]
         if matches:
             break
+    if not matches and source.dated and citation.decision_date:
+        # 공식 번호 칸에 날짜 등이 붙어 있으면 번호 검색이 비어 돌아온다. 그날 회신이 한 쪽에 다 담기면 그 안에서 찾는다.
+        response = law.search_public_authority(source, None, citation.decision_date)
+        verdict.source_records.extend(response.source_records)
+        if response.ok and response.complete:
+            matches = [r for r in response.records if public_authority.same_number(target, r["case_number"])]
     if not matches:
         _authority_not_found(verdict, source.label, numbered=source.numbered)
         return verdict
@@ -1118,7 +1127,8 @@ def verify_admin_rule_source(verifier, citation):
     mismatches = []
     for field_name, doc_value, off_value in (
             ("발령기관", attrs.get("issuing_agency"), official.get("agency")),
-            ("규칙 종류", attrs.get("rule_kind"), official.get("rule_kind")),
+            # 이름 끝말('…지침')에서 읽은 종류는 발령 형식이 아니다. 문서가 발령 형식을 적었을 때만 견준다.
+            ("규칙 종류", kind if agency or number else None, official.get("rule_kind")),
             ("시행일", attrs.get("effective_date"), official.get("effective_from"))):
         if doc_value and off_value and str(doc_value).replace(" ", "") not in str(off_value).replace(" ", ""):
             mismatches.append((field_name, doc_value, off_value))

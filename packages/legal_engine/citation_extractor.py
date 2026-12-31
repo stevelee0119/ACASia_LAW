@@ -1372,7 +1372,9 @@ def _full_law_name(text: str, start: int, end: int):
         event = _DATED_EVENT_RE.search(text, opened + 1, end - 1)
         if not event or re.search(r"제\s*\d+\s*조", text[opened + 1:end - 1]):
             return None
-        return text[event.start():end - 1].strip(), opened
+        # 앞에 붙은 말이 '구'·개정 연도·목록 번호가 아니면 이름의 일부다. 떼면 다른 규칙으로 확인하게 된다.
+        before = re.sub(r"^\s*(?:\d+\)\s*)?(?:구\s+)?(?:(?:19|20)\d{2}년\s*(?:개정|제정)\s*)?", "", text[opened + 1:event.start()])
+        return (before + text[event.start():end - 1]).strip(), opened
     for event in _DATED_EVENT_RE.finditer(text, max(0, start - 14), min(len(text), end)):
         if event.end() >= start and event.start() <= start:
             return text[event.start():end].strip(), event.start()
