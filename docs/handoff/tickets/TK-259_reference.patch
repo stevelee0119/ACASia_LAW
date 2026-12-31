@@ -1,5 +1,5 @@
 diff --git a/apps/web/static/app.js b/apps/web/static/app.js
-index c66b226..7c68109 100644
+index c66b226..fe827e3 100644
 --- a/apps/web/static/app.js
 +++ b/apps/web/static/app.js
 @@ -3645,6 +3645,16 @@ function renderFindings() {
@@ -11,7 +11,7 @@ index c66b226..7c68109 100644
 +      const linkage = d.engine_data?.linkage_lines || [];
 +      if (linkage.length) {
 +        const box = node("details", null, "detail-section");
-+        box.append(node("summary", `${d.filename}: 조문 관계 검토(국가법령정보)`), node("p", "참고 정보이며 판정에 쓰지 않습니다."));
++        box.append(node("summary", `${d.filename}: 조문 관계 검토(국가법령정보)`), node("p", "참고 정보이며 이 내용만으로 지적을 만들지 않습니다."));
 +        for (const line of linkage) box.append(node("p", line.trim()));
 +        refContainer.append(box);
 +      }
@@ -21,7 +21,7 @@ index c66b226..7c68109 100644
        if (!related) continue;
 diff --git a/packages/legal_engine/linkage_lines.py b/packages/legal_engine/linkage_lines.py
 new file mode 100644
-index 0000000..3ef8dd7
+index 0000000..cc53098
 --- /dev/null
 +++ b/packages/legal_engine/linkage_lines.py
 @@ -0,0 +1,45 @@
@@ -68,11 +68,11 @@ index 0000000..3ef8dd7
 +    for doc in documents:
 +        lines = linkage_lines(doc.engine_data.get("precedent_provision"), doc.engine_data.get("linked_authorities"))
 +        if lines:
-+            out += [f"{doc.filename}: {HEADING} / 참고 정보(판정에 쓰지 않음)", *lines]
++            out += [f"{doc.filename}: {HEADING} / 참고 정보(이 내용만으로 지적을 만들지 않음)", *lines]
 +    return out
 diff --git a/packages/legal_engine/linked_authorities.py b/packages/legal_engine/linked_authorities.py
 new file mode 100644
-index 0000000..990939a
+index 0000000..2e1d03e
 --- /dev/null
 +++ b/packages/legal_engine/linked_authorities.py
 @@ -0,0 +1,170 @@
@@ -97,7 +97,7 @@ index 0000000..990939a
 +from .related_authorities import article_label
 +
 +MAX_ARTICLES = 2
-+MAX_VERSIONS = 4
++MAX_VERSIONS = 3
 +MAX_SHOWN = 3
 +MAX_CANDIDATES = MAX_SHOWN + 2   # 원문 법원명 확인에서 떨어질 것을 감안한 여유
 +MAX_HOLDING = 150
@@ -437,10 +437,19 @@ index 937fe04..18242b5 100644
      # --- 6. 문서 포렌식·전자서명 --------------------------------------------
      story.append(PageBreak())
 diff --git a/packages/source_adapters/official_legal.py b/packages/source_adapters/official_legal.py
-index a052022..f41c3fa 100644
+index a052022..7409c1e 100644
 --- a/packages/source_adapters/official_legal.py
 +++ b/packages/source_adapters/official_legal.py
-@@ -297,6 +297,52 @@ class OfficialLegalMixin:
+@@ -97,6 +97,8 @@ class OfficialLegalMixin:
+                                        response.message, sources)
+             try:
+                 container = payload.get(root)
++                if container is None and isinstance(payload, dict) and target in ("expc", "decc"):
++                    container = payload.get(root + "Search")
+                 if container is None and isinstance(payload, dict):
+                     # 응답 최상위 키의 대소문자 표기가 대상마다 다르다(AdmRulSearch 등).
+                     container = next((v for k, v in payload.items() if k.lower() == root.lower()), None)
+@@ -297,6 +299,52 @@ class OfficialLegalMixin:
                  response.status, response.message = AdapterStatus.ERROR, str(exc)
          return response
  
@@ -493,7 +502,17 @@ index a052022..f41c3fa 100644
      # -- 행정규칙(훈령·예규·고시·지침) ---------------------------------------
      # 목록: lawSearch.do?target=admrul, 본문: lawService.do?target=admrul&ID=일련번호.
      # 응답 필드 이름은 행정규칙명·행정규칙종류·발령번호·소관부처명·시행일자 등이다.
-@@ -432,3 +478,28 @@ def _rule_articles(full_text):
+@@ -346,7 +394,8 @@ class OfficialLegalMixin:
+         return self._search_decision(query, "decc", query=query, search=2)
+ 
+     def _search_decision(self, audit_query, target, **filters):
+-        response = self._legal_list(audit_query, target, target.title() + "Search", target, **filters)
++        # 실제 응답의 최상위 키는 Expc·Decc다(2026-12-31 실측). 예전 표기 ExpcSearch·DeccSearch도 읽는다.
++        response = self._legal_list(audit_query, target, target.title(), target, **filters)
+         if response.ok:
+             try:
+                 response.records = [_decision(row, target) for row in response.records]
+@@ -432,3 +481,28 @@ def _rule_articles(full_text):
          end = heads[index + 1].start() if index + 1 < len(heads) else len(full_text)
          texts[key] = full_text[head.start():end].strip()
      return articles, texts
@@ -522,10 +541,51 @@ index a052022..f41c3fa 100644
 +def _linked_article(code):
 +    digits = str(code).zfill(6)
 +    return str(int(digits[:4])) + (f"의{int(digits[4:])}" if int(digits[4:]) else "")
+diff --git a/packages/source_adapters/transport.py b/packages/source_adapters/transport.py
+index d560ccc..9424a75 100644
+--- a/packages/source_adapters/transport.py
++++ b/packages/source_adapters/transport.py
+@@ -150,6 +150,27 @@ def prepare_source_document(citation_count, *, base_seconds=120, max_seconds=900
+     return session
+ 
+ 
++@contextmanager
++def source_side_budget(seconds):
++    """보충 조회에 따로 주는 시간. 재시도 없이 이 시간 안에서만 묻고, 끝나면 본 조회의 한도·장애 기록을 되돌린다."""
++    session = _session.get()
++    if session is None:
++        with source_lookup_session(seconds, max_attempts=1) as own:
++            yield own
++        return
++    kept = (session.budget_seconds, session.spent_seconds, session.max_attempts,
++            dict(session.failures), dict(session.blocked), dict(session.blocked_until))
++    session.budget_seconds, session.spent_seconds, session.max_attempts = max(0.01, float(seconds)), 0.0, 1
++    try:
++        yield session
++    finally:
++        # 출처가 요구한 대기(429)와 권한 거절은 본 조회에서도 지킨다. 보충 조회의 시간 초과만 지운다.
++        held = {a: s for a, s in session.blocked.items() if s == AdapterStatus.RATE_LIMITED or a not in session.blocked_until}
++        until = {a: session.blocked_until[a] for a in held if a in session.blocked_until}
++        session.budget_seconds, session.spent_seconds, session.max_attempts, session.failures, blocked, blocked_until = kept
++        session.blocked, session.blocked_until = {**blocked, **held}, {**blocked_until, **until}
++
++
+ @contextmanager
+ def source_lookup_trace():
+     trace = LookupTrace()
 diff --git a/packages/verification_engine/pipeline.py b/packages/verification_engine/pipeline.py
-index b13b693..aca8bec 100644
+index b13b693..0f3f871 100644
 --- a/packages/verification_engine/pipeline.py
 +++ b/packages/verification_engine/pipeline.py
+@@ -68,7 +68,7 @@ from packages.source_adapters.legal_history import today_korea
+ from packages.llm_router import LLMRouter
+ from packages.pii_engine import PIIEngine, PseudonymStore
+ from packages.source_adapters import SourceRegistry
+-from packages.source_adapters.transport import prepare_source_document, source_lookup_session
++from packages.source_adapters.transport import prepare_source_document, source_lookup_session, source_side_budget
+ 
+ from packages.claim_engine.assertion import analyze_assertions
+ from packages.claim_engine.evidence_consistency import check_document as check_evidence_consistency
 @@ -384,6 +384,13 @@ _ESCALATION_ALLOWANCE = 4096  # 정밀 검토 단계가 붙이는 1차 판단(JS
  _QUESTION_ALLOWANCE = 4096    # 과업 문구·형식 안내·메타데이터(예산 계산용 여유, 실제 크기는 보내기 직전에 다시 잰다)
  
@@ -540,13 +600,15 @@ index b13b693..aca8bec 100644
  def _router_input_cap(router) -> int:
      from packages.llm_router.budget import budget_settings
  
-@@ -1125,6 +1132,51 @@ class VerificationPipeline:
+@@ -1125,6 +1132,54 @@ class VerificationPipeline:
                  except Exception as exc:
                      stage.error = type(exc).__name__
                      result.unverified_items.append({"kind": "precedent_change", "reason": "판례 변경 역조회 미완료"})
 +        # 판례가 적용한 시행본과 서면 기준일 시행본의 조문 대조(참고 정보). 지적·판정을 바꾸지 않는다.
-+        from packages.legal_engine.precedent_provision import review_precedent_provisions
-+        with manifest.stage("precedent_provision", [], inputs=0, unit="조문을 견준 판례", document_id=doc.document_id) as stage:
++        # 두 단계는 시간을 따로 받아, 뒤에 오는 적용 시점 검토 등의 공식 조회 한도를 쓰지 않는다.
++        from packages.legal_engine.precedent_provision import MAX_SECONDS as PROVISION_SECONDS, review_precedent_provisions
++        with manifest.stage("precedent_provision", [], inputs=0, unit="조문을 견준 판례", document_id=doc.document_id) as stage, \
++                source_side_budget(PROVISION_SECONDS):
 +            if context.profile == VerificationProfile.QUICK:
 +                stage.skip_reason = "빠른 검토에서는 판례 적용 조문을 견주지 않음"
 +            else:
@@ -565,8 +627,9 @@ index b13b693..aca8bec 100644
 +                    stage.error = type(exc).__name__
 +                    result.unverified_items.append({"kind": "precedent_provision", "reason": "판례 적용 조문 대조 미완료"})
 +        # 인용 조문에 연결된 대법원 판례·법제처 해석례(보충 자료). 지적·판정을 바꾸지 않는다.
-+        from packages.legal_engine.linked_authorities import discover_linked_authorities
-+        with manifest.stage("linked_authorities", [], inputs=0, unit="조문 관계 조회", document_id=doc.document_id) as stage:
++        from packages.legal_engine.linked_authorities import MAX_SECONDS as LINKED_SECONDS, discover_linked_authorities
++        with manifest.stage("linked_authorities", [], inputs=0, unit="조문 관계 조회", document_id=doc.document_id) as stage, \
++                source_side_budget(LINKED_SECONDS):
 +            if context.profile == VerificationProfile.QUICK:
 +                stage.skip_reason = "빠른 검토에서는 조문에 연결된 판례를 찾지 않음"
 +            else:
@@ -592,7 +655,7 @@ index b13b693..aca8bec 100644
          # 법령 적용 시점(행위시법): 시행 버전이 둘 이상인 조문에 대한 주장을 버전별로 대조한다(v4 P3)
          with manifest.stage("temporal_review", result.findings, inputs=0, unit="검토한 조문 주장", document_id=document.document_id) as stage:
              found = self._temporal_reviews(doc, citations, context)
-@@ -2021,6 +2073,23 @@ class VerificationPipeline:
+@@ -2021,6 +2076,23 @@ class VerificationPipeline:
                  "opinion_sections에 적힌 반대의견·별개의견 구간의 문장은 판결의 판시가 아니므로 문서 주장을 "
                  "지지하는 근거로 인용하지 말라."
              )
@@ -616,7 +679,7 @@ index b13b693..aca8bec 100644
              # 보내기 직전 실제 요청 크기를 다시 잰다(가림으로 길어진 경우 등). 넘으면 부르지 않는다(TK-141).
              _cascade_extra = {"attested_tokens": attested_tokens} if attested_tokens is not None else {}
              outcome = asyncio.run(self._sized_cascade(
-@@ -2149,6 +2218,7 @@ class VerificationPipeline:
+@@ -2149,6 +2221,7 @@ class VerificationPipeline:
                  "source_truncated": pack["coverage_status"] != "FULL",
                  "evidence_pack": _pack_summary(pack, projected) | {"sent_sha256": pack_hash},
                  "input_budget": budget_note,

@@ -55,9 +55,11 @@ jobs:
         run: |
           cp -r . "$RUNNER_TEMP/reference"
           git -C "$RUNNER_TEMP/reference" apply docs/handoff/tickets/TK-259_reference.patch
+          export LV_SOURCE_LOOKUP_BUDGET_SECONDS=600   # 기준·참고 구현의 차이만 보려고 조회 한도 부족을 없앤다
+          DOCS=HO-06.pdf,TC-01.pdf,SD-02.pdf
           export LV_DATA_DIR="$RUNNER_TEMP/base-data"; mkdir -p "$LV_DATA_DIR" "$RUNNER_TEMP/reference-data"
-          python scripts/measure_tk259_flow.py --run . --out flow-base.json & BASE=$!
-          LV_DATA_DIR="$RUNNER_TEMP/reference-data" python scripts/measure_tk259_flow.py --run "$RUNNER_TEMP/reference" --out flow-reference.json & NEW=$!
+          python scripts/measure_tk259_flow.py --run . --out flow-base.json --documents $DOCS & BASE=$!
+          LV_DATA_DIR="$RUNNER_TEMP/reference-data" python scripts/measure_tk259_flow.py --run "$RUNNER_TEMP/reference" --out flow-reference.json --documents $DOCS & NEW=$!
           python scripts/measure_tk259_flow.py --probe-decisions --out decisions.json & PROBE=$!
           wait $BASE; wait $NEW; wait $PROBE
           python scripts/measure_tk259_flow.py --compare flow-base.json flow-reference.json | tee law-linkage.md

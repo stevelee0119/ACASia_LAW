@@ -427,3 +427,87 @@ index 0000000..3df2fc0
 +    got = a.case_provisions("1")
 +    assert got.status == status and len(got.records or []) == n
 +    if n: assert got.records[0]["article"] == "7의2" and got.records[0]["needs_check"] is False and got.records[0]["from_reference"]
+diff --git a/tests/test_tk259_source_side_budget.py b/tests/test_tk259_source_side_budget.py
+new file mode 100644
+index 0000000..a138cc4
+--- /dev/null
++++ b/tests/test_tk259_source_side_budget.py
+@@ -0,0 +1,78 @@
++"""TK-259 보충 조회의 시간 분리와 해석례·재결례 실제 응답 꼴. 번호·기관·문구는 합성이다."""
++import httpx
++import pytest
++
++from packages.common.enums import AdapterStatus
++from packages.source_adapters import transport
++from packages.source_adapters.law_go_kr import LawGoKrAdapter
++
++
++def row(target):
++    if target == "expc":
++        return {"법령해석례일련번호": "300", "안건번호": "99-0001", "안건명": "합성 해석", "회신기관명": "법제처", "회신일자": "2020.02.03"}
++    return {"행정심판재결례일련번호": "400", "사건번호": "2099-12345", "사건명": "합성 재결", "재결청": "합성위원회", "의결일자": "2020.02.03"}
++
++
++@pytest.mark.parametrize("target,root", [("expc", "Expc"), ("decc", "Decc"), ("expc", "ExpcSearch"), ("decc", "DeccSearch")])
++def test_real_and_old_list_roots_are_read(monkeypatch, target, root):
++    adapter = LawGoKrAdapter()
++    monkeypatch.setattr(adapter, "status", lambda: AdapterStatus.READY)
++    monkeypatch.setattr(adapter, "_http_get", lambda url, *, params: httpx.Response(
++        200, json={root: {"totalCnt": "1", "page": "1", "resultCode": "00", target: row(target)}}))
++    got = (adapter.search_interpretation if target == "expc" else adapter.search_admin_decision)("99-0001")
++    assert got.ok and got.complete and got.records[0]["decision_date"] == "2020-02-03"
++
++
++def test_an_unrelated_list_root_is_still_an_error(monkeypatch):
++    adapter = LawGoKrAdapter()
++    monkeypatch.setattr(adapter, "status", lambda: AdapterStatus.READY)
++    monkeypatch.setattr(adapter, "_http_get", lambda url, *, params: httpx.Response(
++        200, json={"PrecSearch": {"totalCnt": "1", "page": "1", "expc": row("expc")}}))
++    assert not adapter.search_interpretation("99-0001").ok
++
++
++def test_side_budget_does_not_touch_the_main_budget():
++    with transport.source_lookup_session(100, max_attempts=3) as session:
++        session.spent_seconds = 30
++        with transport.source_side_budget(20) as side:
++            assert side.remaining() == 20 and side.max_attempts == 1
++            side.spent_seconds += 18
++            side.failures["law"] = 2
++            side.blocked["law"], side.blocked_until["law"] = AdapterStatus.TIMEOUT, 9e9
++            side.blocked["other"], side.blocked_until["other"] = AdapterStatus.RATE_LIMITED, 9e9
++        assert session.remaining() == 70 and session.max_attempts == 3
++        assert "law" not in session.blocked and not session.failures.get("law")
++        assert session.blocked["other"] == AdapterStatus.RATE_LIMITED     # 출처가 요구한 대기는 지킨다
++
++
++def test_side_budget_is_restored_after_an_error_and_works_without_a_session():
++    with transport.source_lookup_session(100) as session:
++        with pytest.raises(ValueError):
++            with transport.source_side_budget(20):
++                raise ValueError
++        assert session.remaining() == 100
++    with transport.source_side_budget(5) as side:
++        assert side.remaining() == 5
++
++
++def test_pipeline_gives_each_new_stage_its_own_budget(monkeypatch, tmp_path):
++    from packages.audit_engine import AuditChain
++    from packages.common.storage import sha256_file
++    from packages.legal_engine import linked_authorities, precedent_provision
++    from packages.verification_engine import DocumentInput, ProjectContext, VerificationPipeline
++    seen, before = [], []
++
++    def stage(*args, **kwargs):
++        session = transport._session.get()
++        seen.append((session.remaining(), session.max_attempts))
++        session.spent_seconds += 19
++        return {"status": "NO_TARGET", "looked_up": 0, "items": [], "articles": []}
++    monkeypatch.setattr(precedent_provision, "review_precedent_provisions", stage)
++    monkeypatch.setattr(linked_authorities, "discover_linked_authorities", stage)
++    monkeypatch.setattr(VerificationPipeline, "_temporal_reviews", lambda self, doc, citations, context: (
++        before.append(transport._session.get().remaining()), {"findings": [], "reviewed": 0, "reason": "합성"})[1])
++    path = tmp_path / "가.txt"
++    path.write_text("합성법 제7조에 따라 청구한다.", encoding="utf-8")
++    VerificationPipeline(audit=AuditChain()).run("r", ProjectContext(project_id="p"), [DocumentInput(
++        document_id="D", path=str(path), filename="가.txt", mime_type="text/plain", sha256=sha256_file(path))])
++    assert seen == [(20.0, 1), (20.0, 1)] and before[0] > 100

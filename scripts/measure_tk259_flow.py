@@ -26,7 +26,7 @@ SYNTHETIC = ("준비서면\n\n원고 주장의 요지\n\n1. 대법원 2013. 12. 
 VOLATILE = re.compile(r"(CIT|F|FND|DOC)_[0-9a-f]{6,}|[0-9a-f]{12,}")
 
 
-def run(code: Path, out: Path) -> None:
+def run(code: Path, out: Path, only: str = "") -> None:
     sys.path.insert(0, str(code))
     from packages.audit_engine import AuditChain
     from packages.common.storage import sha256_file
@@ -37,7 +37,7 @@ def run(code: Path, out: Path) -> None:
     synthetic.write_text(SYNTHETIC, encoding="utf-8")
     results, spent = {}, {}
     _timed(spent)
-    for path in [*(FIXTURES / d for d in DOCUMENTS), synthetic]:
+    for path in [*(FIXTURES / d for d in DOCUMENTS if not only or Path(d).name in only.split(",")), synthetic]:
         name = "synthetic" if path == synthetic else str(path.relative_to(FIXTURES))
         mime = "text/plain" if path.suffix == ".txt" else "application/pdf"
         spent.clear()
@@ -115,10 +115,17 @@ def probe_decisions(out: Path) -> None:
 
     calls = {"해석례 안건번호": ("expc", {"itmno": "130200"}), "해석례 검색어": ("expc", {"query": "저수조"}),
              "행정심판 검색어": ("decc", {"query": "영업정지", "search": 1})}
+    first = None
     for name, (target, params) in calls.items():
         with source_lookup_session(60, max_attempts=3, request_timeout=25):
             response, payload = adapter._legal_json("probe", target=target, display=2, page=1, **params)
         report[name] = {"status": str(response.status), "message": response.message, "shape": shape(payload)}
+        if target == "decc" and isinstance(payload, dict):
+            first = ((payload.get("Decc") or {}).get("decc") or [{}])[0].get("행정심판재결례일련번호")
+    if first:
+        with source_lookup_session(60, max_attempts=3, request_timeout=25):
+            response, payload = adapter._legal_json("probe", detail=True, target="decc", ID=str(first))
+        report["행정심판 본문"] = {"status": str(response.status), "message": response.message, "shape": shape(payload)}
     with source_lookup_session(60, max_attempts=3, request_timeout=25):
         response, payload = adapter._legal_json("probe", detail=True, target="expc", ID="314318")
     report["해석례 본문"] = {"status": str(response.status), "message": response.message, "shape": shape(payload)}
@@ -149,11 +156,12 @@ if __name__ == "__main__":
     parser.add_argument("--run", type=Path)
     parser.add_argument("--compare", type=Path, nargs=2)
     parser.add_argument("--references")
+    parser.add_argument("--documents", default="", help="쉼표로 구분한 파일 이름. 비우면 전부")
     parser.add_argument("--probe-decisions", action="store_true")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.run:
-        run(args.run.resolve(), args.out)
+        run(args.run.resolve(, args.documents), args.out)
     if args.references:
         references(args.references.split(","), args.out)
     if args.probe_decisions:
