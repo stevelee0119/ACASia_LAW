@@ -49,7 +49,8 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        set: [dev, holdout, sealed_20261008, sealed_20261008b, sealed_20261009, sealed_20261010, sealed_20261025]
+        # sealed_20270102는 사용자가 sealed_upload/에 올린 새 세트다(2027-01-02 사용자 결정). 올라오기 전에는 건너뛴다.
+        set: [dev, holdout, sealed_20261008, sealed_20261008b, sealed_20261009, sealed_20261010, sealed_20261025, sealed_20270102]
     env:
       LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -108,6 +109,13 @@ jobs:
             echo "PRODUCT_REF=$(git rev-parse --short "$ref")" >> "$GITHUB_ENV"
           else
             echo "PRODUCT_REF=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          fi
+      - name: 세트 폴더 확인
+        if: env.SKIP != '1'
+        run: |
+          if ! python -c "import os, sys; from scripts.score_official_db import set_path; sys.exit(0 if (set_path(os.environ['SET_NAME']) / 'ground_truth.json').is_file() else 1)"; then
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            echo "$SET_NAME: 세트가 저장소에 없음(건너뜀)" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       # 실행기 한 대는 출발 주소가 하나라, 법령정보센터에 닿지 않는 실행기는 기다려도 닿지 않았다(TK-286).
       # 설치·유료 호출 전에 확인하고, 닿지 않으면 실패로 끝낸다 — 실패한 작업만 다시 돌리면 새 실행기가 잡힌다.
