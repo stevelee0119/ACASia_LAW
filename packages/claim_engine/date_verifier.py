@@ -969,6 +969,16 @@ def _is_clause_excluded(clause_text: str) -> bool:
     return False
 
 
+_SENTENCE_BREAK_RE = re.compile(r"(?<=[다음함임]\.)\s+")
+_LEADING_ORDER_RE = re.compile(r"(?:[가-힣]+(?:은|는|이|가)\s+)?(?:그\s*후|이후|그\s*뒤|뒤이어|다음에)(?![가-힣])")
+
+
+def _order_links_events(between: str) -> bool:
+    """순서를 나타내는 말이 두 사건을 실제로 잇는가. 한 문장 안이거나, 바로 다음 문장이 '그 후'로 시작할 때만 그렇다."""
+    parts = _SENTENCE_BREAK_RE.split(between)
+    return len(parts) == 1 or (len(parts) == 2 and bool(_LEADING_ORDER_RE.match(parts[1])))
+
+
 def _extract_clause_slots(block_text: str) -> List[EventSlot]:
     """블록 텍스트를 절 단위로 결정적 분리하고 각 절마다 사건 슬롯을 추출한다 (R1~R9 전면 반영)."""
     slots: List[EventSlot] = []
@@ -2060,7 +2070,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
 
                 same_day_narrative_inversion = False
                 if has_narrative_order and s1.date_obj and s2.date_obj:
-                    if s2.date_obj < s1.date_obj:
+                    if s2.date_obj < s1.date_obj and _order_links_events(between_text):
                         _emit_temporal_inversion(
                             block_obj=block,
                             heading=eff_h,
@@ -2078,6 +2088,8 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                             },
                         )
                         continue
+                    elif s2.date_obj < s1.date_obj:
+                        pass  # 순서가 이어지지 않는 두 사건은 아래의 법률상 선후 관계로만 본다
                     elif (
                         s2.date_obj == s1.date_obj
                         and s1.time_min is not None

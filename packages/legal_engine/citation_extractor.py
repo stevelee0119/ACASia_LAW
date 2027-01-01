@@ -10,7 +10,7 @@ import re
 from array import array
 from dataclasses import fields, make_dataclass
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from packages.common.enums import CitationType
 from packages.common.schemas import Citation, NormalizedDocument, new_id
@@ -98,11 +98,12 @@ def _law_prefix_start(prefix: str) -> Optional[int]:
     return match.start() if match else None
 
 
-def _law_matches(text: str):
+def _law_matches(text: str, breaks: Sequence[int] = ()):
     """필수 조 위치에서 원래 이름 문법을 확인하고 원래 Match를 반환한다.
 
     이름 밖 공백/부칙은 길이를 제한하지 않는다. 문법상 가능한 이름 구간만
     캐시하므로 인용문 뒤 일반 문장을 시작점마다 반복 탐색하지 않는다.
+    breaks는 제목 문단이 끝나고 본문이 시작하는 위치다. 법령명은 이 경계를 넘지 않는다.
     """
     previous_end = 0
     for article in _LAW_ARTICLE_ANCHOR_RE.finditer(text):
@@ -116,6 +117,9 @@ def _law_matches(text: str):
             while name_end > previous_end and text[name_end - 1].isspace():
                 name_end -= 1
         begin = max(previous_end, name_end - _LAW_NAME_MAX_LENGTH)
+        at = bisect.bisect_right(breaks, name_end) if breaks else 0
+        if at:
+            begin = max(begin, breaks[at - 1])
         offset = _law_prefix_start(text[begin:name_end])
         if offset is None:
             continue
@@ -669,7 +673,7 @@ def _resolve_kind_only_rule(text, m, kind, bracket_index, alias_defs, citations,
 
 def extract_from_text(
     text: str, *, document_id: Optional[str] = None, block_id: Optional[str] = None, page: Optional[int] = None,
-    _create=None, _select=None, _collection=None
+    _create=None, _select=None, _collection=None, _breaks: Sequence[int] = ()
 ) -> List[Citation]:
     # TK-07: 줄바꿈으로 갈라진 법령 인용을 공백으로 결합 (길이 불변)
     text = _join_hard_wrapped_citations(text)
@@ -839,7 +843,7 @@ def extract_from_text(
     admin_bracket_index = None
     alias_defs: Dict[str, List[Tuple[int, str, str]]] = {}
     if "조" in text:
-        for m in _law_matches(text):
+        for m in _law_matches(text, _breaks):
             if overlaps(m.start(), m.end()):
                 continue
             raw_law = m.group("law")
@@ -1606,6 +1610,21 @@ class _CitationBatch:
                 for citation in citations]
 
 
+def _heading_ends(reading) -> List[int]:
+    """여러 문단이 합쳐진 블록에서 제목 바로 다음 문단이 시작하는 본문 위치."""
+    from packages.claim_engine.chronology import is_heading, paragraph_spans
+
+    out: List[int] = []
+    for segment in reading.segments:
+        lines = (segment.block.attributes or {}).get("lines")
+        if not lines:
+            continue
+        part = reading.text[segment.start:segment.end]
+        spans = paragraph_spans(part, lines)
+        out += [segment.start + after[0] for before, after in zip(spans, spans[1:]) if is_heading(part[before[0]:before[1]])]
+    return out
+
+
 def extract_citations(doc: NormalizedDocument) -> List[Citation]:
     """본문(표시 텍스트·스캔본 OCR)에서 인용을 추출한다. 숨은 레이어는 적대적 콘텐츠로 별도 처리한다.
 
@@ -1647,7 +1666,7 @@ def extract_citations(doc: NormalizedDocument) -> List[Citation]:
         return retained
 
     for citation in extract_from_text(reading.text, document_id=doc.document_id, _create=batch.create,
-                                      _select=select_body, _collection=batch.body):
+                                      _select=select_body, _collection=batch.body, _breaks=_heading_ends(reading)):
         block = None
         if citation.span:
             block, offset = reading.locate(citation.span[0])

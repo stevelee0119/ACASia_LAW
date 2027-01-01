@@ -1537,6 +1537,7 @@ class LegalVerifier:
                     f"{'원칙적 ' if principled else ''}{conflict['holding_direction']}으로 판단했는데, 서면은 반대로 단정한다."
                     + (" '원칙적' 판단이므로 예외 사정은 사람이 확인한다." if principled else "")
                     + ("" if conflict.get("strong", True) else
+                       " 서면은 단정하지 않고 가능성으로 적었으므로 취지가 정말 다른지 사람이 확인한다." if conflict.get("hedged") else
                        f" 서면 문장('{conflict['clause'][:60]}')과 쟁점의 대응이 약해(유사도 {conflict['issue_similarity']:.2f}) "
                        "같은 쟁점인지 사람이 확인한다."),
                     conflict["issue"], {"direction": conflict,

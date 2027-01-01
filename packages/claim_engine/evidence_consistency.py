@@ -2075,6 +2075,10 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
     _OPP_QUOTE_CLAIM_RE = re.compile(
         r"(?:피고|원고|상대방|피신청인|채무자)(?:는|은|가|이|측은)\s+[^.!?\n]{0,80}?(?:라고|다고|라며|다며)\s*(?:주장|진술|항변|번복|변소)(?:하|합|했|하였)"
     )
+    # '…라고 볼 수 없다', '…다고 보았다'는 판단을 적은 말이지 눈으로 본 것이 아니다(판결 이유를 옮긴 문장).
+    _JUDGMENT_RE = re.compile(r"(?:다|라)고(?:는|도)?\s*(?:볼\s*수\s*(?:는\s*|도\s*)?없|보지\s*(?:않|못)|보았|봤)")
+    # 쟁점 비교표에서 '갑 측 진술: …'으로 시작하는 칸은 남의 말을 옮긴 것이라 작성자의 단정이 아니다.
+    _POSITION_CELL_RE = re.compile(r"\|[^|:\n]{1,30}(?:진술|주장|입장|의견|답변|공소사실)\s*:[^|\n]*\Z")
     prev_limit_idx = -10
     prev_limit_shown = ""
     sent_idx = 0
@@ -2083,14 +2087,15 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
         sent_stripped = sentence.strip()
         # 발췌는 원래 줄 글자를 띄어 이어 붙인다(읽기 본문은 줄바꿈 자리를 붙여 쓴다).
         shown = " ".join(b.text.strip() for b in reading.blocks_between(start, end)) or sent_stripped
-        has_limit = bool(LIMITATION_RE.search(sentence) or _ABSENCE_PREMISE_RE.search(sentence))
+        sensed = _JUDGMENT_RE.sub(" ", sentence)
+        has_limit = bool(LIMITATION_RE.search(sensed) or _ABSENCE_PREMISE_RE.search(sentence))
         has_affirmative_cert = any(
             not _CERT_RESERVED_TAIL_RE.search(sentence[m.end():])
             for m in CERTAINTY_RE.finditer(sentence)
         )
         has_affirmative_perc = any(
-            not _PERC_RESERVED_TAIL_RE.search(sentence[m.end():])
-            for m in _PERC_RE.finditer(sentence)
+            not _PERC_RESERVED_TAIL_RE.search(sensed[m.end():])
+            for m in _PERC_RE.finditer(sensed)
         )
         has_cert_or_perc = has_affirmative_cert or has_affirmative_perc
         is_self_subject = bool(_my_party_lead_re and _my_party_lead_re.search(sent_stripped))
@@ -2154,6 +2159,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
             (statement_start is None or start >= statement_start)
             and _INNER_STATE_RE.search(sentence)
             and not _ATTR_QUOTE_RE.search(sentence)
+            and not _POSITION_CELL_RE.search(text[max(0, start - 600):start + _INNER_STATE_RE.search(sentence).start()])
         ):
             inner_kind = (
                 FindingType.OVERCLAIM

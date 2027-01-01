@@ -140,7 +140,7 @@ def is_heading(text: str) -> bool:
     return len(stripped) <= 120 and bool(_NUMBERED_RE.match(stripped) and _TRAILING_DATE_RE.search(stripped))
 
 
-def _paragraph_spans(text: str, lines: object) -> List[Tuple[int, int]]:
+def paragraph_spans(text: str, lines: object) -> List[Tuple[int, int]]:
     """파서가 여러 문단을 한 블록으로 합쳤으면 원래 문단 경계로 되돌린다.
 
     좌표가 있는 줄(PDF)은 눈에 보이는 줄일 뿐 문단이 아니므로 나누지 않는다.
@@ -163,7 +163,7 @@ def _paragraph_spans(text: str, lines: object) -> List[Tuple[int, int]]:
 
 def narrative_units(text: str, lines: object = None) -> Iterator[List[Tuple[str, int, int]]]:
     """블록을 (문장, 시작, 끝) 묶음으로 나눈다. 묶음 하나가 원래 문단 하나다."""
-    for begin, finish in _paragraph_spans(text, lines):
+    for begin, finish in paragraph_spans(text, lines):
         unit, cursor = [], begin
         for sentence in sentences(text[begin:finish]):
             # '(…하였다.) 같은 날 …'처럼 괄호 문장이 앞에 붙으면 떼어 낸다.

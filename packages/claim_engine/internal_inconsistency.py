@@ -245,6 +245,16 @@ EVENT_PREDICATE_MAP = {
     "해제": re.compile(r"(?:해제(?:하|했|하였|한|하고|하여|되었|된|되))"),
 }
 
+_EVENT_OWNER_RE = re.compile(r"(?P<noun>[가-힣]{2,}?)(?P<josa>이|가)?\s*(?=발생)")
+
+
+def _happens_to(clause: str, kind: str, predicate: "re.Pattern") -> bool:
+    """술어가 그 사건의 것인가. '집중호우 발생 이후 사고 수습'의 '발생'은 사고의 것이 아니다."""
+    others = [(m.end(), m.end() + 2) for m in _EVENT_OWNER_RE.finditer(clause)
+              if not m.group("noun").endswith(kind) and (m.group("josa") or not re.match(r"발생(?:하|했|한)", clause[m.end():]))]
+    return any(not any(start <= m.start() < end for start, end in others) for m in predicate.finditer(clause))
+
+
 # Y6, Q1, QQ1: 수량 속성 정규식 - 단위는 구조로 추출 (메모 129 준수, 닫힌 단위 목록 열거 금지, 과·와·도·만 허용)
 _QUANTITY_RE = re.compile(
     r"(?P<num>\d+(?:,\d{3})*|\d+(?:\.\d+)?)\s*"
@@ -886,7 +896,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
             if not is_cross_event_sequence:
                 for target_kind, pred_re in EVENT_PREDICATE_MAP.items():
                     target_pat = rf"(?:위|이\s*사건|본건|해당|동)?\s*(?:[가-힣]{{0,6}})?{target_kind}"
-                    if re.search(target_pat, clause) and pred_re.search(clause):
+                    if re.search(target_pat, clause) and _happens_to(clause, target_kind, pred_re):
                         # 대상 명사가 단순 부사어로만 쓰였는지 확인 (사고에 관하여/대하여 청구/지급 등 배제)
                         if re.search(rf"{target_kind}(?:에\s*관하여|에\s*대하여|에\s*따른|으로\s*인한)\s*[^,]+?(?:청구|인도|지급|이행|치료|입원|보상)", clause):
                             continue
