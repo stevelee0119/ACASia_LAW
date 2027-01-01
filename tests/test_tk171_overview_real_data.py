@@ -102,7 +102,7 @@ def test_overview_has_no_activity_timeline_or_shortcut_cards(browser):
 
 @pytest.mark.parametrize("width", [1440, 390])
 def test_review_panel_is_a_low_band_with_reason_cards(browser, width):
-    """사용자 11-14 배치안 A: 두 패널을 뺀 자리에 사람 검토 패널을 낮은 띠로 둔다(저울 그림 없음).
+    """사용자 11-14 배치안 A: 두 패널을 뺀 자리에 확인 사항 패널을 낮은 띠로 둔다(저울 그림 없음).
     넓은 화면은 제목 오른쪽에 사유 카드가 가로로, 좁은 화면은 세로로 쌓인다."""
     page, errors = _open(browser, width, 900, with_run=False)
     expect(page.locator("#templateAOverview .overview-reason-item")).to_have_count(2)

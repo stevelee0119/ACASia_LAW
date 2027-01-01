@@ -1,7 +1,7 @@
-"""검토 결정 대기(탭 머리 배지)와 실행 상태 안내(사유 보기)를 누르면 뜻과 세부 내역·대책이 보여야 한다.
+"""실행 상태 안내(사유 보기)를 누르면 뜻과 세부 내역·대책이 보여야 한다.
 
 V1.0.0 명세 1-3-5·1-3-6과 사용자 결정 D1·D2(2026-11-13)로 옛 요구(상단 카드 '확인 전 항목'·'진행 상태')를
-바꾼 단언이다(사용자 승인). 설명 대화상자의 내용 단언은 그대로 둔다.
+바꾼 단언이다(사용자 승인). 검토 결정 대기 배지는 2027-01-01 사용자 지시로 없앴다. 설명 대화상자의 내용 단언은 그대로 둔다.
 """
 import os
 from pathlib import Path
@@ -81,15 +81,6 @@ def test_pending_and_status_metrics_explain_themselves(width, height):
             expect(page.locator(".metric-explain", has_text="확인 전 항목")).to_have_count(0)
             expect(page.locator(".metric-explain", has_text="진행 상태")).to_have_count(0)
             page.locator('.tabs button[data-tab="review"]').click()
-            pending = page.locator("#reviewPendingBadge")
-            expect(pending).to_have_text("검토 결정 대기 2")
-            pending.click()
-            dialog = page.get_by_role("dialog", name="검토 결정 대기란")
-            expect(dialog).to_contain_text("검사를 하지 못했다는 뜻이 아니라")
-            expect(dialog).to_contain_text("문제가 의심되는 항목(검토 후 조치 필요): 1건")
-            expect(dialog).to_contain_text("시스템이 확인하지 못한 항목(원문 확인 필요): 1건")
-            dialog.get_by_role("button", name="닫기").first.click() if dialog.get_by_role("button", name="닫기").count() else page.keyboard.press("Escape")
-
             if width <= 700:
                 page.evaluate("window.scrollTo(0, 0)")
             line = page.locator(".run-status-line")
@@ -100,7 +91,7 @@ def test_pending_and_status_metrics_explain_themselves(width, height):
             expect(status.locator(".unverified-cause", has_text="외부 출처 연결 장애")).to_contain_text("대법원 2015모2524 결정")
             expect(status.locator(".unverified-cause", has_text="스캔 쪽의 글자를 읽지 못함")).to_contain_text("3쪽")
             expect(status.locator(".unverified-cause", has_text="적용 기준일 미입력")).to_contain_text("민법 제750조")
-            expect(status).to_contain_text("공식 원문 확인됨 · 사람 검토 필요 1건")
+            expect(status).not_to_contain_text("대법원 2011모1839 결정")  # 원문이 확인된 인용은 미확인 목록에 올리지 않는다
             expect(status).to_contain_text("semantic_scholar")
             expect(status.get_by_role("button", name="다시 검증")).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

@@ -295,7 +295,7 @@ def test_applicability_is_not_listed_as_unverified_scope():
             page.locator(".run-status-line").get_by_role("button", name="사유 보기").click()
             dialog = page.get_by_role("dialog", name="진행 상태: 일부 미확인")
             expect(dialog).to_contain_text("확인하지 못한 항목 2건")
-            expect(dialog).to_contain_text("공식 원문 확인됨 · 사람 검토 필요 2건")
+            expect(dialog).not_to_contain_text("대법원 2020두1 판결")  # 원문이 확인된 인용은 미확인 목록에 올리지 않는다
         finally:
             browser.close()
 
