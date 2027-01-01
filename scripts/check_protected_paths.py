@@ -30,6 +30,7 @@ PROTECTED = (
     "scripts/check_protected_paths.py", "scripts/ci_base_ref.py", "scripts/ci_failed_tests.py", "scripts/retired_compare.py", "scripts/check_train_phrase_overlap.py", "scripts/precheck_pr.py",
     "docs/scorecards/**", ".github/workflows/score-gate.yml", ".github/workflows/ci.yml",
     ".github/workflows/codeql-pr.yml", "scripts/codeql_pr_diff.py",
+    ".github/workflows/official-db-score.yml", "scripts/score_official_db.py",
     "docs/AGENT_ROLES.md", "AGENTS.md", "CLAUDE.md", ".github/CODEOWNERS",
 )
 APPROVALS = "docs/scorecards/approved_protected_changes.json"
