@@ -609,7 +609,7 @@ _SAFE_DIAGNOSTIC_KEYS: frozenset[str] = frozenset({
     "document_filename", "metadata_ai_hint", "document_sample_text", "document_coverage",
     "total_chars", "inspected_chars", "sampling_mode", "is_full_coverage",
     "omitted_chars", "char_limit", "quote_masked_chars", "scope",
-    "requested_chars", "model_executed",
+    "requested_chars", "model_executed", "segment_index", "segment_count",
     "untrusted_references", "reference_sources", "system_instructions",
     "jurisdiction", "reference_date", "reference_date_status",
     "source_id", "title", "text", "page", "claim_id", "claim_text",

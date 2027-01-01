@@ -39,12 +39,13 @@ _REVIEW_CONTEXT = _object({
 })
 _COVERAGE = _object({
     "total_chars": int, "inspected_chars": int,
-    "sampling_mode": _Literal(("full_text", "head_middle_tail")),
+    "sampling_mode": _Literal(("full_text", "segment")),
     "is_full_coverage": bool, "omitted_chars": int, "char_limit": int,
     "quote_masked_chars": int,
     "scope": _Literal(("BODY_WITH_QUOTES_AND_INSTRUCTIONS_EXCLUDED",)),
     "requested_chars": int, "model_executed": bool,
-})
+    "segment_index": int, "segment_count": int,  # 긴 서면을 나눈 구간일 때만(TK-272)
+}, optional=("segment_index", "segment_count"))
 _REFERENCE = _object({"source_id": str, "title": str, "text": str, "page": (int, type(None))})
 _CLAIM_REFERENCE = _object({"source_id": str, "text": str, "page": int}, optional=("source_id", "page"))
 _ARGUMENT_ITEM = _object({

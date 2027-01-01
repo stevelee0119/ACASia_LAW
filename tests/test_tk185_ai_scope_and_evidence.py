@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 from packages.common.schemas import Block, NormalizedDocument, Page
@@ -107,14 +108,22 @@ def test_scope_disagreement_and_heuristic_only_preserved_across_detector_and_sco
     assert axis["coverage"]["sampling_mode"] == "full_text"
 
 
-def test_partial_sampling_coverage_preserved_end_to_end(monkeypatch):
+class _FirstSegmentUnanswered(_FakeRouter):
+    async def consult_all(self, role, request, **kwargs):
+        if json.loads(request.user)["document_coverage"]["segment_index"] == 1:
+            return []
+        return await super().consult_all(role, request, **kwargs)
+
+
+def test_partial_coverage_preserved_end_to_end(monkeypatch):
     long_text = (_sample_prose() + " ") * 40
     doc = _doc(long_text)
     monkeypatch.setattr(
         "packages.verification_engine.ai_document_detector.get_settings",
         lambda: SimpleNamespace(authorship_max_chars=300),
     )
-    router = _FakeRouter(
+    # TK-272(2027-01-01 사용자 승인): 긴 서면은 나누어 모두 본다. 첫 구간의 답을 받지 못하면 그만큼 범위에서 뺀다.
+    router = _FirstSegmentUnanswered(
         {
             "anthropic": {"verdict": "AI_PARTIAL_GENERATION", "ai_score": 0.62, "reasons": ["일부 구간 추정"]},
             "openai": {"verdict": "AI_PARTIAL_GENERATION", "ai_score": 0.68, "reasons": ["일부 구간 추정"]},
@@ -123,11 +132,12 @@ def test_partial_sampling_coverage_preserved_end_to_end(monkeypatch):
     res = asyncio.run(detect_ai_document(doc, [], router=router))
     cov = res.signals["coverage"]
     assert cov["is_full_coverage"] is False
-    assert cov["sampling_mode"] == "head_middle_tail"
+    assert cov["sampling_mode"] == "segmented"
+    assert cov["reviewed_segments"] == cov["segment_count"] - 1
     assert cov["omitted_chars"] > 0
 
     findings = create_ai_detector_findings(doc, res)
-    assert findings[0].confidence_features["coverage"]["sampling_mode"] == "head_middle_tail"
+    assert findings[0].confidence_features["coverage"]["sampling_mode"] == "segmented"
     axis = scoring.unified_authorship(
         SimpleNamespace(document_id=doc.document_id, ai_detector_result=res.to_dict(), authorship=None)
     )
@@ -190,7 +200,7 @@ def test_control_split_uncertain_has_not_applicable_scope():
     assert res.signals["scope_disagreement"] is False
 
 
-def test_uncertain_partial_sampling_with_scope_disagreement_preserves_detail_and_features(monkeypatch):
+def test_uncertain_segmented_review_with_scope_disagreement_preserves_detail_and_features(monkeypatch):
     long_text = (_sample_prose() + " ") * 40
     doc = _doc(long_text)
     monkeypatch.setattr(
@@ -201,18 +211,20 @@ def test_uncertain_partial_sampling_with_scope_disagreement_preserves_detail_and
         {
             "anthropic": {"verdict": "AI_PARTIAL_GENERATION", "ai_score": 0.65, "reasons": ["일부 구간 추정"]},
             "openai": {"verdict": "AI_FULL_GENERATION_LIKELY", "ai_score": 0.85, "reasons": ["전체 문체 추정"]},
-            "gemini": {"verdict": "AI_FULL_GENERATION_LIKELY", "ai_score": 0.80, "reasons": ["전반적 추정"]},
+            "gemini": {"verdict": "UNCERTAIN", "ai_score": 0.5, "reasons": ["근거 부족"]},
+            "local": {"verdict": "UNCERTAIN", "ai_score": 0.4, "reasons": ["근거 부족"]},
         }
     )
     res = asyncio.run(detect_ai_document(doc, [], router=router))
     assert res.verdict == "UNCERTAIN"
-    assert res.signals["coverage"]["sampling_mode"] == "head_middle_tail"
-    assert res.signals["coverage"]["is_full_coverage"] is False
+    assert res.signals["coverage"]["sampling_mode"] == "segmented"
+    assert res.signals["coverage"]["is_full_coverage"] is True
     assert res.signals["scope_disagreement"] is True
     assert res.signals["model_scope_opinions"] == {
         "anthropic": "PART_OF_DOCUMENT",
         "openai": "WHOLE_DOCUMENT",
-        "gemini": "WHOLE_DOCUMENT",
+        "gemini": "NOT_APPLICABLE",
+        "local": "NOT_APPLICABLE",
     }
 
     findings = create_ai_detector_findings(doc, res)
@@ -222,12 +234,13 @@ def test_uncertain_partial_sampling_with_scope_disagreement_preserves_detail_and
     assert advisory.confidence_features["model_scope_opinions"] == {
         "anthropic": "PART_OF_DOCUMENT",
         "openai": "WHOLE_DOCUMENT",
-        "gemini": "WHOLE_DOCUMENT",
+        "gemini": "NOT_APPLICABLE",
+        "local": "NOT_APPLICABLE",
     }
     assert "모델 간 범위 이견" in advisory.detail
     assert "anthropic=PART_OF_DOCUMENT" in advisory.detail
     assert "openai=WHOLE_DOCUMENT" in advisory.detail
-    assert "gemini=WHOLE_DOCUMENT" in advisory.detail
+    assert "gemini=NOT_APPLICABLE" in advisory.detail
 
     axis = scoring.unified_authorship(
         SimpleNamespace(document_id=doc.document_id, ai_detector_result=res.to_dict(), authorship=None)
@@ -238,6 +251,7 @@ def test_uncertain_partial_sampling_with_scope_disagreement_preserves_detail_and
     assert axis["model_scope_opinions"] == {
         "anthropic": "PART_OF_DOCUMENT",
         "openai": "WHOLE_DOCUMENT",
-        "gemini": "WHOLE_DOCUMENT",
+        "gemini": "NOT_APPLICABLE",
+        "local": "NOT_APPLICABLE",
     }
-    assert axis["coverage"]["sampling_mode"] == "head_middle_tail"
+    assert axis["coverage"]["sampling_mode"] == "segmented"

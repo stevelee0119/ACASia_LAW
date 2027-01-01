@@ -223,14 +223,16 @@ def test_actual_ai_builder_sampling_contracts_are_valid(monkeypatch, long_sample
             return []
 
     asyncio.run(module.detect_ai_document(doc, [], router=Capture()))
-    assert len(requests) == 1
-    llm_request = requests[0]
-    assert llm_request.input_contract == "ai_document_v1"
-    assert valid_input_contract(llm_request)
-    mode = json.loads(llm_request.user)["document_coverage"]["sampling_mode"]
-    assert mode == ("head_middle_tail" if long_sample else "full_text")
-    _, sent, _ = _route(monkeypatch, llm_request)
-    assert len(sent) == 1
+    # TK-272(2027-01-01 사용자 승인): 긴 본문은 앞·중간·뒤 표본이 아니라 구간으로 나누어 모두 보낸다.
+    assert (len(requests) > 1) is long_sample
+    for llm_request in requests:
+        assert llm_request.input_contract == "ai_document_v1"
+        assert valid_input_contract(llm_request)
+        mode = json.loads(llm_request.user)["document_coverage"]["sampling_mode"]
+        assert mode == ("segment" if long_sample else "full_text")
+        _, sent, _ = _route(monkeypatch, llm_request)
+        assert len(sent) == 1
+    assert "".join(json.loads(r.user)["document_sample_text"] for r in requests).strip() == text.strip()
 
 
 @pytest.mark.parametrize("reference_date", ["2024-05-04", None, "invalid-date"])
