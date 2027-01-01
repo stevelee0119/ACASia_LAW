@@ -1,6 +1,6 @@
 """온라인 채점 실행을 차례로 돌리는 운전 도구 (평가 측, TK-282·286).
 
-    python scripts/online_measure_driver.py <상태 파일.json> [브랜치]
+    python scripts/online_measure_driver.py <상태 파일.json> [브랜치]      # 상태 파일은 현재 폴더나 임시 폴더 안에 둔다
 
 상태 파일: {"items": [{"label": "...", "inputs": {"only": "...", "overclaim": "off", "product_ref": ""}}, ...]}
 이미 만든 실행을 이어받으려면 그 항목에 "run_id"를 적는다. 끝난 항목에는 "result"가 적힌다(다시 띄우면 이어서 한다).
@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -42,6 +44,15 @@ def dispatch_fields(branch: str, inputs: Dict[str, str]) -> List[str]:
     for key, value in inputs.items():
         fields += ["-f", f"inputs[{key}]={value}"]
     return fields
+
+
+def state_file(raw: str) -> Path:
+    """상태 파일 경로를 풀어 현재 폴더나 임시 폴더 안인지 확인한다. 밖이면 시작하지 않는다."""
+    full = os.path.realpath(raw)
+    for root in (os.getcwd(), tempfile.gettempdir()):
+        if full.startswith(os.path.join(os.path.realpath(root), "")):
+            return Path(full)
+    raise SystemExit("상태 파일은 현재 폴더나 임시 폴더 안의 경로여야 한다")
 
 
 def gh(*args: str, method: str = "") -> str:
@@ -105,7 +116,7 @@ def main(argv: List[str]) -> int:
     if len(argv) < 2:
         print(__doc__)
         return 2
-    state_path = Path(argv[1])
+    state_path = state_file(argv[1])
     branch = argv[2] if len(argv) > 2 else "claude/kind-wozniak-9qn6p5"
     state = json.loads(state_path.read_text(encoding="utf-8"))
 

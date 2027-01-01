@@ -36,3 +36,18 @@ def test_reruns_are_bounded():
 def test_dispatch_fields_carry_every_input():
     fields = driver.dispatch_fields("claude/x", {"only": "sealed_20270102", "overclaim": "on"})
     assert fields == ["-f", "ref=claude/x", "-f", "inputs[only]=sealed_20270102", "-f", "inputs[overclaim]=on"]
+
+
+def test_state_file_must_be_inside_the_working_or_temp_folder(monkeypatch, tmp_path):
+    import pytest
+
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / "outside.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(driver.tempfile, "gettempdir", lambda: str(work))
+    with pytest.raises(SystemExit):
+        driver.state_file(str(tmp_path / "outside.json"))
+    with pytest.raises(SystemExit):
+        driver.state_file("../outside.json")
+    assert driver.state_file("state.json") == work / "state.json"
