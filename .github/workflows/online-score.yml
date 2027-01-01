@@ -1,0 +1,89 @@
+name: 완전 온라인 채점
+
+# 공식 법령·판례 DB와 AI 모델 3종을 모두 켠 채점(TK-282). 유료 모델을 부르므로 자동으로 돌지 않는다.
+# 실행: Actions → "완전 온라인 채점" → Run workflow, 또는 커밋 메시지에 [online-score] (제품 코드를 다른 커밋 것으로
+# 바꿔 재려면 [online-score <커밋>]). PR 필수 검사가 아니다. 모델 응답은 실행마다 달라 추이 지표로만 쓴다.
+on:
+  workflow_dispatch:
+    inputs:
+      product_ref:
+        description: "제품 코드를 가져올 커밋(비우면 현재 커밋)"
+        required: false
+        default: ""
+  push:
+    branches: ["claude/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: online-score-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  score:
+    name: 완전 온라인 채점 (${{ matrix.set }})
+    if: >-
+      github.event.repository.fork == false &&
+      (github.event_name != 'push' || contains(github.event.head_commit.message, '[online-score'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        set: [dev, holdout, sealed_20261008, sealed_20261008b, sealed_20261009, sealed_20261010, sealed_20261025]
+    env:
+      LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      LV_OPENAI_MODEL: ${{ vars.LV_OPENAI_MODEL }}
+      LV_ANTHROPIC_MODEL: ${{ vars.LV_ANTHROPIC_MODEL }}
+      LV_GEMINI_MODEL: ${{ vars.LV_GEMINI_MODEL }}
+      LV_ALLOW_NETWORK: "1"
+      LV_HTTP_TIMEOUT: "25"
+      LV_PSEUDONYM_SECRET: measure-only
+      HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+      INPUT_REF: ${{ github.event.inputs.product_ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      # 채점 도구는 현재 커밋 것을 쓰고 제품 코드만 지정한 커밋 것으로 바꾼다. 커밋 값은 16진수만 받는다.
+      - name: 제품 코드 선택
+        run: |
+          ref="$INPUT_REF"
+          if [ -z "$ref" ]; then
+            ref="$(printf '%s' "$HEAD_MESSAGE" | grep -oE '\[online-score [0-9a-f]{7,40}\]' | head -1 | grep -oE '[0-9a-f]{7,40}' || true)"
+          fi
+          if [ -n "$ref" ]; then
+            printf '%s' "$ref" | grep -qE '^[0-9a-f]{7,40}$' || { echo "커밋 값이 올바르지 않다"; exit 1; }
+            git checkout "$ref" -- packages apps workers config migrations requirements.txt
+            echo "PRODUCT_REF=$(git rev-parse --short "$ref")" >> "$GITHUB_ENV"
+          else
+            echo "PRODUCT_REF=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          fi
+      - name: 한국어 OCR 엔진 설치
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-kor
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+      # 제품 로그에는 서면 내용이 섞일 수 있어 공개 기록에는 점수 요약만 남긴다.
+      - name: 채점
+        run: |
+          set -o pipefail
+          python scripts/score_online.py --set "${{ matrix.set }}" --product-ref "$PRODUCT_REF" --out online-score.json 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: online-score-${{ matrix.set }}
+          path: online-score.json
+          if-no-files-found: ignore
+          retention-days: 30
