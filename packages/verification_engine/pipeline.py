@@ -1390,6 +1390,33 @@ class VerificationPipeline:
               stage.error = type(e).__name__
               result.warnings.append(f"표현·초안흔적 검사 경고: {e}")
 
+        # 과장·단정 표현: 모델 둘 이상이 같은 문장을 짚을 때만 확인 대상으로 낸다(TK-281). 기본은 꺼져 있다.
+        overclaim_mode = str(getattr(self.settings, "overclaim_review_mode", "off") or "off").strip().lower()
+        if overclaim_mode in ("on", "shadow"):
+            emit(JobState.VERIFYING, f"{document.filename} 과장·단정 표현 검토", base + span * 0.97)
+            with manifest.stage("overclaim_review", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
+                                document_id=document.document_id, optional=True) as stage:
+                try:
+                    from .overclaim_review import overclaim_findings, review_overclaims
+                    review = asyncio.run(review_overclaims(
+                        doc, router=self.router, external_ai_policy=context.external_ai_policy, mask=mask_for_models,
+                        exclude_block_ids=[block_id for f in result.findings
+                                           if f.type in ADVERSARIAL_FINDING_TYPES and not f.advisory_only
+                                           for block_id in ((f.confidence_features or {}).get("block_ids")
+                                                            or ([f.block_id] if f.block_id else []))]))
+                    found = overclaim_findings(doc, review, result.findings)
+                    result.engine_data["overclaim_review"] = {**review.to_dict(), "mode": overclaim_mode}
+                    if overclaim_mode == "on":
+                        result.findings.extend(found)
+                    if review.status == "NOT_RUN":
+                        stage.skip_reason = review.note
+                    else:
+                        stage.note = (f"문장 {review.sentences}개, 모델 {review.answering_models}곳 응답, "
+                                      f"둘 이상 일치 {review.flagged}건" + ("(기록만)" if overclaim_mode == "shadow" else ""))
+                except Exception as exc:
+                    stage.error = type(exc).__name__
+                    result.warnings.append(f"과장·단정 표현 검토 경고: {type(exc).__name__}")
+
         for finding in result.findings:
             finding.document_id = finding.document_id or doc.document_id
         # 인용마다 최종 판정 하나, 모든 finding에 필수 필드(v2 Phase 1)

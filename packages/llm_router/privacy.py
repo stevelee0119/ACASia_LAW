@@ -32,6 +32,7 @@ from packages.pii_engine.pseudonym import (
 )
 from packages.rag_engine.review import ENVELOPE_SCHEMA, ITEM_SCHEMA, KOREAN_RAG_REVIEW_SYSTEM_PROMPT, RAG_REVIEW_SYSTEM_PROMPT, SCHEMA
 from packages.verification_engine.ai_document_detector import AI_DETECTOR_SYSTEM_PROMPT, _DETECTOR_SCHEMA
+from packages.verification_engine.overclaim_review import OVERCLAIM_SYSTEM_PROMPT, _OVERCLAIM_SCHEMA
 
 POLICY_VERSION = "payload-pii-v4"
 _PSEUDONYM_PREFIX_PATTERN = "|".join(re.escape(prefix) for prefix in PSEUDONYM_PREFIXES)
@@ -311,6 +312,7 @@ def _hash_schema(schema: Any) -> str:
 # 1. 등록 고정 시스템 프롬프트 목록
 REGISTERED_SYSTEM_PROMPT_CONSTANTS: Dict[str, str] = {
     "SYS_AI_DOCUMENT_DETECTOR": AI_DETECTOR_SYSTEM_PROMPT,
+    "SYS_OVERCLAIM_REVIEW": OVERCLAIM_SYSTEM_PROMPT,
     "SYS_RAG_REVIEW": RAG_REVIEW_SYSTEM_PROMPT,
     "SYS_ARGUMENT_OPINION": _OPINION_SYSTEM,
     "SYS_KOREAN_RAG_REVIEW": KOREAN_RAG_REVIEW_SYSTEM_PROMPT,
@@ -325,6 +327,7 @@ REGISTERED_SYSTEM_HASHES: Set[str] = {
 # 2. 등록 고정 스키마 목록
 REGISTERED_SCHEMA_CONSTANTS: Dict[str, Any] = {
     "SCHEMA_AI_DETECTOR": _DETECTOR_SCHEMA,
+    "SCHEMA_OVERCLAIM_REVIEW": _OVERCLAIM_SCHEMA,
     "SCHEMA_RAG_ENVELOPE": ENVELOPE_SCHEMA,
     "SCHEMA_RAG_FULL": SCHEMA,
     "SCHEMA_RAG_ITEM": ITEM_SCHEMA,
@@ -609,7 +612,7 @@ _SAFE_DIAGNOSTIC_KEYS: frozenset[str] = frozenset({
     "document_filename", "metadata_ai_hint", "document_sample_text", "document_coverage",
     "total_chars", "inspected_chars", "sampling_mode", "is_full_coverage",
     "omitted_chars", "char_limit", "quote_masked_chars", "scope",
-    "requested_chars", "model_executed", "segment_index", "segment_count",
+    "requested_chars", "model_executed", "segment_index", "segment_count", "numbered_sentences",
     "untrusted_references", "reference_sources", "system_instructions",
     "jurisdiction", "reference_date", "reference_date_status",
     "source_id", "title", "text", "page", "claim_id", "claim_text",

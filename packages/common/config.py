@@ -229,6 +229,10 @@ class Settings:
     legal_nli_mode: str = field(
         default_factory=lambda: (os.getenv("LV_LEGAL_NLI_MODE", "shadow") or "shadow").strip().lower()
     )
+    # 과장·단정 표현의 모델 합의 판정(TK-281). 유료 모델을 문서마다 더 부르므로 기본은 끈다: off · shadow(기록만) · on
+    overclaim_review_mode: str = field(
+        default_factory=lambda: (os.getenv("LV_OVERCLAIM_REVIEW_MODE", "off") or "off").strip().lower()
+    )
     use_clause_normalizer: str = field(
         default_factory=lambda: (os.getenv("LV_USE_CLAUSE_NORMALIZER", "default") or "default").strip().lower()
     )

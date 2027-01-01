@@ -67,6 +67,7 @@ _SHAPES = MappingProxyType({
         "system_instructions": _REVIEW_CONTEXT,
     }, optional=("system_instructions",)),
     "argument_review_v1": _object({"items": _Array(_ARGUMENT_ITEM)}),
+    "overclaim_review_v1": _object({"numbered_sentences": str, "segment_index": int, "segment_count": int}),
 })
 
 
@@ -105,6 +106,9 @@ def _consumer_binding(contract):
     if contract == "argument_review_v1":
         from packages.legal_engine.argument_validity_verifier import _OPINION_SCHEMA, _OPINION_SYSTEM
         return (_OPINION_SYSTEM,), _OPINION_SCHEMA
+    if contract == "overclaim_review_v1":
+        from packages.verification_engine.overclaim_review import OVERCLAIM_SYSTEM_PROMPT, _OVERCLAIM_SCHEMA
+        return (OVERCLAIM_SYSTEM_PROMPT,), _OVERCLAIM_SCHEMA
     raise ValueError("Unknown input contract")
 
 
