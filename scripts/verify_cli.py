@@ -145,7 +145,9 @@ def main() -> int:
                 if source is None:
                     continue
                 target = next((d for d in result.documents if d.filename == source.name), None)
-                data = build_highlight_pdf(source.read_bytes(), target.findings if target else [])
+                data = build_highlight_pdf(
+                    source.read_bytes(), target.findings if target else [],
+                    page_coverage=target.engine_data.get("page_coverage") if target else None)
             else:
                 print(f"  알 수 없는 형식은 건너뛴다: {fmt}", file=sys.stderr)
                 continue

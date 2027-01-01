@@ -577,8 +577,39 @@ def _section_table(table_fn, findings: List[Any], types: set, styles) -> Any:
     return table_fn(rows, [50, 118, 30, 32, 260])
 
 
-def build_highlight_pdf(source_pdf: bytes, findings: List[Any]) -> bytes:
-    """제20.2장 Highlight PDF. 원본은 수정하지 않고 사본에 주석을 덧그린다."""
+def _page_area(page: Any, bbox: Any, ocr_angle: int = 0) -> tuple:
+    """문서 파서의 좌표(왼쪽 위 기준, 쪽 회전을 적용한 화면)를 회전 전 PDF 좌표(x0, y0, x1, y1)로 바꾼다.
+
+    회전값은 pdfminer가 글자를 읽을 때, 원점이 다른 쪽은 pdfplumber가 위치를 적을 때의 계산을 거꾸로 한다.
+    돌려 스캔한 쪽은 OCR이 그림을 시계 방향으로 ocr_angle만큼 더 돌려 읽었으므로 그만큼 더한다.
+    """
+    left, bottom, right, top = (float(v) for v in (
+        page.mediabox.left, page.mediabox.bottom, page.mediabox.right, page.mediabox.top))
+    rotation = (int(page.rotation or 0) + ocr_angle) % 360
+    sideways = rotation in (90, 270)
+    height = (right - left) if sideways else (top - bottom)
+    if ocr_angle:
+        shift_x, base_y = 0.0, height  # 그림 좌표는 늘 0에서 시작한다
+    else:
+        shift_x, base_y = (bottom, 2 * height - right) if sideways else (left, 2 * height - top)
+    corners = []
+    for x, y in ((bbox.x0 - shift_x, base_y - bbox.y0), (bbox.x1 - shift_x, base_y - bbox.y1)):
+        corners.append({
+            0: (left + x, bottom + y),
+            90: (right - y, bottom + x),
+            180: (right - x, top - y),
+            270: (left + y, top - x),
+        }[rotation])
+    (ax, ay), (bx, by) = corners
+    return min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)
+
+
+def build_highlight_pdf(source_pdf: bytes, findings: List[Any],
+                        page_coverage: Optional[List[Dict[str, Any]]] = None) -> bytes:
+    """제20.2장 Highlight PDF. 원본은 수정하지 않고 사본에 주석을 덧그린다.
+
+    page_coverage: 쪽별 처리 기록(engine_data["page_coverage"]). 돌려 스캔해 OCR이 바로 세워 읽은 각도를 쓴다.
+    """
     from pypdf import PdfReader, PdfWriter
     from reportlab.lib import colors
     from reportlab.pdfgen import canvas
@@ -597,25 +628,26 @@ def build_highlight_pdf(source_pdf: bytes, findings: List[Any]) -> bytes:
         if finding.page and finding.bbox:
             by_page.setdefault(finding.page, []).append(finding)
 
-    for index, page in enumerate(reader.pages, start=1):
+    ocr_angles = {row["page"]: int(row["rotation_corrected"]) for row in page_coverage or []
+                  if row.get("rotation_corrected")}
+
+    for index, source_page in enumerate(reader.pages, start=1):
+        # 합치기는 writer에 붙인 쪽에만 할 수 있다(pypdf 7부터 붙이지 않은 쪽은 오류).
+        page = writer.add_page(source_page)
         page_findings = by_page.get(index)
         if page_findings:
-            width = float(page.mediabox.width)
-            height = float(page.mediabox.height)
             overlay_buffer = io.BytesIO()
-            overlay = canvas.Canvas(overlay_buffer, pagesize=(width, height))
+            overlay = canvas.Canvas(overlay_buffer, pagesize=(float(page.mediabox.right), float(page.mediabox.top)))
+            ocr_angle = ocr_angles.get(index, 0)
             for finding in page_findings:
-                bbox = finding.bbox
                 overlay.setFillColor(color_by_severity.get(str(finding.severity), color_by_severity["INFO"]))
-                # pdfplumber 좌표(top 기준)를 PDF 좌표(bottom 기준)로 변환
-                y0 = height - bbox.y1
-                overlay.rect(bbox.x0, y0, max(2.0, bbox.x1 - bbox.x0), max(2.0, bbox.y1 - bbox.y0),
-                             fill=1, stroke=0)
+                x0, y0, x1, y1 = _page_area(page, finding.bbox, ocr_angle)
+                overlay.rect(x0, y0, max(2.0, x1 - x0), max(2.0, y1 - y0), fill=1, stroke=0)
             overlay.save()
             overlay_buffer.seek(0)
             overlay_page = PdfReader(overlay_buffer).pages[0]
+            overlay_page.mediabox = page.mediabox  # 합칠 때 이 영역 밖은 잘린다
             page.merge_page(overlay_page)
-        writer.add_page(page)
 
     output = io.BytesIO()
     writer.write(output)

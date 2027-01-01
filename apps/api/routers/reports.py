@@ -765,7 +765,8 @@ def _render(fmt: str, view: _RunView, project: Project, manifest: Dict[str, Any]
             source = storage.get(row.storage_key)
             if sha256_bytes(source) != document.normalized.sha256:
                 raise ValueError("원본 문서의 해시가 실행 시점과 다릅니다")
-            highlighted = build_highlight_pdf(source, document.findings)
+            highlighted = build_highlight_pdf(source, document.findings,
+                                              page_coverage=document.engine_data.get("page_coverage"))
             if hasattr(view, "report_metadata"):
                 import io
                 from pypdf import PdfReader, PdfWriter
