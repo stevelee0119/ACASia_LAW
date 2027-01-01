@@ -351,5 +351,6 @@ def test_the_probe_never_prints_the_key_or_the_address(monkeypatch, capsys):
 
 def test_the_workflow_runs_one_set_at_a_time_and_fails_the_job_when_the_source_is_down():
     text = (ROOT / ".github" / "workflows" / "online-score.yml").read_text(encoding="utf-8")
-    assert "max-parallel: 1" in text and "group: online-score\n" in text      # 같은 인증값으로 동시에 조회하지 않는다
+    assert "max-parallel: 1" in text and "&& 'online-score' ||" in text        # 같은 인증값으로 동시에 조회하지 않는다
+    assert "format('online-score-skip-{0}', github.run_id)" in text            # 건너뛰는 푸시가 대기 중인 채점을 밀어내지 않는다
     assert "set -o pipefail" in text                                            # 채점 도구의 실패가 작업 실패로 남는다

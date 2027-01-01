@@ -26,8 +26,10 @@ on:
 permissions:
   contents: read
 
+# 채점을 실제로 돌리는 실행만 같은 줄에 세운다(같은 인증값으로 동시에 조회하지 않도록). 표시가 없는 푸시는 건너뛰기만
+# 하므로 줄에 세우지 않는다 — 세우면 대기 중인 채점을 밀어낸다(2027-01-01에 실제로 밀려났다).
 concurrency:
-  group: online-score
+  group: ${{ (github.event_name != 'push' || contains(github.event.head_commit.message, '[online-score')) && 'online-score' || format('online-score-skip-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
