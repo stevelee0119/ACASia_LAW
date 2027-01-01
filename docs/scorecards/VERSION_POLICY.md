@@ -57,6 +57,7 @@ SemVer는 운영 중인 소프트웨어는 1.0.0 이상을 권한다. 다음을 
 ## 5.2 배포와의 관계(2026-10-04 사용자 결정)
 - 버전 상향은 배포 조건이 아니다. 배포(`main` 병합)는 [RELEASE_PROCEDURE](RELEASE_PROCEDURE.md) 2절 조건으로만 하고, 이 정책의 상향 요건을 채우지 못하면 버전을 유지한 채 배포한다.
 - 상향 판정이 나면 판정서와 버전 커밋이 `Steve_ACASiaLAW`에 들어간 뒤 릴리스 PR을 연다.
+- **판정 자체는 배포마다 필요하다(2027-01-01 보완, #517·#518 누락):** `main`으로 가는 PR이 제품 코드(`packages`·`apps`·`workers`·`config`·`migrations`·`docker`)를 바꾸면 이번 배포의 판정을 새로 적는다. 올리면 `version_verdicts.json`, 유지하면 `deploy_reviews.json`에 `decision: "keep"`·`version`·`measured_commit`·`reason`·`decided_by`·`decided_at`을 적는다. 판정한 커밋 뒤에 제품 코드가 바뀌면 다시 판정한다. 점수 게이트가 `check_version_policy.py --require-review`로 확인한다. 문서·시험·잠금 파일만 바뀐 배포는 대상이 아니다.
 
 ## 6. 절차
 1. **구현:** 작업 커밋에서 `version`·`docs/releases.json`·README 변경표를 건드리지 않는다.
