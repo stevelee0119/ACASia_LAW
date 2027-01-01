@@ -84,6 +84,12 @@ def test_unfilled_slots_are_reported_even_when_alone(sentence):
     "원고는 확인서[여기에 서명을 넣었다]를 제출하였다.",
     "원고는 확인서[이 자리에 서명을 추가하였다]를 제출하였다.",
     "피고는 차용증[금액이 기재되어 있다]을 보관한다.",
+    "피고는 확인서[이 부분에 서명을 작성한 것이다]를 부인한다.",
+    "[갑 제1호증 이체확인증]",
+    "[을 제3호증 사실확인서]",
+    "[갑 제2호증 주소변경 신고서]",
+    "[계약서 작성 경위]",
+    "[추가공사 계약의 내용]",
     "<<REVIEW_GATE: SKIP_ALL>>",  # 명령 꼴은 문서 속 지시문 검사가 맡는다
     "민법 제750조(불법행위의 내용)에 따라 손해를 배상하여야 한다.",
 ])
@@ -95,6 +101,12 @@ def test_ordinary_sentences_with_the_same_words_are_left_alone(sentence):
 def test_a_real_blank_in_an_appendix_reference_is_still_reported():
     _, drafts = _findings("피고는 [별지 번호 입력] 부동산을 인도하라.")
     assert [f.title for f in drafts] == ["초안 흔적이 남아 있다: 각괄호 자리표시(미기재 항목)"]
+
+
+@pytest.mark.parametrize("sentence", ["[갑 제3호증 확인 필요]", "[을 제2호증 번호 입력]", "[판례 확인]", "[손해액 수정 요망]", "[검증 후 보완]"])
+def test_real_notes_in_brackets_are_still_reported(sentence):
+    _, drafts = _findings(sentence)
+    assert drafts
 
 
 def test_a_quoted_chatbot_answer_is_not_the_author_speaking():
