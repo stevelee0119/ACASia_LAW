@@ -366,7 +366,7 @@ def build_report_pdf(
     if len(rows) > 1:
         story.append(table(rows, [120, 180, 190]))
     else:
-        story.append(Paragraph("확인하지 못한 항목이 없다.", styles["body"]))
+        story.append(Paragraph("미확인 항목이 없다.", styles["body"]))
     revised = revised_rows(run_result.unverified_items)
     if revised:
         story.append(Paragraph(_escape(f"사건 이후 내용이 바뀐 조문 ({len(revised)}건)"), styles["h2"]))
