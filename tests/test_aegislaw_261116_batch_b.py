@@ -373,9 +373,10 @@ def test_long_document_coverage_invariants_preserved(monkeypatch):
 
     res = asyncio.run(detect_ai_document(_doc(long_text), [], router=MockRouter()))
     cov = res.signals["coverage"]
-    assert res.verdict == "UNCERTAIN"
-    assert res.signals["decision_rule"] == "HELD_INCOMPLETE_COVERAGE"
-    assert cov["inspected_chars"] == 24000
+    # TK-272(2027-01-01 사용자 승인): 24,000자 표본이 아니라 구간으로 나누어 본문 전체를 검토한다.
+    assert res.verdict == "AI_FULL_GENERATION_LIKELY"
+    assert cov["sampling_mode"] == "segmented" and cov["reviewed_segments"] == cov["segment_count"] == 2
+    assert cov["inspected_chars"] == cov["total_chars"] and cov["omitted_chars"] == 0
     assert cov["model_executed"] is True
-    assert cov["is_full_coverage"] is False
+    assert cov["is_full_coverage"] is True
     assert cov["rule_inspected_chars"] == len(long_text)

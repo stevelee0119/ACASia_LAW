@@ -105,16 +105,25 @@ class AgreeingRouter:
                 for name in ("one", "two")]
 
 
-def test_long_document_sample_does_not_claim_whole_document_authorship():
+def test_partly_reviewed_long_document_does_not_claim_whole_document_authorship():
+    """TK-272(2027-01-01 사용자 승인): 긴 서면은 나누어 모두 본다. 답을 받지 못한 구간이 있으면 전체 작성이라 하지 않는다."""
+    class FirstSegmentUnanswered(AgreeingRouter):
+        async def consult_all(self, role, request, **kwargs):
+            answers = await super().consult_all(role, request, **kwargs)
+            return [] if self.payload["document_coverage"]["segment_index"] == 1 else answers
+
     text = "AI 언어 모델로서 학습 데이터 기준으로 작성합니다. " + "가" * 48000
-    router = AgreeingRouter()
-    result = asyncio.run(detect_ai_document(document(text), [], router=router))
+    result = asyncio.run(detect_ai_document(document(text), [], router=FirstSegmentUnanswered()))
     coverage = result.signals["coverage"]
-    assert coverage["inspected_chars"] == 24000
+    assert 0 < coverage["inspected_chars"] < coverage["total_chars"]
     assert coverage["inspected_chars"] + coverage["omitted_chars"] == coverage["total_chars"]
     assert coverage["model_executed"] and not coverage["is_full_coverage"]
-    assert result.verdict == "UNCERTAIN"
-    assert result.signals["decision_rule"] == "HELD_INCOMPLETE_COVERAGE"
+    assert result.verdict == "AI_PARTIAL_GENERATION" and result.signals["scope"] == "PART_OF_DOCUMENT"
+
+    complete = asyncio.run(detect_ai_document(document(text), [], router=AgreeingRouter()))
+    assert complete.signals["coverage"]["is_full_coverage"]
+    assert complete.signals["coverage"]["inspected_chars"] == complete.signals["coverage"]["total_chars"]
+    assert complete.verdict == "AI_FULL_GENERATION_LIKELY"
 
 
 @pytest.mark.parametrize("raises", [True, False])
