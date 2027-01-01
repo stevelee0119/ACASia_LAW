@@ -1515,23 +1515,16 @@ dialog::backdrop {
 #pageArea {
   position: relative;
   min-height: 300px;
+  max-height: calc(100vh - 220px);
+  overflow: auto;
+  overscroll-behavior: contain;
 }
+.page-sheet { position: relative; }
 
 #pageArea img {
   width: 100%;
   height: auto;
   display: block;
-}
-
-#pageArea pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: white;
-  padding: 18px;
-  border-radius: 8px;
-  font-family: inherit;
-  line-height: 1.8;
-  margin: 0;
 }
 
 .evidence {
@@ -2018,23 +2011,17 @@ table {
   }
 }
 
-#issueWorkbench .toolbar { justify-content: flex-start; }
 .workflow-filters, .comparison-controls, .search-controls { flex-wrap: wrap; align-items: end; gap: 12px; }
 .workflow-filters label, .comparison-controls label, .search-controls label, .workflow-dialog label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .workflow-filters label { max-width: 220px; flex: 1 1 160px; }
 .comparison-controls label { flex: 1 1 240px; }
 .search-controls label { flex: 1; }
-.review-selection { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.review-selection input { width: 18px; height: 18px; }
 .comparison-change { padding: 16px 0; border-bottom: 1px solid #d9dfe0; }
 .comparison-columns { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px; }
 .comparison-columns > div { min-width: 0; padding: 12px; background: #f8fafc; border-radius: 8px; }
 .comparison-columns .before { border-left: 3px solid #b24856; }
 .comparison-columns .after { border-left: 3px solid #087f6b; }
 .source-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 14px; line-height: 1.65; max-height: 420px; overflow: auto; }
-.evidence-link-editor { display: flex; flex-direction: column; gap: 12px; }
-.evidence-link-row { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto; gap: 8px; border-top: 1px solid #d9dfe0; padding-top: 12px; }
-.evidence-link-row label:has(textarea) { grid-column: 1 / -1; }
 .workflow-dialog textarea, .workflow-dialog input, .workflow-dialog select { width: 100%; max-width: 100%; }
 .detail-section.form-grid .full { grid-column: 1 / -1; }
 
@@ -2071,7 +2058,6 @@ table {
 
 @media (max-width: 680px) {
   .comparison-columns { grid-template-columns: minmax(0,1fr); }
-  .evidence-link-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
   .workflow-filters label { max-width: none; }
 }
 
@@ -2094,15 +2080,6 @@ table {
 .workflow-dialog label:has(input[type=checkbox]) {display:flex; flex-direction:row; align-items:center; gap:8px;}
 .workflow-dialog table {font-size:13px;}
 .workflow-dialog code {white-space:normal; overflow-wrap:anywhere;}
-.case-matrix table {min-width:840px; table-layout:fixed;}
-.case-matrix th:nth-child(1) {width:20%;}
-.case-matrix th:nth-child(2) {width:32%;}
-.case-matrix th:nth-child(3) {width:30%;}
-.case-matrix th:nth-child(4) {width:18%;}
-.case-matrix td {vertical-align:top; overflow-wrap:anywhere;}
-.case-matrix .row-title {border:0; background:transparent; padding:0; text-align:left; white-space:normal; line-height:1.6;}
-.case-matrix small {display:block; margin-top:8px;}
-.case-matrix td p {margin:8px 0;}
 .workflow-table th,.workflow-table td {overflow-wrap:anywhere;}
 .workflow-table td>div>small {display:block;}
 .login-dialog {width:min(420px, calc(100% - 24px));}
@@ -2922,9 +2899,22 @@ dialog.admin-detail[open] {display:flex; flex-direction:column;}
   font-weight: 600;
   white-space: nowrap;
 }
+.timeline-time-text {
+  display: block;
+  color: #0f766e;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.timeline-original { margin-top: 6px; color: #475569; font-size: 12px; }
+.timeline-original summary { cursor: pointer; }
+.timeline-original ul { margin: 4px 0 0; padding-left: 18px; }
+.timeline-source { margin-top: 6px; font-size: 12px; }
 .timeline-source-link {
-  display: inline-block;
-  margin-top: 4px;
+  display: inline;
+  min-height: 0;
+  box-shadow: none;
+  overflow-wrap: anywhere;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2974,9 +2964,7 @@ dialog.admin-detail[open] {display:flex; flex-direction:column;}
 .unverified-card { border: 1px solid #fde68a; border-left: 4px solid #d97706; background: #fffbeb; border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
 .unverified-card summary { cursor: pointer; color: #92400e; font-weight: 600; }
 .unverified-card .unverified-counts { color: #92400e; }
-.unverified-list { margin: 8px 0 0 18px; line-height: 1.6; }
 .reference-legend { font-size: 12px; color: #64748b; margin: 4px 0 8px; }
-.pending-badge { font-size: 12px; font-weight: 600; color: #92400e; background: #fef3c7; border-radius: 999px; padding: 2px 8px; vertical-align: middle; }
 .run-status-line { grid-column: 1 / -1; margin: 6px 0 0; padding: 10px 14px; background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #d97706; border-radius: 8px; }
 .finding-group-reasons { margin: 6px 0 0 20px; }
 .finding-group-reasons .reason-link { text-align: left; white-space: normal; }
@@ -3089,3 +3077,52 @@ section[data-panel] .link-button.small { padding: 3px 8px; min-height: 0; border
   section[data-panel] table td { padding: 10px 12px; line-height: 1.55; font-size: 13px; }
   section[data-panel] table tbody tr:nth-child(even) td { background: #f8fafc; }
 }
+
+/* TK-269 상세 창: 읽기 쉬운 본문과 좌우 연결 */
+.source-page:not(.page-sheet) { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 22px 24px; font-size: 15.5px; line-height: 1.85; color: var(--text); word-break: keep-all; overflow-wrap: anywhere; }
+.source-page p { margin: 0 0 14px; }
+.source-page .source-heading { margin: 26px 0 10px; font-size: 16.5px; line-height: 1.5; color: var(--primary); }
+.source-page > :first-child { margin-top: 0; }
+.source-table { overflow-x: auto; margin: 4px 0 18px; }
+.source-table table { width: 100%; min-width: 420px; border-collapse: collapse; font-size: 14px; line-height: 1.6; }
+.source-table td { border: 1px solid var(--line); padding: 8px 10px; vertical-align: top; }
+.source-table tr:first-child td { background: var(--color-surface-subtle); font-weight: 600; }
+.source-mark { background: #fff1b8; color: inherit; border-radius: 3px; padding: 1px 2px; cursor: pointer; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.source-mark.current { background: #ffd666; box-shadow: 0 0 0 2px #d28024; }
+.evidence-number { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; margin-right: 6px; border-radius: 10px; background: #b45309; color: #fff; font-size: 12px; font-weight: 700; line-height: 1; vertical-align: 2px; }
+.highlight-box .evidence-number { position: absolute; top: -10px; left: -10px; margin: 0; }
+.highlight-box.current { border-width: 3px; }
+#detailContent .evidence { margin: 0 0 12px; overflow-wrap: anywhere; }
+#detailContent .evidence.current { border-left-color: #d28024; background: #fffaeb; }
+#detailContent .evidence > small { display: block; margin-top: 6px; }
+.evidence-caption { display: block; margin-bottom: 4px; font-size: 12.5px; color: var(--muted); }
+.evidence-number + .evidence-caption { display: inline; }
+.evidence-number + .evidence-caption + .evidence-text { display: block; margin-top: 4px; }
+.evidence-jump { display: block; margin-top: 8px; padding: 4px 10px; font-size: 13px; }
+.finding-navigation { justify-content: flex-start; align-items: center; gap: 8px; padding: 0 0 10px; }
+/* TK-268 Time-Table 양측이 말하는 사실의 차이 */
+.timeline-positions { margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--color-surface-subtle); border-radius: 0 8px 8px 0; font-size: 13.5px; line-height: 1.65; }
+.timeline-positions-title { font-weight: 700; color: var(--accent); font-size: 12.5px; }
+.timeline-positions-topic { font-weight: 600; margin-top: 2px; }
+.timeline-positions ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.timeline-positions li { margin: 4px 0; overflow-wrap: anywhere; }
+.timeline-positions li strong { display: inline-block; margin-right: 8px; }
+/* TK-270 확인하지 못한 항목: 유형별 묶음 */
+.metric-explainer .unverified-types, .unverified-card .unverified-types { display: grid; gap: 12px; margin-top: 12px; }
+.unverified-types .unverified-cause { margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-left: 3px solid var(--color-warning); border-radius: 0 10px 10px 0; background: #fff; }
+.unverified-cause h4 { margin: 0; font-size: 15px; line-height: 1.5; }
+.unverified-cause h4 .unverified-count { color: #b45309; white-space: nowrap; }
+.unverified-targets { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 10px 0 0; padding: 0; }
+.unverified-targets li { margin: 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--color-surface-subtle); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.unverified-times { color: var(--muted); white-space: nowrap; }
+.unverified-action { margin: 10px 0 0; color: var(--color-text-secondary); font-size: 14px; line-height: 1.65; }
+.unverified-records { margin-top: 8px; font-size: 13px; color: var(--muted); }
+.unverified-records p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.revised-provisions { margin-top: 18px; }
+.revised-provisions > details { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-top: 8px; background: #fff; }
+.revision-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 10px; }
+.revision-compare p { white-space: pre-wrap; margin: 6px 0 0; line-height: 1.7; overflow-wrap: anywhere; }
+@media (max-width: 900px) { #pageArea { max-height: 55vh; } .source-page:not(.page-sheet) { padding: 16px; } }
+#detailContent > .badge { display: table; margin-bottom: 10px; }
+#detailContent .citation-components table { min-width: 0; table-layout: fixed; }
+#detailContent .citation-components :is(th, td) { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }

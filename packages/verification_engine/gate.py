@@ -19,6 +19,7 @@ from packages.common.enums import (
     Severity,
     VerificationStatus,
 )
+from packages.common.unverified import revised_provisions, truly_unverified
 
 ENGINE_NAME = "verification_engine.gate"
 
@@ -265,12 +266,13 @@ def evaluate_gate(findings: Sequence[Any], *,
     review: List[str] = []
     if nothing_analyzed:
         review.append("본문을 읽지 못해 내용 검증을 수행하지 못했다. 검증 통과로 볼 수 없다.")
-    missing = [i for i in unverified_items if not (isinstance(i, dict) and i.get("scope") == "PARTIAL")]
-    partial = len(unverified_items) - len(missing)
+    # 사건 적용 판단은 모든 사건에서 사람이 정하므로 검토 사유로 적지 않는다(TK-270).
+    missing = [i for i in unverified_items if truly_unverified(i)]
+    revised = revised_provisions(unverified_items)
     if missing:
         review.append(f"공식 원문으로 확인하지 못한 항목이 {len(missing)}건 있다.")
-    if partial:
-        review.append(f"공식 원문으로 존재는 확인했으나 취지·적용 여부는 사람이 검토해야 하는 인용이 {partial}건 있다.")
+    if revised:
+        review.append(f"사건 기준일 이후 내용이 바뀐 조문 {len(revised)}건은 당시 조문과 현행 조문을 비교해야 한다.")
     if any(f.severity == Severity.CRITICAL for f in active):
         review.append("치명적 심각도의 Finding이 있다.")
     if any(f.status == VerificationStatus.UNVERIFIED for f in active):

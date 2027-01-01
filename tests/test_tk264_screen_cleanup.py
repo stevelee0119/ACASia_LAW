@@ -288,14 +288,14 @@ def test_applicability_is_not_listed_as_unverified_scope():
             expect(card.locator("summary strong")).to_have_text("확인하지 못한 범위 2건")
             card.locator("summary").click()
             expect(card.locator("li")).to_have_count(2)
-            expect(card).to_contain_text("조문 내용은 대조하지 않았다")
+            expect(card).to_contain_text("인용 내용을 원문과 대조하지 못함")
             expect(card).to_contain_text("대법원 2019다9 판결")
             expect(card).not_to_contain_text("사건 적용")
             # '사유 보기' 창도 같은 기준으로 센다.
             page.locator(".run-status-line").get_by_role("button", name="사유 보기").click()
             dialog = page.get_by_role("dialog", name="진행 상태: 일부 미확인")
             expect(dialog).to_contain_text("확인하지 못한 항목 2건")
-            expect(dialog).to_contain_text("공식 원문 확인됨 · 사람 검토 필요 2건")
+            expect(dialog).not_to_contain_text("대법원 2020두1 판결")  # 원문이 확인된 인용은 미확인 목록에 올리지 않는다
         finally:
             browser.close()
 

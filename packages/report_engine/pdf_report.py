@@ -18,8 +18,8 @@ from packages.common.enums import MM4_ADVISORY_TYPES, Severity
 from packages.common.privacy_notice import REPORT_HEADER_NOTICE
 from packages.legal_engine.reasoning_format import row_cell_text, format_context_review
 from .snapshot import json_lines, technical_payload, xml_text
-from .summary import (FULL_RECORD_NOTE, SUMMARY, assessed_claims, component_line, detail_level, evidence_summary,
-                      grouped_citations, grouped_unverified, reviewed_workflow)
+from .summary import (FULL_RECORD_NOTE, REVISED_NOTE, SUMMARY, component_line, detail_level, shown_components, evidence_summary,
+                      grouped_citations, revised_rows, unverified_rows)
 
 KOREAN_FONT = "HYSMyeongJo-Medium"
 
@@ -233,7 +233,7 @@ def build_report_pdf(
                         (citation.get("raw_text") or ""),
                         _citation_kind(citation, verdict),
                         word(verdict.get("status", "UNVERIFIED")) + "".join(
-                            f"\n· {c['label']}: {c['meaning']}" for c in verdict.get("components") or []),
+                            f"\n· {c['label']}: {c['meaning']}" for c in shown_components(verdict.get("components"))),
                         "A" if verdict.get("official_record") else "U",
                     ]
                 )
@@ -359,22 +359,19 @@ def build_report_pdf(
     )
 
     # --- 8. 미검증 항목 / 사용하지 못한 Source -------------------------------
-    story.append(Paragraph(_escape("8. 미검증 항목 및 사용하지 못한 Source"), styles["h1"]))
-    unverified_rows = [["구분", "대상", "사유"]]
-    if detail_level(run_result) == SUMMARY:
-        for item in grouped_unverified(run_result.unverified_items):
-            unverified_rows.append([item["kind"] + (f"\n({item['count']}건)" if item["count"] > 1 else ""),
-                                    item["target"], item["reason"]])
-    else:
-        for item in run_result.unverified_items:
-            unverified_rows.append([item.get("kind", "-"), (item.get("raw_text") or item.get("document_id") or "-"),
-                                    (item.get("reason") or "-")])
+    story.append(Paragraph(_escape("8. 미확인 항목 및 사용하지 못한 Source"), styles["h1"]))
+    rows = [["유형", "대상", "확인할 일"]] + unverified_rows(run_result.unverified_items, full=detail_level(run_result) != SUMMARY)
     for source in run_result.unavailable_sources:
-        unverified_rows.append(["source", source.get("name", "-"), f"{source.get('status', 'UNVERIFIED')} {source.get('note', '')}"])
-    if len(unverified_rows) > 1:
-        story.append(table(unverified_rows, [50, 190, 250]))
+        rows.append(["연결되지 않은 출처", source.get("name", "-"), f"{source.get('status', 'UNVERIFIED')} {source.get('note', '')}"])
+    if len(rows) > 1:
+        story.append(table(rows, [120, 180, 190]))
     else:
-        story.append(Paragraph("미검증 항목이 없다.", styles["body"]))
+        story.append(Paragraph("미확인 항목이 없다.", styles["body"]))
+    revised = revised_rows(run_result.unverified_items)
+    if revised:
+        story.append(Paragraph(_escape(f"사건 이후 내용이 바뀐 조문 ({len(revised)}건)"), styles["h2"]))
+        story.append(Paragraph(_escape(REVISED_NOTE), styles["body"]))
+        story.append(table([["조문", "사건 당시", "현행"]] + revised, [100, 195, 195]))
 
     # --- 9. 참고 신호 (MM-4) — 본문과 분리 ----------------------------------
     story.append(Paragraph(_escape("9. 참고 신호 (Advisory Signals, MM-4)"), styles["h1"]))
@@ -446,7 +443,7 @@ def build_report_pdf(
     level = detail_level(run_result)
     summary = level == SUMMARY
     if summary:
-        _summary_evidence(story, styles, table, run_result, findings)
+        _summary_evidence(story, styles, table, run_result)
     else:
         for item in run_result.documents:
             for verdict in item.engine_data.get("legal_verdicts", []):
@@ -460,39 +457,8 @@ def build_report_pdf(
                 story.append(Paragraph(_escape(f"AI 참고 의견 / {review.get('citation_id')} / 근거 문구 대조 {'일치' if review.get('source_quotes_validated') else '불일치·미확인'}: {review.get('reason')}"), styles["small"]))
         executions = getattr(run_result, "model_executions", [])
         story.append(Paragraph(_escape(f"모델 호출 기록: {executions}" if executions else "실행된 모델 호출 없음. 의미·법리 적용 검토를 완료한 것으로 해석할 수 없음."), styles["small"]))
-        story.append(Paragraph("실행에 저장된 검토 기록", styles["h2"]))
-        for finding in findings:
-            data = finding.to_dict()
-            story.append(Paragraph(_escape(f"{finding.title}: {data.get('review_status', 'NEEDS_REVIEW')} / {data.get('review_note', '')}"), styles["small"]))
     snapshot = getattr(run_result, "review_snapshot", {})
-    story.append(Paragraph("13. 사람의 검토 기록", styles["h1"]))
-    workflow = snapshot.get("workflow", [])
-    shown, untouched = reviewed_workflow(workflow) if summary else (workflow, 0)
-    rows = [["항목", "시스템 결과", "검토 진행", "검토 의견", "담당자와 메모"]]
-    for item in shown:
-        rows.append([item.get("title") or item.get("finding_id"), item.get("system_status"), item.get("workflow_state"),
-                     item.get("decision"), f"{item.get('updated_by', '')} / {item.get('note', '')}"])
-    if len(rows) > 1:
-        story.append(table(rows, [105, 70, 80, 80, 155]))
-    if untouched:
-        story.append(Paragraph(_escape(f"검토를 시작하지 않은 항목 {untouched}건은 목록에서 생략했다(전체 목록은 검증 상세 JSON)."), styles["body"]))
-    story.append(Paragraph("14. 쟁점과 주장 및 증거 관계", styles["h1"]))
-    for issue in snapshot.get("matrix", {}).get("issues", []):
-        story.append(Paragraph(_escape(f"{issue.get('title')} / {issue.get('legal_basis', '')}"), styles["body"]))
-        story.append(Paragraph(_escape(f"요건사실: {issue.get('elements', [])} / 기준일: {issue.get('reference_date')}"), styles["body"]))
-    claims = snapshot.get("matrix", {}).get("claims", [])
-    shown, unassessed = assessed_claims(claims) if summary else (claims, 0)
-    rows = [["주장", "쟁점과 입장", "증거 검토", "연결 증거와 부족 자료"]]
-    for item in shown:
-        assessment = item.get("assessment", {})
-        rows.append([item["claim"].get("text", ""), f"{assessment.get('issue_id', '')} / {assessment.get('position', 'UNASSESSED')}",
-                     item.get("review_status", "UNASSESSED"),
-                     f"{assessment.get('evidence_links', [])} / {assessment.get('missing_material', '')}"])
-    if len(rows) > 1:
-        story.append(table(rows, [140, 95, 85, 170]))
-    if unassessed:
-        story.append(Paragraph(_escape(f"입장·증거를 아직 적지 않은 주장 {unassessed}건은 목록에서 생략했다(전체 목록은 검증 상세 JSON)."), styles["body"]))
-    story.append(Paragraph("15. 전체 기술 기록", styles["h1"]))
+    story.append(Paragraph("13. 전체 기술 기록", styles["h1"]))
     if summary:
         story.append(Paragraph(_escape(FULL_RECORD_NOTE), styles["body"]))
     else:
@@ -503,7 +469,7 @@ def build_report_pdf(
     return buffer.getvalue()
 
 
-def _summary_evidence(story, styles, table, run_result, findings) -> None:
+def _summary_evidence(story, styles, table, run_result) -> None:
     """요약본의 기술 근거. 수행하지 못한 단계·실패한 조회는 빠짐없이, 성공한 조회는 건수로 싣는다."""
     from reportlab.platypus import Paragraph
 
@@ -540,14 +506,6 @@ def _summary_evidence(story, styles, table, run_result, findings) -> None:
         for review in item.engine_data.get("semantic_reviews", []):
             story.append(Paragraph(_escape(f"AI 참고 의견 / {review.get('citation_id')} / 근거 문구 대조 "
                                            f"{'일치' if review.get('source_quotes_validated') else '불일치·미확인'}: {review.get('reason')}"),
-                                   styles["small"]))
-    reviewed = [f for f in findings if f.to_dict().get("review_note") or
-                str(f.to_dict().get("review_status", "NEEDS_REVIEW")) != "NEEDS_REVIEW"]
-    if reviewed:
-        story.append(Paragraph("실행에 저장된 검토 기록", styles["h2"]))
-        for finding in reviewed:
-            data = finding.to_dict()
-            story.append(Paragraph(_escape(f"{finding.title}: {data.get('review_status')} / {data.get('review_note', '')}"),
                                    styles["small"]))
 
 

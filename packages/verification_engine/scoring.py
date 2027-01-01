@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from packages.common.schemas import Finding
+from packages.common.unverified import truly_unverified
 from packages.common.enums import (
     ADVERSARIAL_FINDING_TYPES,
     LEGAL_FINDING_TYPES,
@@ -183,10 +184,10 @@ def aggregate_scores(result: Any) -> Dict[str, Any]:
     residue = [f for f in findings if (f.confidence_features or {}).get("defect_code") == "AI_RESPONSE_RESIDUE"]
 
     citation_total = sum(len(d.citations) for d in result.documents)
-    unverified_only = [i for i in result.unverified_items if i.get("kind") != "applicability"]
+    unverified_only = [i for i in result.unverified_items if truly_unverified(i)]
     unverified_citations = sum(
         1 for item in result.unverified_items
-        if item.get("kind") == "citation" and item.get("scope") != "PARTIAL"
+        if item.get("kind") == "citation" and truly_unverified(item)
     )
     verified_citations = sum(
         int((d.engine_data.get("legal") or {}).get("verified_count", 0)) for d in result.documents

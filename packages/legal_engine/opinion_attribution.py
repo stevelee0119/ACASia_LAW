@@ -46,7 +46,7 @@ REPORTING_TAIL_RE = re.compile(
     r"[\s\"'“”‘’]*(?:(?:(?:이?라|다|하)고\s*)?(?:판시|판단|설시)(?:하였|했|한)(?:다|습니다)"
     r"|(?:(?:이?라|다|하)고\s*)(?:보았|밝혔|하였|했)(?:다|습니다))\s*\.?\s*$")
 CLAUSE_SPLIT_RE = re.compile(r"\s*[,，;]\s*|\s+(?:하며|이며)\s+")
-FINAL_NEGATION_RE = re.compile(r"않|아니|없|못|불요|안\s*되|안\s*돼|안된")   # '…하여서는 안 된다'도 부정(TK-145)
+FINAL_NEGATION_RE = re.compile(r"않|아니|아닌|아닐|아님|없|못|불요|안\s*되|안\s*돼|안된")   # '…하여서는 안 된다'도 부정(TK-145)
 FINAL_WINDOW = 7  # 절 끝 서술어(압축 글자 수)만 보고 긍정·부정을 가린다. 앞의 종속절 부정("거치지 않은 채")은 보지 않는다
 NEGATION_RE = re.compile(r"않|아니|없|불요|못")
 ISSUE_RE = re.compile(r"(?P<issue>[^\[\]]+?)\s*여부\s*\(\s*(?P<principled>원칙적\s*)?(?P<direction>적극|소극)\s*\)")
@@ -252,6 +252,11 @@ def _clauses(core: str) -> List[str]:
     return [part for part in parts if len(_compact(part)) >= 6]
 
 
+# '직권의 남용이란 …'처럼 말뜻을 푸는 절은 쟁점의 결론이 아니다. '…이 아닐 수 있다'는 단정이 아니다.
+_DEFINITION_RE = re.compile(r"[가-힣][\"'”’」』]?(?:이)?란\s")
+_HEDGED_RE = re.compile(r"(?:아닐|않을|없을|못할)\s*(?:수|여지|가능성)(?:는|도|가|이)?\s*(?:있|크|높)")
+
+
 def direction_conflict(claim: str, holding: str) -> Optional[Dict[str, Any]]:
     """서면이 판시사항 쟁점에 대해 판결과 반대 방향으로 단정하면 그 쟁점과 방향을, 아니면 None.
 
@@ -264,6 +269,8 @@ def direction_conflict(claim: str, holding: str) -> Optional[Dict[str, Any]]:
         return None
     found = []
     for clause in clauses:
+        if _DEFINITION_RE.search(clause):
+            continue
         ranked = sorted(issues, key=lambda i: _overlap(clause, i["issue"]), reverse=True)
         best = ranked[0]
         similarity = _overlap(clause, best["issue"])
@@ -277,7 +284,8 @@ def direction_conflict(claim: str, holding: str) -> Optional[Dict[str, Any]]:
         found.append({"issue": best["issue"], "holding_direction": best["direction"],
                       "principled": best["principled"], "claim_direction": "적극" if claim_affirms else "소극",
                       "issue_similarity": round(similarity, 3), "clause": clause,
-                      "strong": similarity >= ISSUE_STRONG})
+                      "hedged": bool(_HEDGED_RE.search(clause)),
+                      "strong": similarity >= ISSUE_STRONG and not _HEDGED_RE.search(clause)})
     if not found:
         return None
     return sorted(found, key=lambda f: (not f["strong"], f["principled"], -f["issue_similarity"]))[0]

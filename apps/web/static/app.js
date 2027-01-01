@@ -1081,7 +1081,7 @@ function switchTab(tab) {
   const overviewBtn = $("overviewToggleBtn");
   if (overviewBtn) overviewBtn.classList.toggle("active", tab === "documents");
   syncMobileBottomNav(tab);
-  workflowUI.activate(tab).catch(e => toast(e.message));
+  if (tab === "legal-claims" || tab === "review") renderFindings();
 }
 async function loadProjects(options = {}) {
   state.projects = await api("/projects", { cache: "no-store", ...options });
@@ -1551,7 +1551,7 @@ function renderSummary() {
   if (state.run && ["PARTIAL_COMPLETED", "FAILED", "CANCELLED"].includes(state.run.state)) {
     const line = node("p", null, "run-status-line");
     // TK-264: 아래 '확인하지 못한 범위' 카드와 같은 기준으로 센다(적용성 판단만 남은 인용은 세지 않는다).
-    const unverifiedItemsCount = (state.run.unverified_items || []).filter(item => !isApplicabilityOnly(item)).length;
+    const unverifiedItemsCount = (state.run.unverified_items || []).filter(item => isTrulyUnverified(item)).length;
     line.append(node("strong", `${label(state.run.state)}: `),
       document.createTextNode(state.run.state === "PARTIAL_COMPLETED" ? `${unverifiedItemsCount}건을 확인하지 못했습니다. ` : "검증이 끝나지 않았습니다. "));
     line.append(button("사유 보기", action(explainRunStatus), "link-button small"));
@@ -1565,7 +1565,7 @@ function renderTemplateAOverview(stats) {
   if (!root) return;
   root.replaceChildren();
 
-  // 사람 검토 패널: 개요 폭 전체의 낮은 띠(왼쪽 제목, 오른쪽 사유 카드). 사용자 11-14 배치안 A.
+  // 확인 사항 패널: 개요 폭 전체의 낮은 띠(왼쪽 제목, 오른쪽 사유 카드). 사용자 11-14 배치안 A.
   const midGrid = node("div", null, "overview-mid-grid");
 
   // 좌측 경고 패널
@@ -1580,7 +1580,7 @@ function renderTemplateAOverview(stats) {
     });
   }
   // TK-264: 적용성 판단만 남은 인용은 '자동 확인을 끝내지 못한 항목'으로 세지 않는다.
-  const unverifiedCount = state.run ? (state.run.unverified_items || []).filter(item => !isApplicabilityOnly(item)).length : 0;
+  const unverifiedCount = state.run ? (state.run.unverified_items || []).filter(item => isTrulyUnverified(item)).length : 0;
   if (unverifiedCount > 0) {
     reasons.push({
       title: `자동 확인을 끝내지 못한 항목 ${unverifiedCount}건`,
@@ -1614,13 +1614,13 @@ function renderTemplateAOverview(stats) {
   const warnHead = node("div", null, "overview-warning-head");
   const warnTitleBox = node("div", null, "overview-warning-titlebox");
   const headline = needsReview
-    ? `사람 검토 필요 — 사유 ${reasons.length}가지`
+    ? `확인이 필요한 사항 ${reasons.length}가지`
     : "검토 안내 — 주요 확인 항목";
   warnTitleBox.append(
     node("h3", headline),
-    node("p", needsReview ? "자동 검증에서 확인이 어려운 항목이 있습니다. 전문가의 검토가 필요합니다."
-      : state.run ? "자동 검증 기준으로 표시할 사람 검토 사유가 없습니다. 세부 결과는 각 탭에서 확인합니다."
-      : "아직 검증하지 않았습니다. 검증을 시작하면 사람 검토가 필요한 항목이 여기에 모입니다.")
+    node("p", needsReview ? "자동 검증에서 찾은 문제와 확인하지 못한 항목입니다. 눌러서 내용을 보세요."
+      : state.run ? "자동 검증에서 따로 표시할 사항이 없습니다. 세부 결과는 각 탭에서 확인합니다."
+      : "아직 검증하지 않았습니다. 검증을 시작하면 확인이 필요한 사항이 여기에 모입니다.")
   );
   warnHead.append(svgEl(TEMPLATE_A_SVGS.warningTriangle, "overview-warn-icon"), warnTitleBox);
 
@@ -1641,14 +1641,14 @@ function renderTemplateAOverview(stats) {
   warnBody.append(reasonList);
   warnCard.append(warnHead, warnBody);
 
-  // 사용자 11-14: 최근 작업 활동·핵심 기능 바로가기는 현재 화면에 없는 기능·배치라 넣지 않는다(사람 검토 패널만).
+  // 사용자 11-14: 최근 작업 활동·핵심 기능 바로가기는 현재 화면에 없는 기능·배치라 넣지 않는다(확인 사항 패널만).
   midGrid.append(warnCard);
 
   root.append(midGrid);
   icons();
 }
 
-// 제9.2장. 차단 사유와 사람 검토 사유를 상태값과 함께 보여준다.
+// 제9.2장. 차단 사유와 확인 사유를 상태값과 함께 보여준다.
 // 상태값만 있으면 무엇을 고쳐야 하는지 알 수 없다.
 // V1.0.0 D3: 배포 판정(배포가능 상태·차단 사유·검증위험 지수)은 화면에 표시하지 않는다(결과 JSON에는 남는다).
 
@@ -2046,106 +2046,128 @@ function countList(entries) {
   return list;
 }
 
-// '확인 전 항목' = 시스템이 찾아낸 확인 항목 중 담당자가 아직 검토 결정을 하지 않은 것.
-// V1.0.0 D1: 탭 머리 '검토 결정 대기 n' 배지를 누르면 그 탭 행에 묶인 대기 항목만 설명한다(ids 없으면 전체).
-function explainReviewPending(ids = null, tabName = "") {
-  const pending = state.findings.filter(f => f.review_status === "NEEDS_REVIEW" && (!ids || ids.has(f.id || f.finding_id)));
-  const nature = f => f.advisory_only || ["INFO", "LOW"].includes(f.severity) ? "참고 신호(낮은 심각도·참고용)"
-    : ["UNVERIFIED", "ERROR", "SKIPPED"].includes(f.status) ? "시스템이 확인하지 못한 항목(원문 확인 필요)"
-    : "문제가 의심되는 항목(검토 후 조치 필요)";
-  const children = [
-    node("p", "‘검토 결정 대기’는 프로그램이 찾아낸 확인 항목 가운데 담당자가 아직 검토 결정(지적 수용·오탐·조치 완료)을 " +
-      "내리지 않은 개수입니다. 법률 판단은 사람이 최종 결정한다는 원칙에 따라 모든 항목은 ‘검토 결정 대기’로 시작합니다. " +
-      "따라서 이 숫자는 프로그램이 검사를 하지 못했다는 뜻이 아니라, 검사 결과를 사람이 아직 확인하지 않았다는 뜻입니다."),
-    node("h3", `${tabName ? tabName + " · " : ""}검토 결정 대기 ${pending.length}건 — 성격별`),
-    countList(countBy(pending, nature)),
-    node("h3", "심각도별"),
-    countList(countBy(pending, f => label(f.severity))),
-    node("h3", "유형별"),
-    countList(countBy(pending, f => friendlyText(label(f.type)))),
-  ];
-  const unverified = pending.filter(f => ["UNVERIFIED", "ERROR", "SKIPPED"].includes(f.status)).length;
-  if (unverified) children.push(node("p", `이 중 ${unverified}건은 프로그램이 공식 원문으로 확인하지 못한 항목입니다. ` +
-    "원인과 대책은 상단 안내의 ‘사유 보기’에서 확인할 수 있습니다.", "warning-text"));
-  children.push(node("p", "각 항목을 열어 ‘지적 수용’, ‘오탐’, ‘조치 완료’ 중 하나로 결정하면 이 숫자가 줄어듭니다.", "muted"));
-  const view = explainDialog("검토 결정 대기란", children);
-  if (!ids) children[children.length - 1].after(button("출처가 확인되지 않는 항목에서 보기", () => showPendingFindings(view), "primary"));
-}
-
-function showPendingFindings(view) {
-  view.dialog?.close?.();
-  document.querySelectorAll("dialog[open]").forEach(d => d.close());
-  if ($("reviewFilter")) $("reviewFilter").value = "NEEDS_REVIEW";
-  switchTab("review");
-  renderFindings();
-}
-
-// 확인하지 못한 항목을 원인별로 묶고 대책을 붙인다.
+// 확인하지 못한 항목의 유형·할 일. 서버(packages/common/unverified.py TYPES)와 같은 목록이다.
 const UNVERIFIED_CAUSES = [
-  ["page", "스캔 쪽의 글자를 읽지 못함(OCR)", "원본 화질을 높이거나 글자가 들어 있는 PDF·DOCX로 다시 올리세요. 관리자는 진단 화면에서 OCR 준비 상태를 확인하세요."],
-  ["body", "문서 본문을 추출하지 못함", "암호·손상 여부를 확인하고 PDF·DOCX·HWPX 등 다른 형식으로 다시 올리세요."],
-  ["budget", "문서의 외부 조회 시간 한도 소진", "출처 장애가 아닙니다. 인용이 많은 서면은 나누어 검증하세요. 반복되면 관리자가 LV_SOURCE_LOOKUP_MAX_DOCUMENT_SECONDS를 늘려야 합니다."],
-  ["connection", "외부 출처 연결 장애·시간 초과", "자동 재조회까지 실패한 항목입니다. 잠시 뒤 ‘다시 검증’을 누르세요. 반복되면 관리자가 /api/diagnostics/sources와 LV_HTTP_TIMEOUT을 확인해야 합니다."],
-  ["key", "출처 접속 키 미설정·권한 없음", "관리자가 해당 출처의 키(예: LV_LAW_GO_KR_OC)를 서버 환경변수에 설정해야 합니다."],
-  ["notfound", "공식 DB에서 같은 기록을 찾지 못함", "공식 DB는 모든 재판을 수록하지 않습니다. 판결문 사본이나 대법원 종합법률정보 등 다른 공식 경로로 직접 확인하세요. 부존재를 뜻하지 않습니다."],
+  ["notfound", "공개 DB 조회 범위에 없음", "공식 DB가 모든 재판·결정을 싣지는 않으므로 없는 근거라고 단정할 수 없습니다. 판결문·결정문 사본으로 실제 있는지 확인하세요."],
+  ["number", "사건번호가 없거나 조회 경로가 없어 찾지 못함", "서면에 적힌 정보만으로는 공식 DB에서 찾을 수 없습니다. 사건번호·안건번호와 원문 제출을 요구하세요."],
+  ["content", "인용 내용을 원문과 대조하지 못함", "근거가 있다는 것은 확인했습니다. 인용한 문구가 원문과 같은지 확인하세요."],
   ["date", "적용 기준일 미입력", "프로젝트 편집에서 적용법령 기준일(사건 발생일 등)을 입력한 뒤 다시 검증하세요."],
-  ["unsupported", "검증 경로가 없는 인용 유형", "해당 인용은 원문을 직접 확인해야 합니다."],
-  ["other", "기타", "각 항목의 사유를 확인하세요."],
+  ["effective", "사건 당시 시행되던 조문인지 확인하지 못함", "인용한 조문의 시행일이 사건 기준일 전인지 확인하세요."],
+  ["connection", "외부 출처 연결 장애·시간 초과", "잠시 뒤 ‘다시 검증’을 누르세요. 반복되면 관리자에게 알리세요."],
+  ["budget", "문서의 외부 조회 시간 한도 소진", "출처 장애가 아닙니다. 인용이 많은 서면은 나누어 검증하세요."],
+  ["key", "출처 접속 키 미설정·권한 없음", "관리자가 해당 출처의 접속 키를 서버에 설정해야 합니다."],
+  ["unsupported", "검증 경로가 없는 인용 유형", "해당 인용은 원문을 직접 확인하세요."],
+  ["page", "스캔 쪽의 글자를 읽지 못함(OCR)", "원본 화질을 높이거나 글자가 들어 있는 PDF·DOCX로 다시 올리세요."],
+  ["body", "문서 본문을 추출하지 못함", "암호·손상 여부를 확인하고 PDF·DOCX·HWPX 등 다른 형식으로 다시 올리세요."],
+  ["engine", "검사 단계가 오류로 끝남", "‘다시 검증’을 누르세요. 반복되면 관리자에게 알리세요."],
+  ["reference", "참고자료(Drive) 대조를 마치지 못함", "참고자료 대조는 보조 의견입니다. 공식 원문 확인 결과에는 영향이 없습니다."],
+  ["extra", "관련 법조문·판례 변경 추가 조회를 마치지 못함", "인용 자체의 확인 결과에는 영향이 없습니다. 필요하면 다시 검증하세요."],
+  ["other", "그 밖의 사유", "아래 기록에서 사유를 확인하세요."],
 ];
 
+const UNVERIFIED_KINDS = {page: "page", document: "body", document_body: "body", engine: "engine", reference_review: "reference",
+  reference_library: "reference", related_authority: "extra", precedent_change: "extra"};
 function unverifiedCause(item) {
   const reason = String(item.reason || "");
-  if (item.kind === "page") return "page";
-  if (item.kind === "document" || item.kind === "document_body") return "body";
+  if (UNVERIFIED_KINDS[item.kind]) return UNVERIFIED_KINDS[item.kind];
+  if (item.revision?.status === "UNKNOWN") return "connection";
   if (item.status === "SKIPPED" || /지원하지 않습니다/.test(reason)) return "unsupported";
-  if (/OC가 없거나|키|권한|401|403/.test(reason)) return "key";
+  if (/OC가 없거나|키|권한|401|403/.test(reason.replace(/시도:.*/, ""))) return "key";
   if (item.source_lookup?.budget_exhausted) return "budget";
-  if (item.source_lookup?.retryable || /재조회|시간 한도|시간 초과|보류|연결|응답을 확보하지 못|TIMEOUT|RATE_LIMITED/.test(reason)) return "connection";
+  if (item.source_lookup?.retryable || /재조회|시간 한도|시간 초과|보류|연결|응답을 확보하지 못|TIMEOUT|RATE_LIMITED|조회 불가\(/.test(reason)) return "connection";
   if (/기준일이 입력되지 않았다/.test(reason)) return "date";
-  if (/찾지 못|확인되지 않|일치하는 기록|미수록|NOT_FOUND|확인 불가/.test(reason)) return "notfound";
+  if (/정확한 안건·사건번호|사건번호를 식별하지 못|공식 조회 경로가 없다|별도 공식 API 대상/.test(reason)) return "number";
+  if (/대조하지 않았다|원문 대조가 더 필요|인용 대조 불가|일부만 포함/.test(reason)) return "content";
+  if (/시행 중이었는지|시행기간|조문별 시행일/.test(reason)) return "effective";
+  if (/찾지 못|확인되지 않|확인하지 못했다 —|일치하는 기록|공식 기록이 없|미수록|미발견|NOT_FOUND|확인 불가/.test(reason)) return "notfound";
   return "other";
 }
 
-// 예전 결과에는 scope가 없다. 공식 원문으로 존재를 확인했다는 문구가 있으면 PARTIAL로 본다.
-function isPartialItem(item) {
-  // TK-264: scope는 검토 기준일 묶음 표시(incident·issue)로 덮어써져 올 수 있으므로 확인 상태(status)를 먼저 본다.
-  if (item.kind === "applicability" || item.status === "PARTIALLY_VERIFIED" || item.status === "VERIFIED") return true;
-  if (item.scope === "PARTIAL") return true;
-  if (item.scope === "UNVERIFIED") return false;
-  const reason = String(item.reason || "");
-  return /판례 존재·메타데이터 확인과 취지|조문 내용의 적용 여부는 별도 검토/.test(reason) &&
-    !["connection", "budget"].includes(unverifiedCause(item)) && unverifiedCause(item) !== "key";
+// 공식 원문으로 확인했고 남은 것이 사건 적용 판단뿐이면 미확인이 아니다. 모든 사건에서 사람이 정하는 일이라 따로 적지 않는다
+// (2027-01-01 사용자 지시). 확인 상태는 status를 먼저 본다(옛 결과의 scope는 검토 기준일 묶음으로 덮여 있다).
+const ONLY_APPLIES = /사건 적용|적용성|법률 적용 결론|부칙·경과조치|기준일·조문 시행일 또는 부분 시행 조건|사건 특정 기준일\(|내용이 개정됐다/;
+function isTrulyUnverified(item) {
+  if (item.revision?.status === "UNKNOWN") return true;
+  if (item.kind === "applicability" || item.status === "VERIFIED") return false;
+  if (item.status !== "PARTIALLY_VERIFIED" && (item.status || item.scope !== "PARTIAL")) return true;
+  const notes = String(item.reason || "").replace(/\s*\(부칙 내용:[\s\S]*?\.\.\.\)/g, "").split(";").map(n => n.trim()).filter(Boolean);
+  return !notes.every(n => ONLY_APPLIES.test(n));
+}
+
+function unverifiedTarget(item) {
+  return String(item.raw_text || item.title || "").replace(/\s+/g, " ").trim() || (item.page ? `${item.page}쪽` : "");
+}
+
+// 유형마다 한 묶음: 이름·건수, 해당 대상(같은 대상은 한 번만 적고 횟수), 할 일. 조회 기록은 접어 둔다.
+// 유형을 정하지 못한 항목은 사유가 곧 내용이므로 바로 보인다.
+function unverifiedTypeList(items, records = true) {
+  const root = node("div", null, "unverified-types");
+  for (const [key, title, action] of UNVERIFIED_CAUSES) {
+    const group = items.filter(item => unverifiedCause(item) === key);
+    if (!group.length) continue;
+    const block = node("section", null, "unverified-cause");
+    const head = node("h4", `${title} `);
+    head.append(node("span", `${group.length}건`, "unverified-count"));
+    block.append(head);
+    const targets = countBy(group.filter(unverifiedTarget), unverifiedTarget);
+    if (targets.length) {
+      const list = node("ul", null, "unverified-targets");
+      for (const [name, n] of targets) {
+        const row = node("li", friendlyText(name));
+        if (n > 1) row.append(node("span", ` ${n}곳`, "unverified-times"));
+        list.append(row);
+      }
+      block.append(list);
+    }
+    block.append(node("p", action, "unverified-action"));
+    const reasons = [...new Set(group.map(item => item.reason).filter(Boolean))];
+    if (key === "other") block.append(...reasons.map(reason => node("p", friendlyText(reason), "unverified-reason")));
+    else if (records && reasons.length) {
+      const more = node("details", null, "unverified-records"), lines = node("div");
+      for (const reason of reasons) lines.append(node("p", friendlyText(reason)));
+      more.append(node("summary", "조회 기록"), lines);
+      block.append(more);
+    }
+    root.append(block);
+  }
+  return root;
+}
+
+// 사건 기준일 이후 '인용한 그 조문'의 내용이 바뀐 경우만. 법령의 다른 조문만 개정됐으면 나오지 않는다.
+function revisedProvisions(items) {
+  const changed = items.filter(item => item.revision?.status === "CHANGED");
+  if (!changed.length) return null;
+  const rows = countBy(changed, unverifiedTarget);
+  const root = node("section", null, "revised-provisions");
+  root.append(node("h3", `사건 이후 내용이 바뀐 조문 ${rows.length}개`),
+    node("p", "사건 당시의 조문과 현행 조문의 내용이 다릅니다. 서면이 어느 쪽 내용을 근거로 들었는지 확인하세요.", "muted"));
+  for (const [name, n] of rows) {
+    const {revision} = changed.find(item => unverifiedTarget(item) === name);
+    const row = node("details"), compare = node("div", null, "revision-compare");
+    row.append(node("summary", `${name}${n > 1 ? ` · ${n}곳` : ""}`));
+    for (const [title, when, text] of [["사건 당시", revision.then_effective_from, revision.then_text], ["현행", revision.now_effective_from, revision.now_text]]) {
+      const side = node("div");
+      side.append(node("strong", `${title} (${when || "시행일 미확인"} 시행)`), node("p", text || "-"));
+      compare.append(side);
+    }
+    row.append(compare);
+    root.append(row);
+  }
+  return root;
 }
 
 function explainRunStatus() {
   const run = state.run;
   const items = run?.unverified_items || [];
-  const names = Object.fromEntries((state.result?.documents || []).map(d => [d.document_id, d.filename]));
-  // TK-264: 상단 안내·'확인하지 못한 범위' 카드와 같은 기준으로 나눈다.
-  const missing = items.filter(item => !isApplicabilityOnly(item));
-  const partial = items.filter(isApplicabilityOnly);
+  const missing = items.filter(isTrulyUnverified);
   const children = [
     node("p", run.state === "PARTIAL_COMPLETED"
       ? "‘일부 미확인’은 검증 작업은 끝까지 진행되었지만, 일부 항목을 공식 원문으로 확인하지 못했다는 뜻입니다. " +
-        "확인하지 못한 항목은 ‘문제 없음’이 아니라 ‘판단 보류’이므로 아래 원인별 대책에 따라 보완해야 합니다."
+        "확인하지 못한 항목은 ‘문제 없음’이 아니라 ‘판단 보류’이므로 아래 유형별 안내에 따라 확인하세요."
       : `현재 상태는 ‘${label(run.state)}’입니다.`),
   ];
   if (missing.length) {
-    children.push(node("h3", `확인하지 못한 항목 ${missing.length}건 — 원인별`));
-    const groups = countBy(missing, unverifiedCause);
-    for (const [cause] of groups) {
-      const [, title, remedy] = UNVERIFIED_CAUSES.find(([key]) => key === cause);
-      const group = missing.filter(item => unverifiedCause(item) === cause);
-      const block = node("div", null, "unverified-cause");
-      block.append(node("h4", `${title} ${group.length}건`), node("p", `대책: ${remedy}`, "muted"));
-      const list = node("ul", null, "reason-list");
-      for (const item of group) {
-        const where = [names[item.document_id], item.raw_text, item.page ? `${item.page}쪽` : ""].filter(Boolean).join(" · ");
-        list.append(node("li", friendlyText(`${where || "항목"} — ${item.reason || "확인하지 못함"}`)));
-      }
-      block.append(list);
-      children.push(block);
-    }
+    children.push(node("h3", `확인하지 못한 항목 ${missing.length}건 — 원인별`), unverifiedTypeList(missing));
   } else if (run.state === "PARTIAL_COMPLETED") {
     children.push(node("p", "확인하지 못한 항목 기록은 없습니다. 실행 중 오류가 있었는지 아래를 확인하세요.", "muted"));
   }
@@ -2157,18 +2179,12 @@ function explainRunStatus() {
     children.push(node("h3", "연결되지 않은 외부 출처"));
     const list = node("ul", null, "reason-list");
     // 이번 문서의 검증에 영향을 준 출처인지 함께 적는다. 영향이 없으면 결과를 낮춰 볼 이유가 없다.
-    for (const source of sources) list.append(node("li", `${source.name}: ${label(source.status)}${source.note ? ` — ${source.note}` : ""}` +
-      (source.impact_note ? ` (${source.impact_note})` : "")));
+    for (const source of sources) list.append(node("li", friendlyText(`${source.name}: ${label(source.status)}${source.note ? ` — ${source.note}` : ""}` +
+      (source.impact_note ? ` (${source.impact_note})` : ""))));
     children.push(list);
   }
-  if (partial.length) {
-    children.push(node("h3", `공식 원문 확인됨 · 사람 검토 필요 ${partial.length}건`),
-      node("p", "아래 인용은 공식 원문으로 존재와 기본 정보가 확인되었습니다. 인용 취지나 이 사건에의 적용 여부는 " +
-        "프로그램이 확정하지 않으므로 담당자가 검토해야 합니다. 확인하지 못한 항목과는 다릅니다.", "muted"));
-    const list = node("ul", null, "reason-list");
-    for (const item of partial) list.append(node("li", friendlyText(`${item.raw_text || "인용"} — ${item.reason || ""}`)));
-    children.push(list);
-  }
+  const revised = revisedProvisions(items);
+  if (revised) children.push(revised);
   const view = explainDialog(`진행 상태: ${label(run.state)}`, children);
   if (missing.some(item => ["connection", "date"].includes(unverifiedCause(item)))) {
     children[children.length - 1].after(button("다시 검증", async () => { view.dialog?.close?.();
@@ -2584,7 +2600,6 @@ function pollRun(generation, delayMs = pollDelay()) {
 async function loadResults(generation, options = {}) {
   if (!state.run) {
     renderFindings();
-    await workflowUI.refresh(options);
     return;
   }
   const result = await api(`/verification-runs/${state.run.id}/result`, options);
@@ -2595,8 +2610,6 @@ async function loadResults(generation, options = {}) {
   if (generation !== state.generation) return;
   state.result = result;
   state.findings = findings;
-  await workflowUI.refresh(options);
-  if (generation !== state.generation) return;
   renderProject();
   renderFindings();
   renderAIVerification();
@@ -2675,86 +2688,6 @@ function securityCard(docs, findings) {
   }
   return card;
 }
-
-// 검토 상태 -> 워크플로우 상태/판단 매핑
-const STATUS_TO_WORKFLOW = {
-  NEEDS_REVIEW: { workflow_state: "NOT_STARTED", decision: "UNDECIDED" },
-  ACCEPTED: { workflow_state: "COMPLETED", decision: "AGREED" },
-  FALSE_POSITIVE: { workflow_state: "COMPLETED", decision: "FALSE_POSITIVE" },
-  RESOLVED: { workflow_state: "COMPLETED", decision: "UNDECIDED" },
-};
-
-// 행 안 워크플로우 저장 (TK-60 7절: 각 finding마다 GET으로 현재 값·revision을 읽고 바꾼 칸만 덮어 PUT 전송)
-async function saveRowWorkflow(item, patch) {
-  if (!item || !item.finding_ids || !item.finding_ids.length) return;
-  const fids = item.finding_ids;
-  let failCount = 0;
-
-  for (const fid of fids) {
-    try {
-      // a. finding마다 GET /findings/{id}/workflow로 현재 값과 revision을 읽는다
-      let current = null;
-      try {
-        current = await api(`/findings/${fid}/workflow`);
-      } catch (e) {
-        current = workflowUI?.workflows?.get(fid) || { revision: 0, priority: 2, assignee: "", note: "" };
-      }
-
-      // b. 바꾼 칸만 덮어 PUT /findings/{id}/workflow로 보낸다 (메모·담당자·우선순위 각자 보존)
-      const payload = {
-        workflow_state: current.workflow_state || "NOT_STARTED",
-        decision: current.decision || "UNDECIDED",
-        priority: current.priority ?? 2,
-        assignee: current.assignee || "",
-        note: current.note || "",
-        revision: current.revision || 0,
-      };
-
-      if (patch.review_status !== undefined) {
-        const mapped = STATUS_TO_WORKFLOW[patch.review_status] || STATUS_TO_WORKFLOW.NEEDS_REVIEW;
-        payload.workflow_state = mapped.workflow_state;
-        payload.decision = mapped.decision;
-      }
-      if (patch.priority !== undefined) {
-        payload.priority = Number(patch.priority);
-      }
-      if (patch.assignee !== undefined) {
-        payload.assignee = String(patch.assignee).trim();
-      }
-      if (patch.note !== undefined) {
-        payload.note = String(patch.note);
-      }
-
-      const updated = await api(`/findings/${fid}/workflow`, {
-        method: "PUT",
-        body: payload,
-      });
-
-      // 로컬 finding 및 캐시 동기화
-      const f = (state.findings || []).find(x => (x.id || x.finding_id) === fid);
-      if (f) {
-        if (patch.review_status !== undefined) f.review_status = patch.review_status;
-        if (patch.priority !== undefined) f.priority = payload.priority;
-        if (patch.assignee !== undefined) f.assignee = payload.assignee;
-      }
-      if (workflowUI?.workflows && updated) {
-        workflowUI.workflows.set(fid, updated);
-      }
-    } catch (err) {
-      failCount++;
-    }
-  }
-
-  // c. 일부 409·오류면 실패 건수를 알리고 다시 읽는다. 성공 안내는 전부 성공했을 때만.
-  if (failCount > 0) {
-    toast(`저장 중 ${failCount}건의 충돌 또는 오류가 발생했습니다. 최신 데이터를 다시 불러옵니다.`, "error");
-    await loadResults(state.generation);
-  } else {
-    toast("검토 상태가 저장되었습니다.");
-    await loadResults(state.generation);
-  }
-}
-
 
 // TK-88: 3단 체계(AI 작성·보안 / 인용 오류·미확인 / 법률적 무리 주장) 분류
 // 1순위: 결과 유형 (FindingType / rule_id)
@@ -3121,15 +3054,6 @@ function shortReason(text, confirmed) {
   if (/^공식 DB에서 찾지 못한 [^.]{1,40}근거로 삼고 있어, 원문을 확인하기 전까지 그 주장의 근거가 확정되지 않습니다\. [^.]{1,40}실재하지 않는다는 (의미|뜻)[은는] 아닙니다\.$/.test(t))
     return "공식 DB에서 찾지 못했습니다. 원문으로 확인해 주세요.";
   return t;
-}
-
-// TK-264: 공식 원문으로 존재·일치를 확인했고 남은 것이 취지·사건 적용 판단뿐이면 '확인하지 못한 범위'가 아니다.
-// 개별 사건에의 적용 여부는 모든 사안에서 사람이 정하는 전제다(2027-01-01 사용자 지시).
-function isApplicabilityOnly(item) {
-  if (item.kind === "applicability") return true;
-  if (!isPartialItem(item)) return false;
-  const notes = String(item.reason || "").split(/;\s*/).filter(Boolean);
-  return notes.length > 0 && notes.every(n => /사건 적용|적용성/.test(n));
 }
 
 function renderReviewRow(item, tier, findingsMap) {
@@ -3553,15 +3477,11 @@ function renderFindings() {
   const rankMap = { CRITICAL: 5, HIGH: 4, MEDIUM: 3, LOW: 2, INFO: 1 };
   filteredItems.sort((a, b) => (rankMap[b.severity] || 0) - (rankMap[a.severity] || 0));
 
-  // 상단 카드 '법률적으로 무리한 주장'·탭 머리 '검토 결정 대기'는 필터와 무관한 전체 기준으로 센다(V1.0.0 1-3·D1).
+  // 상단 카드 '법률적으로 무리한 주장'은 필터와 무관한 전체 기준으로 센다(V1.0.0 1-3·D1).
   const tierCounts = {2: 0, 3: 0};
-  const pendingByTier = {2: new Set(), 3: new Set()};
   for (const item of allReviewItems) {
     const t = classifyReviewItemTier(item, findingsMap) === 2 ? 2 : 3;
     tierCounts[t] += 1;
-    for (const fid of item.finding_ids || []) {
-      if (findingsMap.get(fid)?.review_status === "NEEDS_REVIEW") pendingByTier[t].add(fid);
-    }
   }
   state.reviewTierCounts = tierCounts;
   // V1.0.0 6-1(사용자 11-13 포함 결정): 없앤 HIGH 배너 대신 'AI 작성·보안 진단' 탭 버튼에 높음 이상 건수를 단다.
@@ -3577,21 +3497,7 @@ function renderFindings() {
       aiTabButton.removeAttribute("title");
     }
   }
-  state.pendingByTier = pendingByTier;
   renderSummary();
-  for (const [id, t] of [["reviewPendingBadge", 2], ["legalPendingBadge", 3]]) {
-    const badge = $(id);
-    if (!badge) continue;
-    badge.textContent = `검토 결정 대기 ${pendingByTier[t].size}`;
-    badge.hidden = !pendingByTier[t].size;
-    if (!badge.dataset.bound) {
-      badge.dataset.bound = "1";
-      badge.setAttribute("role", "button");
-      badge.tabIndex = 0;
-      badge.title = "담당자가 아직 검토 결정(지적 수용·오탐·조치 완료)을 하지 않은 항목 — 눌러서 설명 보기";
-      badge.addEventListener("click", action(() => explainReviewPending(state.pendingByTier?.[t], t === 2 ? "출처가 확인되지 않는 항목" : "법률적으로 무리한 주장")));
-    }
-  }
 
   // 3. 2단(인용 오류·미확인) 및 3단(무리한 주장) 분리 렌더링 (TK-88)
   const tier2Items = [];
@@ -3716,25 +3622,18 @@ function renderFindings() {
   const unverifiedContainer = $("unverifiedScopeContainer");
   if (unverifiedContainer) {
     unverifiedContainer.replaceChildren();
-    // TK-264: 적용성 판단만 남은 항목은 뺀다. 남는 것이 없으면 카드를 만들지 않는다.
-    const unverifiedShown = (state.run?.unverified_items || []).filter(it => !isApplicabilityOnly(it));
-    if (unverifiedShown.length) {
-      // V1.0.0 6-6: 경고색 카드에 종류별 건수를 먼저 보이고, 펼치면 목록.
-      const items = unverifiedShown;
-      const kinds = {citation: "인용", reference_library: "참고자료"};
-      const counts = {};
-      for (const it of items) { const k = kinds[it.kind] || "기타"; counts[k] = (counts[k] || 0) + 1; }
+    // 실제로 확인하지 못한 것이 없으면 카드를 만들지 않는다.
+    const all = state.run?.unverified_items || [], items = all.filter(isTrulyUnverified);
+    if (items.length) {
+      const counts = countBy(items, it => ({reference_library: "참고자료", reference_review: "참고자료", citation: "인용"})[it.kind] || "기타");
       const card = node("details", null, "unverified-card");
       const head = node("summary");
-      head.append(node("strong", `확인하지 못한 범위 ${items.length}건`), node("span", ` · ${Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(" · ")}`, "unverified-counts"));
-      card.append(head);
-      const list = node("ol", null, "unverified-list");
-      for (const item of items) {
-        list.append(node("li", friendlyText(`${item.raw_text || item.document_id || ""}${item.page ? ` · ${item.page}쪽` : ""}: ${item.reason || "확인하지 못함"}`)));
-      }
-      card.append(list);
+      head.append(node("strong", `확인하지 못한 범위 ${items.length}건`), node("span", ` · ${counts.map(([k, n]) => `${k} ${n}`).join(" · ")}`, "unverified-counts"));
+      card.append(head, unverifiedTypeList(items, false));
       unverifiedContainer.append(card);
     }
+    const revised = revisedProvisions(all);
+    if (revised) unverifiedContainer.append(revised);
   }
 
   const refContainer = $("reviewReferencesContainer");
@@ -3952,9 +3851,23 @@ function formatTimelineDateLabel(item) {
   return `${String(Number(match[1]) % 100).padStart(2, "0")}.${Number(match[2])}.${Number(match[3])}.(${weekdays[dt.getDay()]})`;
 }
 
+// TK-266: 날짜 다음에 시각으로 정렬한다. 시각을 적지 않은 사실은 그날의 맨 앞에 둔다.
 function timelineSortKey(item) {
   const raw = String(item?.date || item?.event_date || "").trim();
-  return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : "9999-99-99";
+  const day = /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : "9999-99-99";
+  return `${day} ${Number.isFinite(item?.time_minutes) ? String(item.time_minutes + 1).padStart(4, "0") : "0000"}`;
+}
+
+// 쪽이 정해져 있는 파일은 PDF뿐이다. 한글·워드 파일은 모두 1쪽으로 읽히므로 장·절로 위치를 적는다.
+function timelinePlace(doc, item) {
+  const paged = item.page && (!doc || /\.pdf$/i.test(doc.filename || ""));
+  return paged ? `${item.page}쪽` : String(item.section || "").replace(/ /g, "\u00a0");
+}
+
+// 같은 사실을 여러 곳에 적었으면 위치를 모두 적는다.
+function timelineSourceLabel(doc, item) {
+  const places = [item, ...(item.same_time_statements || [])].map(i => timelinePlace(doc, i)).filter(Boolean);
+  return [doc?.filename || "서면", [...new Set(places)].join(", ")].filter(Boolean).join(" ");
 }
 
 function formatTimelineEvidence(item) {
@@ -3964,6 +3877,34 @@ function formatTimelineEvidence(item) {
   return texts.length ? texts.join(", ") : "[근거 미작성]";
 }
 
+// TK-268: 양측이 말하는 사실이 다르면 그 차이를 사실 아래에 나란히 둔다. 법리 주장은 서버가 덜어 낸다.
+function timelinePositions(event) {
+  return (event.disputes || []).filter(d => d.positions?.length).map((dispute, _, all) => {
+    const box = node("div", null, "timeline-positions"), list = node("ul");
+    box.append(node("div", new Set(dispute.positions.map(p => p.party)).size > 1 ? "양측이 말하는 사실이 다름" : "한쪽이 다르게 말함", "timeline-positions-title"));
+    if (all.length > 1 && dispute.topic) box.append(node("div", dispute.topic, "timeline-positions-topic"));
+    for (const position of dispute.positions) {
+      const row = node("li"), doc = state.documents.find(d => d.id === position.document_id);
+      row.append(node("strong", position.party), node("span", position.summary || position.text));
+      const place = timelinePlace(doc, position);
+      if (place) row.append(node("span", ` (${place})`, "timeline-place"));
+      if (position.text && position.text !== position.summary) row.title = position.text;
+      list.append(row);
+    }
+    box.append(list);
+    return box;
+  });
+}
+function timelinePositionLines(event) {
+  return (event.disputes || []).flatMap(d => (d.positions || []).map(p => `${p.party}: ${p.summary || p.text}`));
+}
+// 상세 창에 넘길 원문 위치. 확인 항목(finding)이 아니므로 등급·판정 정보는 없다.
+function timelineSource(event) {
+  const statements = [event, ...(event.same_time_statements || [])].filter(s => s.description && (!s.document_id || s.document_id === event.document_id));
+  return {place: true, page: event.page, title: `${formatTimelineDateLabel(event)} ${event.formatted_time || ""}`.trim(),
+    detail: event.formatted_content || "",
+    evidence: statements.map(s => ({excerpt: s.description, page: s.page, block_id: s.block_id, document_id: event.document_id}))};
+}
 function renderTimeline() {
   const tbody = $("timelineRows");
   const emptyEl = $("timelineEmpty");
@@ -3983,8 +3924,8 @@ function renderTimeline() {
         "| 일시 | 내용 | 관련근거 |",
         "| :--- | :--- | :--- |",
         ...rawEvents.map(ev => {
-          const d = escapeMd(formatTimelineDateLabel(ev));
-          const c = escapeMd(ev.formatted_content || ev.description || ev.text || "");
+          const d = escapeMd(`${formatTimelineDateLabel(ev)} ${ev.formatted_time || ""}`);
+          const c = escapeMd([ev.formatted_content || ev.description || ev.text || "", ...timelinePositionLines(ev)].join(" / "));
           const e = escapeMd(formatTimelineEvidence(ev));
           return `| ${d} | ${c} | ${e} |`;
         }),
@@ -3996,23 +3937,42 @@ function renderTimeline() {
     const tr = document.createElement("tr");
     const dateTd = document.createElement("td");
     dateTd.append(node("strong", formatTimelineDateLabel(e), "timeline-date-text"));
-    const srcDoc = state.documents.find(d => d.id === e.document_id);
-    if (srcDoc || e.page) {
-      const locBtn = node("button", `${srcDoc?.filename || "서면"}${e.page ? ` ${e.page}쪽` : ""}`, "timeline-source-link");
-      locBtn.type = "button";
-      if (srcDoc) locBtn.onclick = () => openDocument(srcDoc, e.page ? { page: e.page, title: formatTimelineDateLabel(e) } : null);
-      dateTd.append(locBtn);
-    }
+    if (e.formatted_time) dateTd.append(node("span", e.formatted_time, "timeline-time-text"));
 
     const contentTd = document.createElement("td");
-    contentTd.textContent = String(e.formatted_content || e.description || e.text || "").trim() || "-";
+    contentTd.append(node("div", String(e.formatted_content || e.description || e.text || "").trim() || "-", "timeline-content"));
+    // 내용은 핵심 사실 요약이다. 요약이 뜻을 바꾸지 않았는지 볼 수 있게 원문을 함께 둔다.
+    const restated = Array.isArray(e.same_time_statements) ? e.same_time_statements : [];
+    const originals = [e, ...restated].filter(r => r.description);
+    const srcDoc = state.documents.find(d => d.id === e.document_id);
+    if (originals.length > 1 || (originals[0] && originals[0].description !== e.formatted_content)) {
+      const more = node("details", "", "timeline-original");
+      const list = node("ul");
+      for (const r of originals) {
+        const item = node("li", r.description);
+        const place = originals.length > 1 ? timelinePlace(srcDoc, r) : "";
+        if (place) item.append(node("span", ` (${place})`, "timeline-place"));
+        list.append(item);
+      }
+      more.append(node("summary", originals.length > 1 ? `원문 ${originals.length}건` : "원문"), list);
+      contentTd.append(more);
+    }
+    contentTd.append(...timelinePositions(e));
 
+    // 관련근거: 서면이 든 증거가 먼저, 그 사실이 적힌 파일과 위치가 다음 줄이다.
     const evTd = document.createElement("td");
     const evidenceText = formatTimelineEvidence(e);
-    if (evidenceText === "[근거 미작성]") {
-      evTd.append(node("span", "[근거 미작성]", "badge evidence-missing"));
-    } else {
-      evTd.textContent = evidenceText;
+    const evidence = node("div", "", "timeline-evidence");
+    if (evidenceText === "[근거 미작성]") evidence.append(node("span", "[근거 미작성]", "badge evidence-missing"));
+    else evidence.textContent = evidenceText;
+    evTd.append(evidence);
+    if (srcDoc || e.page) {
+      const source = node("div", "", "timeline-source");
+      const locBtn = node("button", timelineSourceLabel(srcDoc, e), "timeline-source-link");
+      locBtn.type = "button";
+      if (srcDoc) locBtn.onclick = () => openDocument(srcDoc, timelineSource(e));
+      source.append(locBtn);
+      evTd.append(source);
     }
 
     tr.append(dateTd, contentTd, evTd);
@@ -4021,24 +3981,26 @@ function renderTimeline() {
   labelTableCells("timelineTable");
 }
 async function openDocument(d, finding = null, runId = state.run?.id) {
-  state.viewing = {
-    document: d,
-    finding
-  };
+  const viewing = state.viewing = {document: d, finding, targets: [], cards: new Map()};
   state.page = finding?.page || 1;
   $("detailTitle").textContent = friendlyText(finding?.title) || "자료 원문";
   $("viewerFilename").textContent = d.filename;
   $("originalDownload").href = `/api/documents/${d.id}/original`;
   $("originalDownload").hidden = false;
+  $("pageArea").replaceChildren();
   $("detailContent").replaceChildren();
   if (finding) renderDetail(finding);
   else $("detailContent").append(node("p", `${d.evidence_number||"증거번호 미지정"} · ${label(d.submitted_by)}`), node("p", `SHA-256: ${d.sha256}`, "technical"));
   if (!$("detailDialog").open) $("detailDialog").showModal();
   const blocks = await api(`/documents/${d.id}/blocks?include_hidden=false${runId?`&run_id=${runId}`:""}`);
-  if (state.viewing?.document?.id !== d.id) return;
-  state.pages = blocks.pages;
-  state.blocks = blocks.blocks;
+  if (state.viewing !== viewing) return;
+  state.pages = blocks.pages || [];
+  state.blocks = blocks.blocks || [];
+  linkEvidence();
+  // 첫 근거가 있는 곳을 바로 연다. 결과에 쪽이 없어도 본문에서 찾은 위치를 쓴다.
+  if (viewing.targets.length) state.page = viewing.targets[0].page || state.page;
   await renderPage();
+  if (viewing.targets.length) showEvidence(viewing.targets[0].number, false);
 }
 async function openFinding(f) {
   const d = state.documents.find(d => d.id === f.document_id);
@@ -4050,93 +4012,123 @@ async function openFinding(f) {
   $("prevPage").disabled = true;
   $("nextPage").disabled = true;
   $("pageNumber").textContent = "";
-  $("pageArea").replaceChildren();
+  $("pageArea").replaceChildren(node("p", "여러 자료를 함께 본 결과라 한 본문에 표시하지 않습니다.", "muted"));
   $("detailContent").replaceChildren();
   renderDetail(f);
-  $("detailDialog").showModal();
+  if (!$("detailDialog").open) $("detailDialog").showModal();
+}
+// 오른쪽 근거마다 본문 위치를 찾아 번호를 붙인다. 서면 본문이 아닌 근거(공식 원문·설명)는 그렇다고 적는다.
+function linkEvidence() {
+  const viewing = state.viewing;
+  const link = ({item, card}) => {
+    const parts = !item.document_id || item.document_id === viewing.document.id ? sourceView.locate(item, state.blocks) : null;
+    if (!parts) return false;
+    const number = viewing.cards.size + 1;
+    viewing.targets.push(...parts.map((part, i) => ({...part, number, first: i === 0})));
+    viewing.cards.set(number, card);
+    card.prepend(node("span", String(number), "evidence-number"));
+    card.append(button("본문에서 보기", () => showEvidence(number), "evidence-jump"));
+    return true;
+  };
+  for (const row of viewing.pending || []) if (!link(row)) row.card.append(node("small", "서면 밖 자료·설명", "muted"));
+  // 근거가 모두 공식 기록·설명이면, 이 항목이 가리키는 인용을 본문에 표시한다.
+  const id = viewing.finding?.confidence_features?.citation_id;
+  const citation = !viewing.cards.size && id && (state.result?.documents || []).flatMap(d => d.citations || []).find(c => c.citation_id === id);
+  if (citation?.raw_text) {
+    const card = evidenceCard(citation.raw_text, "서면의 인용");
+    if (link({item: {...citation, excerpt: citation.raw_text}, card})) viewing.evidenceRoot.prepend(card);
+  }
+}
+function evidenceCard(text, caption) {
+  const card = node("blockquote", null, "evidence");
+  if (caption) card.append(node("span", friendlyText(caption), "evidence-caption"));
+  card.append(node("span", text, "evidence-text"));
+  return card;
+}
+async function showEvidence(number, fromRight = true) {
+  const viewing = state.viewing, target = viewing?.targets.find(t => t.number === number);
+  if (!target) return;
+  if (target.page && target.page !== state.page) { state.page = target.page; await renderPage(); }
+  for (const [n, card] of viewing.cards) card.classList.toggle("current", n === number);
+  const marks = [...$("pageArea").querySelectorAll("[data-evidence]")];
+  for (const mark of marks) mark.classList.toggle("current", mark.dataset.evidence === String(number));
+  const mark = marks.find(m => m.dataset.evidence === String(number));
+  if (mark) {
+    // 창 전체가 아니라 왼쪽 본문만 움직인다.
+    const area = $("pageArea"), gap = mark.getBoundingClientRect().top - area.getBoundingClientRect().top;
+    area.scrollTop += gap - area.clientHeight / 4;
+    if (fromRight && innerWidth <= 900) area.scrollIntoView({block: "nearest"});
+  }
+}
+function pickEvidence(number) {
+  showEvidence(number, false);
+  state.viewing?.cards.get(number)?.scrollIntoView({block: "nearest"});
 }
 async function renderPage() {
-  const {
-    document: d,
-    finding: f
-  } = state.viewing;
+  const {document: d, finding: f, targets} = state.viewing;
   $("pageNumber").textContent = `${state.page} / ${Math.max(state.pages.length,state.page)}`;
   $("prevPage").disabled = state.page <= 1;
   $("nextPage").disabled = state.page >= state.pages.length;
-  $("pageArea").replaceChildren();
-  if (d.filename.toLowerCase().endsWith(".pdf")) {
-    const img = node("img");
-    img.alt = `${d.filename} ${state.page}쪽 원문`;
-    img.src = `/api/documents/${d.id}/pages/${state.page}.png`;
-    img.onerror = () => empty($("pageArea"), "이 페이지의 원문 이미지를 표시할 수 없습니다.");
-    $("pageArea").append(img);
-    const page = state.pages.find(p => p.page_number === state.page);
-    if (f?.bbox && f.page === state.page && page?.width && page?.height) {
-      const [x0, y0, x1, y1] = f.bbox;
-      const box = node("div", null, "highlight-box");
-      Object.assign(box.style, {
-        left: `${x0/page.width*100}%`,
-        top: `${y0/page.height*100}%`,
-        width: `${(x1-x0)/page.width*100}%`,
-        height: `${(y1-y0)/page.height*100}%`
-      });
-      $("pageArea").append(box);
-    }
-  } else {
-    $("pageArea").append(node("p", "추출된 본문", "muted"), node("pre", (state.blocks || []).filter(b => b.page === state.page).map(b => b.text).join("\n\n") || "본문 추출 결과가 없습니다."));
+  const area = $("pageArea"), blocks = (state.blocks || []).filter(b => b.page === state.page);
+  area.replaceChildren();
+  area.scrollTop = 0;
+  if (!d.filename.toLowerCase().endsWith(".pdf")) {
+    area.append(sourceView.textPage(blocks, targets, pickEvidence));
+    return;
+  }
+  const sheet = node("div", null, "source-page page-sheet"), img = node("img");
+  img.alt = `${d.filename} ${state.page}쪽 원문`;
+  img.src = `/api/documents/${d.id}/pages/${state.page}.png`;
+  // 쪽 그림을 만들 수 없으면 추출한 본문을 대신 보인다.
+  img.onerror = () => { if (sheet.isConnected) area.replaceChildren(node("p", "쪽 그림을 표시할 수 없어 추출한 본문을 보입니다.", "muted"), sourceView.textPage(blocks, targets, pickEvidence)); };
+  sheet.append(img);
+  area.append(sheet);
+  const page = state.pages.find(p => p.page_number === state.page);
+  if (!page?.width || !page?.height) return;
+  const boxes = targets.filter(t => t.page === state.page && t.block.bbox).map(t => [t.block.bbox, t.number]);
+  if (!boxes.length && f?.bbox && f.page === state.page) boxes.push([f.bbox, null]);
+  for (const [[x0, y0, x1, y1], number] of boxes) {
+    const box = node("div", null, "highlight-box");
+    Object.assign(box.style, {left: `${x0/page.width*100}%`, top: `${y0/page.height*100}%`,
+      width: `${(x1-x0)/page.width*100}%`, height: `${(y1-y0)/page.height*100}%`});
+    if (number) { box.dataset.evidence = number; box.append(node("span", String(number), "evidence-number")); }
+    sheet.append(box);
   }
 }
 
 function renderDetail(f) {
   const area = $("detailContent");
-  area.replaceChildren(node("span", `${label(f.severity)} · ${label(f.status)}`, `badge ${f.severity}`), node("p", friendlyText(f.detail)));
+  area.replaceChildren();
+  if (!f.place) area.append(findingNavigation(f), node("span", `${label(f.severity)} · ${label(f.status)}`, `badge ${f.severity}`));
+  const detail = friendlyText(sourceView.withoutRepeatedExcerpt(f.detail, f.evidence)).replace(/([^.])\.\.$/, "$1.");
+  if (detail) area.append(node("p", detail));
+  const pending = [], root = node("div", null, "evidence-list");
   for (const e of f.evidence || []) {
-    area.append(node("blockquote", e.sealed ? "보호된 내용은 별도 열람 승인이 필요합니다." : e.excerpt || e.description || e.note || "발췌문 없음", "evidence"));
+    const card = e.sealed ? evidenceCard("보호된 내용은 별도 열람 승인이 필요합니다.") :
+      evidenceCard(e.excerpt || e.description || e.note || "발췌문 없음", e.excerpt ? e.description : "");
+    root.append(card);
+    if (!e.sealed && e.excerpt) pending.push({item: e, card});
   }
+  area.append(root);
+  if (state.viewing) Object.assign(state.viewing, {pending, evidenceRoot: root});
   for (const source of f.sources || []) area.append(safeLink(typeof source === "string" ? source : source.url, "근거 출처"), node("br"));
+  if (f.place) return;
+  area.append(...workflowUI.citationReviews(f));
   const technical = node("details", null, "detail-section");
   technical.append(node("summary", "기술적 판정 정보"), node("pre", `유형: ${f.type}\n상태: ${f.status}\n엔진: ${f.engine}\n근거 등급: ${f.evidence_grade}\n신뢰도 지표: ${f.confidence} (확률 아님)\n실행 ID: ${f.run_id}`, "technical"));
-  technical.append(node("p", f.detail, "technical"));
   area.append(technical);
-  const form = node("form", null, "detail-section");
-  form.append(node("h3", "담당 변호사 판단"));
-  const select = node("select");
-  select.setAttribute("aria-label", "담당 변호사 판단");
-  for (const status of ["NEEDS_REVIEW", "ACCEPTED", "FALSE_POSITIVE", "RESOLVED"]) {
-    const option = node("option", label(status));
-    option.value = status;
-    select.append(option);
+  icons();
+}
+function findingNavigation(f) {
+  const nav = node("div", null, "toolbar finding-navigation"), all = state.findings || [], index = all.findIndex(item => item.id === f.id);
+  for (const [step, icon, title] of [[-1, "arrow-left", "이전 항목"], [1, "arrow-right", "다음 항목"]]) {
+    const target = all[(index + step + all.length) % all.length];
+    const move = iconButton(icon, title, () => openFinding(target));
+    move.disabled = index < 0 || !target || target.id === f.id;
+    nav.append(move);
   }
-  select.value = f.review_status;
-  const note = node("textarea");
-  note.value = f.review_note;
-  note.rows = 4;
-  note.placeholder = "검토 의견 및 조치 내용";
-  note.setAttribute("aria-label", "검토 의견");
-  const save = node("button", "판단 저장", "primary");
-  save.type = "submit";
-  form.append(select, note, save);
-  form.onsubmit = action(async event => {
-    event.preventDefault();
-    save.disabled = true;
-    try {
-      const updated = await api(`/findings/${f.id}/review`, {
-        method: "PATCH",
-        body: {
-          review_status: select.value,
-          note: note.value
-        }
-      });
-      state.findings = state.findings.map(item => item.id === f.id ? updated : item);
-      renderSummary();
-      renderFindings();
-      toast("판단을 저장했습니다.");
-    } finally {
-      save.disabled = false;
-    }
-  });
-  area.append(form);
-  workflowUI.enhanceFinding(f, form, area).catch(e => toast(e.message));
+  if (index >= 0) nav.append(node("span", `${index + 1} / ${all.length}`, "muted"));
+  return nav;
 }
 async function loadReports() {
   const id = state.project.id;
@@ -4549,7 +4541,8 @@ function missingModules() {
   return [
     [typeof operationsUI, "로그인·계정"],
     [typeof adminUI, "사용자 관리"],
-    [typeof workflowUI, "검토 작업"],
+    [typeof workflowUI, "입력 창"],
+    [typeof sourceView, "원문 보기"],
     [typeof projectTools, "프로젝트 관리"],
   ].filter(([kind]) => kind === "undefined").map(([, label]) => label);
 }

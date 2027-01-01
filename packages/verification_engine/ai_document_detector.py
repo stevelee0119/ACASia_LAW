@@ -23,6 +23,7 @@ from packages.common.enums import (
     VerificationStatus,
 )
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
+from packages.claim_engine.chronology import narrative_units
 from packages.common.textutil import sentences
 from packages.llm_router import LLMRouter
 from packages.llm_router.providers import LLMRequest
@@ -887,6 +888,32 @@ def reconcile_model_fact_remarks(findings: List[Finding], stats: Optional[Dict[s
     return out
 
 
+def _locate_quote(doc: NormalizedDocument, quote: str) -> Dict[str, Any]:
+    """모델이 일부만 옮긴 문구를 서면에서 찾아, 그 문구가 든 문장 전체와 위치를 돌려준다. 못 찾으면 받은 문구만 준다."""
+    wanted = re.sub(r"\s+", "", quote)
+    for block in doc.body_blocks() if wanted else ():
+        offsets = [i for i, char in enumerate(block.text) if not char.isspace()]
+        at = "".join(block.text[i] for i in offsets).find(wanted)
+        if at < 0:
+            continue
+        start, end = offsets[at], offsets[at + len(wanted) - 1] + 1
+        for unit in narrative_units(block.text, (block.attributes or {}).get("lines")):
+            inside = [(a, b) for _, a, b in unit if a < end and start < b]
+            if inside:
+                start, end = min(start, inside[0][0]), max(end, inside[-1][1])
+                end += len(re.match(r"[.!?\"”’)]*", block.text[end:]).group())
+        return {"excerpt": block.text[start:end], "block_id": block.block_id, "page": block.page, "span": (start, end)}
+    return {"excerpt": quote}
+
+
+def _quote_evidence(doc: NormalizedDocument, exc: Dict[str, Any], description: str) -> Evidence:
+    found = _locate_quote(doc, str(exc.get("snippet") or ""))
+    return Evidence.create(
+        description=description, grade=EvidenceGrade.C, document_id=doc.document_id, supports=False,
+        excerpt=found["excerpt"], block_id=found.get("block_id"),
+        page=found.get("page") or exc.get("page"), span=found.get("span") or exc.get("span"))
+
+
 def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResult) -> List[Finding]:
     """분석 결과를 시스템 Finding 목록으로 변환."""
     findings: List[Finding] = []
@@ -964,15 +991,7 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
         )
     elif result.verdict == "AI_PARTIAL_GENERATION":
         partial_ev = [
-            Evidence.create(
-                description=f"상위 기여 문단: {exc.get('reason') or 'AI 문체 신호'}",
-                grade=EvidenceGrade.C,
-                document_id=doc.document_id,
-                page=exc.get("page"),
-                span=exc.get("span"),
-                excerpt=str(exc.get("snippet") or "")[:300],
-                supports=False,
-            )
+            _quote_evidence(doc, exc, f"상위 기여 문단: {exc.get('reason') or 'AI 문체 신호'}")
             for exc in result.suspicious_excerpts[:4]
             if exc.get("snippet")
         ]
@@ -1059,15 +1078,7 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
             m for r in all_residues if r.get("objective") for m in (r.get("matches") or [])[:2]
         ]
         cluster_ev = [
-            Evidence.create(
-                description=f"상위 기여 문단: {exc.get('reason') or 'AI 문체 신호'}",
-                grade=EvidenceGrade.C,
-                document_id=doc.document_id,
-                page=exc.get("page"),
-                span=exc.get("span"),
-                excerpt=str(exc.get("snippet") or "")[:300],
-                supports=False,
-            )
+            _quote_evidence(doc, exc, f"상위 기여 문단: {exc.get('reason') or 'AI 문체 신호'}")
             for exc in result.suspicious_excerpts[:4]
             if exc.get("snippet")
         ]
@@ -1110,35 +1121,29 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
 
     # 개별 의심 문단: 작성 주체에 관한 참고 신호다. 내용의 오류(환각)와 섞지 않는다.
     for exc in result.suspicious_excerpts[:4]:
-        snippet = exc.get("snippet", "")
-        reason = exc.get("reason", "")
-        if snippet:
-            findings.append(
-                Finding.create(
-                    type=FindingType.AI_AUTHORSHIP_LIKELY,
-                    status=VerificationStatus.UNVERIFIED,
-                    severity=Severity.INFO,
-                    evidence_grade=EvidenceGrade.C,
-                    advisory_only=True,
-                    title="AI 작성 참고 신호 문구 (내용 오류 판정 아님)",
-                    detail=f"근거: {reason}. 발췌: \"{snippet[:150]}...\"",
-                    confidence=confidence_score(features),
-                    confidence_features=features,
-                    document_id=doc.document_id,
-                    engine=ENGINE_NAME,
-                    tags=["AUTHORSHIP", "AUTHORSHIP_SIGNAL"],
-                    evidence=[
-                        Evidence.create(
-                            description="의심 문구 발췌",
-                            grade=EvidenceGrade.C,
-                            document_id=doc.document_id,
-                            page=exc.get("page"),
-                            span=exc.get("span"),
-                            excerpt=snippet[:300],
-                            supports=False,
-                        )
-                    ],
-                )
+        if not exc.get("snippet"):
+            continue
+        evidence = _quote_evidence(doc, exc, "의심 문구 발췌")
+        block = next((b for b in doc.body_blocks() if b.block_id == evidence.block_id), None)
+        findings.append(
+            Finding.create(
+                type=FindingType.AI_AUTHORSHIP_LIKELY,
+                status=VerificationStatus.UNVERIFIED,
+                severity=Severity.INFO,
+                evidence_grade=EvidenceGrade.C,
+                advisory_only=True,
+                title="AI 작성 참고 신호 문구 (내용 오류 판정 아님)",
+                detail=f"근거: {str(exc.get('reason') or '').rstrip(' .')}. 발췌: \"{evidence.excerpt}\"",
+                confidence=confidence_score(features),
+                confidence_features=features,
+                document_id=doc.document_id,
+                block_id=evidence.block_id,
+                page=evidence.page,
+                bbox=block.bbox if block else None,
+                engine=ENGINE_NAME,
+                tags=["AUTHORSHIP", "AUTHORSHIP_SIGNAL"],
+                evidence=[evidence],
             )
+        )
 
     return findings

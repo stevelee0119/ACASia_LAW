@@ -263,6 +263,16 @@ def _generalization(sentence: str, previous: str) -> Optional[ClaimMatch]:
         "전칭 명제는 그 범위를 뒷받침하는 근거가 있어야 한다.", {"quantifier": quantifier.group(0).strip()})
 
 
+# 법정형('5년 이하의 징역')이나 조문 문구의 인용('…에 처한다"고 규정한다')은 처벌해 달라는 청구가 아니다.
+_STATUTORY_RANGE_RE = re.compile(r"(?:이하|이상)의\s*(?:유기\s*)?$")
+_STATUTE_QUOTE_TAIL_RE = re.compile(r"[\s\"'”’」』]*(?:라?고|하도록|도록)\s*(?:규정|정하|되어)")
+
+
+def _asks_for_punishment(sentence: str) -> bool:
+    return any(not _STATUTORY_RANGE_RE.search(sentence[:m.start()]) and not _STATUTE_QUOTE_TAIL_RE.match(sentence, m.end())
+               for m in CRIMINAL_RELIEF_RE.finditer(sentence))
+
+
 def _remedy(sentence: str, in_relief: bool, criminal_doc: bool) -> Optional[ClaimMatch]:
     punitive = PUNITIVE_RE.search(sentence)
     if punitive and not _has_citation(sentence):
@@ -272,7 +282,7 @@ def _remedy(sentence: str, in_relief: bool, criminal_doc: bool) -> Optional[Clai
             "민법상 손해배상은 통상의 손해(민법 제393조, 불법행위는 제763조로 준용)를 한도로 한다. 손해액의 배수를 "
             "배상하게 하려면 그렇게 정한 개별 법률 조항이 있어야 하는데, 서면은 근거 조항을 들지 않았다.",
             {"remedy": punitive.group(0)})
-    if not criminal_doc and CRIMINAL_RELIEF_RE.search(sentence):
+    if not criminal_doc and (CRIMINAL_RELIEF_RE.search(sentence) if in_relief else _asks_for_punishment(sentence)):
         return ClaimMatch(
             "NO_BASIS_REMEDY", sentence, 0, "형사절차가 아닌 민사소송에서 형벌(징역형) 선고 청구 (소송형태·관할 결함)", "A", "CONTRADICTED",
             [_source("형사소송법 제246조"), _source("민사소송법 제248조")],

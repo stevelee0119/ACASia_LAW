@@ -27,6 +27,8 @@ from packages.pii_engine.detector import (
 from packages.pii_engine.name_stopwords import PERSON_CATEGORY_STOPWORDS
 
 from .calculation import parse_amounts
+from .chronology import (DATE_RE, DateContext, Entry, is_heading, is_not_fact_line, narrative_units,
+                         prose_entries, states_timed_fact, table_entries)
 from .classification import (classify_sentence, document_kind, segment_kind, assertion_mode,
                              event_role, NOMINAL_FACT_RE, PAST_FACT_RE, OPINION_RE as EXPLICIT_OPINION_RE)
 from .entity_resolution import resolve_entities
@@ -49,9 +51,6 @@ FACT_RE = re.compile(
     r"마무리되었습니다|종료되었습니다|확인되었습니다|통보하였습니다|협의하였습니다|요청하였습니다)"
 )
 
-DATE_RE = re.compile(
-    r"(?P<y>(?:19|20)\d{2})\s*[.\-년]\s*(?P<m>\d{1,2})\s*[.\-월]\s*(?P<d>\d{1,2})\s*[일]?"
-)
 PARTIAL_DATE_RE = re.compile(r"(?<![\d가-힣])\d{1,2}\s*월\s*\d{1,2}\s*일(?![자])")
 EVENT_KIND_RE = [
     ("CONTRACT", re.compile(r"(계약(?:을)?\s*체결|약정|합의)")),
@@ -447,6 +446,13 @@ _PRECEDENT_COURT_CUE_RE = re.compile(
     # 종류어 앞 수식어는 선택이다. 앞에 지명이 붙지 않는 이름도 받는다.
     r"(?:대법원|헌법재판소|전원합의체|[가-힣]{0,10}(?:지방|고등|가정|행정|회생|특허|군사)법원)"
 )
+# 재결례 인용('○○행정심판위원회 2024. 2. 15. 재결 2023-1234')과 판결 제목 줄('○○지방법원 … 선고 … 판결')
+_RULING_AFTER_RE = re.compile(r"^\s*\.?\s*자?\s*(?:재결|의결|결정)\s*(?:제\s*)?\d{2,4}\s*[-가-힣]")
+_JUDGMENT_TITLE_AFTER_RE = re.compile(r"^\s*\.?\s*선고\s[^.]*(?:판결|결정)\s*$")
+# 시행 중인 법령을 꾸미는 날짜('…부터 시행된 개정 ○○법')와 헌법불합치의 잠정 적용 기한
+_STATUTE_MODIFIER_AFTER_RE = re.compile(
+    r"^\s*\.?\s*부터\s*시행(?:된|되는|되고\s*있는|하는)\s+(?:개정\s*)?[가-힣]*(?:법|법률|법령|시행령|시행규칙|규칙|조례|규정)")
+_INTERIM_EFFECT_AFTER_RE = re.compile(r"^\s*\.?\s*까지(?:만)?\s*(?:잠정|계속)\s*적용")
 _PRECEDENT_AFTER_RE = re.compile(
     r"^\s*\.?\s*(?:(?:선고|자)\s*(?:전원재판부\s*|전원합의체\s*)?\d{2,4}[가-힣]{1,4}\d+|"
     r"(?:전원합의체\s*)?\d{2,4}[가-힣]{1,4}\d+\s*(?:전원재판부\s*)?(?:판결|결정|명령))"
@@ -524,7 +530,9 @@ def _is_legal_authority_date(sentence: str, match_start: int, match_end: int) ->
     after = sentence[match_end:]
 
     # 1) 판례/헌재 결정 인용 날짜 ("대법원 2021. 5. 13. 선고 2020다12345 판결", "2019. 7. 18.자 2018헌마100")
-    if _PRECEDENT_AFTER_RE.match(after):
+    if _PRECEDENT_AFTER_RE.match(after) or _RULING_AFTER_RE.match(after):
+        return True
+    if _PRECEDENT_COURT_CUE_RE.search(before) and _JUDGMENT_TITLE_AFTER_RE.match(after):
         return True
     if _PRECEDENT_COURT_CUE_RE.search(before) and _PRECEDENT_AFTER_GENERIC_RE.match(after):
         if _INSTANT_CASE_COURT_RE.search(before) and not _CASE_CITATION_NUM_RE.search(after[:30]):
@@ -539,7 +547,8 @@ def _is_legal_authority_date(sentence: str, match_start: int, match_end: int) ->
         return True
 
     # 2) 법령 제정·개정·공포·시행 날짜
-    if _STATUTE_AFTER_ACTION_RE.match(after):
+    if (_STATUTE_AFTER_ACTION_RE.match(after) or _STATUTE_MODIFIER_AFTER_RE.match(after)
+            or _INTERIM_EFFECT_AFTER_RE.match(after)):
         return True
     if _STATUTE_CUE_RE.search(before) and _STATUTE_EFFECTIVE_RE.match(after):
         return True
@@ -760,88 +769,86 @@ def _adjacent_evidence_refs(
     return refs
 
 
+def _is_authority_statement(sentence: str) -> bool:
+    """판례 취지·법령 문언·해석을 옮긴 문장인가(당사자 사실 표지가 있으면 아니다)."""
+    if _has_party_fact_cue(sentence):
+        return False
+    if CASE_HOLDING_RE.search(sentence):
+        return True
+    return (classify_claim(sentence) in (ClaimType.CASE_HOLDING, ClaimType.LEGAL_RULE, ClaimType.LEGAL_INTERPRETATION)
+            and not states_timed_fact(sentence))
+
+
+def _event_kind(text: str) -> str:
+    return next((name for name, regex in EVENT_KIND_RE if regex.search(text)), "GENERIC")
+
+
 def extract_events(doc: NormalizedDocument, *, project_id: Optional[str] = None,
                    source_run_id: Optional[str] = None) -> List[Event]:
     """제11.4장 Timeline 입력. 판례·법령 인용 날짜를 걸러내고 사건 사실관계를 중심으로 추출하며,
-    날짜와 같은 문장 또는 바로 뒤 인접 호증 구절의 근거를 결합한다."""
+    날짜와 같은 문장 또는 바로 뒤 인접 호증 구절의 근거를 결합한다.
+
+    TK-266: 시각을 함께 뽑고, 날짜가 생략된 시각은 앞 서술의 날짜를 이어받으며, 연표·통화표의 행도 사건으로 만든다.
+    제목·목차·증거 목록은 사건이 아니다."""
     events: List[Event] = []
     meta_ids = meta_checklist_block_ids(doc)
-    for block in doc.prose_blocks():
-        if block.block_id in meta_ids:
+    blocks = [b for b in doc.body_blocks() if b.block_id not in meta_ids]
+    context = DateContext([b.text for b in blocks], _is_legal_authority_date)
+
+    def refs(text: str, block, offset: int, **kw) -> List[dict]:
+        return _collect_event_evidence_references(
+            text, document_id=doc.document_id, block_id=block.block_id, page=block.page,
+            source_run_id=source_run_id, document_sha256=doc.sha256, offset=offset, **kw)
+
+    def add(block, entry: Entry, structure: dict, evidence_refs: List[dict]) -> None:
+        events.append(Event.create(
+            entry.date, entry.text.strip()[:300], document_id=doc.document_id, block_id=block.block_id,
+            page=block.page, event_kind=_event_kind(entry.text), raw_date_text=entry.raw_date,
+            project_id=project_id or doc.metadata.get("project_id"), source_run_id=source_run_id,
+            source_document_sha256=doc.sha256, span=(entry.start, entry.end),
+            evidence_references=[dict(r) for r in evidence_refs], **entry.event_fields(), **structure))
+
+    for block in blocks:
+        if block.block_type in ("table", "table_line"):
+            for entry in table_entries(block.text, (block.attributes or {}).get("cells"), context,
+                                       (block.attributes or {}).get("section")):
+                structure = structure_claim_text(entry.text)
+                structure.pop("asserted_date")
+                add(block, entry, structure, refs(block.text[entry.start:entry.end], block, entry.start))
             continue
-        sent_spans: List[Tuple[str, int, int]] = []
-        cursor = 0
-        for sentence in sentences(block.text):
-            start = block.text.find(sentence, cursor)
-            if start < 0:
+        for sent_spans in narrative_units(block.text, (block.attributes or {}).get("lines")):
+            unit_text = block.text[sent_spans[0][1]:sent_spans[-1][2]]
+            context.section.read(unit_text)
+            if is_heading(unit_text):
+                context.enter_heading(unit_text)
                 continue
-            cursor = start + len(sentence)
-            sent_spans.append((sentence, start, cursor))
-
-        for idx, (sentence, start, end) in enumerate(sent_spans):
-            # 판례·법령 인용 문장은 사건으로 뽑지 않는다(배치C). 다만 sent_spans에는 남겨 두어
-            # 바로 뒤 문장의 호증을 앞 사건에 결속하는 TK-188 경로가 그대로 동작하게 한다.
-            if not _has_party_fact_cue(sentence) and (
-                CASE_HOLDING_RE.search(sentence)
-                or classify_claim(sentence) in (ClaimType.CASE_HOLDING, ClaimType.LEGAL_RULE,
-                                                ClaimType.LEGAL_INTERPRETATION)
-            ):
-                continue
-            structure = structure_claim_text(sentence)
-            structure.pop("asserted_date")
-            parsed_dates: List[Tuple[re.Match[str], date]] = []
-            for m in DATE_RE.finditer(sentence):
-                if _is_legal_authority_date(sentence, m.start(), m.end()):
+            for idx, (sentence, start, _end) in enumerate(sent_spans):
+                # 판례·법령 인용 문장은 사건으로 뽑지 않는다(배치C). 다만 sent_spans에는 남겨 두어
+                # 바로 뒤 문장의 호증을 앞 사건에 결속하는 TK-188 경로가 그대로 동작하게 한다.
+                # 시각까지 적은 과거 서술('통신기록에 따르면 … 12시 50분경 …하였다')은 '따르면'이 있어도 사실 경과다.
+                if is_not_fact_line(sentence) or _is_authority_statement(sentence):
                     continue
-                try:
-                    value = date(int(m.group("y")), int(m.group("m")), int(m.group("d")))
-                except ValueError:
+                entries = prose_entries(sentence, start, context, _is_legal_authority_date)
+                if not entries:
                     continue
-                parsed_dates.append((m, value))
-            if not parsed_dates:
-                continue
-
-            evidence_refs = _collect_event_evidence_references(
-                sentence, document_id=doc.document_id, block_id=block.block_id,
-                page=block.page, source_run_id=source_run_id,
-                document_sha256=doc.sha256, offset=start,
-            )
-            if _can_event_bind_adjacent(len(parsed_dates), structure):
-                seen_spans = {tuple(r["span"]) for r in evidence_refs}
-                for next_sent, next_start, _ in sent_spans[idx + 1:]:
-                    adj_refs = _adjacent_evidence_refs(
-                        next_sent, document_id=doc.document_id, block_id=block.block_id,
-                        page=block.page, source_run_id=source_run_id,
-                        document_sha256=doc.sha256, offset=next_start,
-                    )
-                    if not adj_refs:
-                        break
-                    for ref in adj_refs:
-                        ref_span = tuple(ref["span"])
-                        if ref_span not in seen_spans:
-                            seen_spans.add(ref_span)
-                            evidence_refs.append(ref)
-
-            for m, value in parsed_dates:
-                kind = "GENERIC"
-                for name, regex in EVENT_KIND_RE:
-                    if regex.search(sentence):
-                        kind = name
-                        break
-                events.append(
-                    Event.create(
-                        value,
-                        sentence.strip()[:300],
-                        document_id=doc.document_id,
-                        block_id=block.block_id,
-                        page=block.page,
-                        event_kind=kind,
-                        raw_date_text=m.group(0),
-                        project_id=project_id or doc.metadata.get("project_id"),
-                        source_run_id=source_run_id, source_document_sha256=doc.sha256,
-                        span=(start, end),
-                        evidence_references=[dict(r) for r in evidence_refs],
-                        **structure,
-                    )
-                )
+                structure = structure_claim_text(sentence)
+                structure.pop("asserted_date")
+                evidence_refs = refs(sentence, block, start)
+                if _can_event_bind_adjacent(len(entries), structure):
+                    seen_spans = {tuple(r["span"]) for r in evidence_refs}
+                    for next_sent, next_start, _ in sent_spans[idx + 1:]:
+                        adj_refs = _adjacent_evidence_refs(
+                            next_sent, document_id=doc.document_id, block_id=block.block_id,
+                            page=block.page, source_run_id=source_run_id,
+                            document_sha256=doc.sha256, offset=next_start,
+                        )
+                        if not adj_refs:
+                            break
+                        for ref in adj_refs:
+                            ref_span = tuple(ref["span"])
+                            if ref_span not in seen_spans:
+                                seen_spans.add(ref_span)
+                                evidence_refs.append(ref)
+                for entry in entries:
+                    add(block, entry, structure, evidence_refs)
     return events

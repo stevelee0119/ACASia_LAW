@@ -1051,5 +1051,38 @@
   "decided_by": "Claude Code 평가 세션",
   "decided_at": "2027-01-01",
   "from": "0.32.1"
+ },
+ {
+  "version": "0.34.0",
+  "level": "minor",
+  "basis": [
+   "added",
+   "changed",
+   "removed",
+   "fixed"
+  ],
+  "measured_commit": "42f26bf",
+  "conditions": {
+   "network": false,
+   "os": "Linux",
+   "python": "3.11",
+   "tesseract": "5.3.4 (kor·eng)",
+   "baseline_commit": "b7f454ed621879ab2feabe21f45f3d777765e738",
+   "scoring": "scripts/scorecard.py·regression_gate.py·retired_compare.py를 0.33.0 운영본과 PR #520 후보에 같은 환경에서 적용"
+  },
+  "evidence": {
+   "M1": "dev 89.7, holdout 87.5: 0.33.0과 같음. 확인 오탐·A등급 오탐 0, 인젝션 방어 유지, 항목 회귀 0.",
+   "M2": "봉인 세트 NOT_MEASURED. 탐지 규칙·인용 추출이 바뀌어 실행 대상이나 사용자 실행 전이다.",
+   "M3": "은퇴 5세트 56.5/56.0/63.8/59.4/55.7(평균 58.28): 0.33.0과 세트별로 같음. 후퇴 0.",
+   "M4": "added TK-268(양측이 말하는 사실의 차이), changed TK-266·269·270(사용자 화면 확정), removed TK-269(담당자 검토 입력 삭제), fixed TK-267·270. 시험 서면의 규칙 지적 11→2건, 미확인 26→5건.",
+   "CI": "e46b3cb: 기존 시험 2건 외 실패 없음. 두 시험은 사용자 승인으로 수정했고, 전체 시험은 판정을 올린 PR #520의 CI로 확인한다(병합 조건).",
+   "open_p1_regression": 0,
+   "unmeasured": "봉인 세트, 온라인 재실행, 실제 의뢰 서면, 현행 법령 추가 조회의 운영 시간.",
+   "record": "docs/scorecards/release_0340_20270101.md"
+  },
+  "rer": 0.0,
+  "decided_by": "Claude Code 평가 세션",
+  "decided_at": "2027-01-01",
+  "from": "0.33.0"
  }
 ]

@@ -9,9 +9,11 @@ from typing import Any, Dict, List
 
 from packages.common.enums import MM4_ADVISORY_TYPES, spec_code
 from packages.common.terminology import TERMINOLOGY_VERSION, terminology_catalog, EDITABLE_COPY_NOTICE
+from packages.common.unverified import TYPES as UNVERIFIED_TYPES, truly_unverified, unverified_type
 from .serialize import dumps, jsonable_payload
 from .reference_opinions import REPORT_NOTICE, reference_rows, basis_text
 from .snapshot import compact_claim_rows, json_lines, xml_text
+from .summary import revised_rows
 
 FINDING_COLUMNS = [
     "finding_id", "type", "spec_code", "status", "severity", "evidence_grade", "confidence",
@@ -291,23 +293,18 @@ def to_xlsx(run_result: Any, *, reveal_sealed: bool = False) -> bytes:
 
     # 4) 미검증 항목
     unverified = workbook.create_sheet("미검증항목")
-    unverified.append(["kind", "document_id", "citation_id", "type", "raw_text", "reason"])
-    for item in run_result.unverified_items:
-        append(unverified, [item.get(k) for k in ("kind", "document_id", "citation_id", "type", "raw_text", "reason")])
+    unverified.append(["유형", "document_id", "citation_id", "type", "raw_text", "reason"])
+    titles = {key: title for key, title, _ in UNVERIFIED_TYPES}
+    for item in filter(truly_unverified, run_result.unverified_items):
+        append(unverified, [titles[unverified_type(item)]] + [item.get(k) for k in ("document_id", "citation_id", "type", "raw_text", "reason")])
+    revised = revised_rows(run_result.unverified_items)
+    if revised:
+        revised_sheet = workbook.create_sheet("개정된조문")
+        append(revised_sheet, ["조문", "사건 당시", "현행"])
+        for row in revised:
+            append(revised_sheet, row)
 
     snapshot = getattr(run_result, "review_snapshot", {})
-    review_sheet = workbook.create_sheet("검토기록")
-    columns = ["finding_id", "system_status", "workflow_state", "decision", "assignee", "note", "updated_by", "updated_at", "revision"]
-    append(review_sheet, columns)
-    for row in snapshot.get("workflow", []):
-        append(review_sheet, [row.get(c) for c in columns])
-    matrix = workbook.create_sheet("쟁점증거표")
-    append(matrix, ["claim_id", "document_id", "claim", "issue_id", "position", "support_status", "evidence_links", "missing_material", "note"])
-    for row in snapshot.get("matrix", {}).get("claims", []):
-        assessment = row.get("assessment", {})
-        append(matrix, [row["claim"].get("claim_id"), row.get("document_id"), row["claim"].get("text"),
-                        assessment.get("issue_id"), assessment.get("position"), row.get("review_status"),
-                        assessment.get("evidence_links", []), assessment.get("missing_material"), assessment.get("note")])
     from .external_answers import EXTERNAL_AI_HEADERS, EXTERNAL_AI_NOTICE, EXTERNAL_AI_TITLE, external_answer_rows
 
     external_rows = external_answer_rows(snapshot)
@@ -318,11 +315,6 @@ def to_xlsx(run_result: Any, *, reveal_sealed: bool = False) -> bytes:
         append(external_sheet, EXTERNAL_AI_HEADERS)
         for row in external_rows:
             append(external_sheet, row)
-    issues = workbook.create_sheet("쟁점")
-    columns = ["id", "title", "elements", "reference_date", "legal_basis", "priority", "note"]
-    append(issues, columns)
-    for row in snapshot.get("matrix", {}).get("issues", []):
-        append(issues, [row.get(c) for c in columns])
     from .summary import FULL_RECORD_NOTE, SUMMARY, detail_level, evidence_summary
 
     if detail_level(run_result) == SUMMARY:

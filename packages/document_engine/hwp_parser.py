@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from packages.common.schemas import Block, NormalizedDocument, Page, new_id
+from packages.common.section_path import SectionPath
 
 from .base import DocumentParser, ParserError
 from .ooxml_common import local_name, parse_xml, read_entries, safe_open_zip
@@ -47,6 +48,7 @@ class HwpxParser(DocumentParser):
             entries = read_entries(zf, lambda n: n.endswith(".xml"))
             sections = {k: v for k, v in entries.items() if "section" in k.lower()}
             manifest = read_entries(zf, lambda n: n.lower().endswith(".hpf"))
+            section_path = SectionPath()
             budget = {"cells": 0, "nodes": 0, "chars": 0}   # 문서 전체 누계(섹션을 넘어 이어진다)
             for section_index, name in enumerate(_section_order(sections, manifest)):
                 data = sections[name]
@@ -81,6 +83,7 @@ class HwpxParser(DocumentParser):
                     visible.append(text)
                 if doc.structure.get("body_truncated"):
                     break                                       # 상한을 넘은 뒤에는 표·다음 섹션을 읽지 않는다
+                table_sections = _table_sections(root, section_index, section_path)
                 for table in _hwpx_tables(root, section_index, doc.parse_warnings, budget):
                     flat = "\n".join(" | ".join(row) for row in table["cells"])
                     if not table["complete"]:
@@ -96,7 +99,8 @@ class HwpxParser(DocumentParser):
                     page.blocks.append(Block(
                         block_id=new_id("B"), text=flat, page=1, source_layer="visible_text", block_type="table",
                         attributes={"table_index": table["table_index"], "cells": table["cells"],
-                                    "table_ref": table["table_ref"]}))
+                                    "table_ref": table["table_ref"],
+                                    "section": table_sections.get(table["table_ref"], "")}))
                     visible.append(flat)
 
             # 메모/주석/설정
@@ -230,6 +234,18 @@ def _int(el, attr, default=None):
         return int(el.get(attr))
     except (TypeError, ValueError):
         return default
+
+
+def _table_sections(root, section_index, path: SectionPath) -> Dict[str, str]:
+    """표마다 그 표가 놓인 장·절. 표 블록은 본문 뒤로 모이므로 읽을 때 적어 두어야 한다(TK-266)."""
+    found, index = {}, 0
+    for el in root.iter():
+        if _hp(el, "tbl"):
+            found[f"hwpx_s{section_index}t{index}"] = str(path)
+            index += 1
+        elif _hp(el, "p") and not _inside_table(el):
+            path.read(_own_text(el).strip())
+    return found
 
 
 def _hwpx_tables(root, section_index, warnings, budget=None):

@@ -360,7 +360,7 @@ def test_paired_documents_and_same_date_events_chronology_and_stance_preserved()
             select_first_project(page)
             page.locator('.tabs button[data-tab="timeline"]').click()
             expect(page.locator("#timelineRows tr")).to_have_count(5)
-            cells = [page.locator("#timelineRows tr").nth(i).locator("td").nth(2).inner_text().strip() for i in range(5)]
+            cells = [page.locator("#timelineRows tr").nth(i).locator("td").nth(2).locator(".timeline-evidence").inner_text().strip() for i in range(5)]
             assert cells == ["갑 제11호증", "갑 제10호증", "을 제12호증의 2", "[근거 미작성]", "[근거 미작성]"]
 
             page.locator("#copyTimelineMarkdown").click()

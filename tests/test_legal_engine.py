@@ -377,7 +377,7 @@ def test_a_case_confirmed_in_the_official_source_is_not_counted_as_unverified(re
 
     gate = evaluate_gate([], unverified_items=result.unverified_items)
     assert not any("확인하지 못한 항목" in r for r in gate.review_reasons)
-    assert any("취지·적용 여부는 사람이 검토" in r for r in gate.review_reasons)
+    assert gate.review_reasons == [], "원문이 확인된 인용만 있으면 검토 사유를 만들지 않는다"
 
     missing = [{"kind": "citation", "scope": "UNVERIFIED", "reason": "외부 출처 연결 실패"}]
     gate = evaluate_gate([], unverified_items=result.unverified_items + missing)
