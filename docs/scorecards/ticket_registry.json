@@ -1182,6 +1182,36 @@
       "merged_on": "2027-01-01",
       "deployed_on": "2027-01-01",
       "deployed_sha": "9ff5d50830059297916be9358e2174b75b6ae3ae"
+    },
+    "TK-266": {
+      "status": "open",
+      "priority": "P2",
+      "kind": "user_request",
+      "note": "Time Table 날짜·시각·요약·중복 통합. #520."
+    },
+    "TK-267": {
+      "status": "open",
+      "priority": "P2",
+      "kind": "defect",
+      "note": "사실형 변론서의 오탐 8종 수정. 미탐 3종은 사용자 결정 대기. #520."
+    },
+    "TK-268": {
+      "status": "open",
+      "priority": "P2",
+      "kind": "user_request",
+      "note": "Time Table 양측 입장. #520."
+    },
+    "TK-269": {
+      "status": "open",
+      "priority": "P2",
+      "kind": "user_request",
+      "note": "상세 창 본문·근거 연결, 담당자 검토 입력 삭제. #520."
+    },
+    "TK-270": {
+      "status": "open",
+      "priority": "P2",
+      "kind": "defect",
+      "note": "미확인 집계 결함·유형별 묶음·조문 개정 안내. #520."
     }
   },
   "updated_on": "2027-01-01"
