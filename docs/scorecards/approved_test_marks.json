@@ -300,6 +300,46 @@
         "body": "32ea042c74344f37"
       },
       "reason": "실제 삭제가 아니라 이름 변경이다. TK-241로 FindingType에 INTERNAL_REFERENCE_CONTRADICTION이 추가되어 총수가 97 → 98이 되었고, 유형이 바뀔 때마다 시험 이름을 고치지 않도록 이름에서 개수를 뺐다. 본문도 97 → 98로 갱신했으므로 점검기가 본문 같은 이름 변경(twin)으로 보지 않는다. 대체: test_all_finding_types_allocated_without_omission_or_excess — enum ↔ 배정표 1:1 검증과 누락·초과 0 검사는 그대로이며 검사 항목 감소는 없다. 사용자 승인 2026-11-26 원문 \"두 시험을 고쳐 PR을 올리고 #435를 다시 판정 승인\". 근거: docs/scorecards/online_0290_20261126.md 7절, docs/scorecards/pr_431_437_verdict_20261126.md 같은 승인의 파이썬 3.13 기준 지문이다. `signatures()`가 `ast.dump`를 쓰므로 적용 범위 지문이 파이썬 판에 따라 달라진다(3.11/3.12 → 1e69f91f3460d3af, 3.13 → 32ea042c74344f37). 같은 승인을 두 판 모두에서 유효하게 두려고 항목을 둘로 적는다. 승인 대상 시험·사유는 동일하다."
+    },
+    {
+      "test": "tests/test_review_hardening.py::test_long_document_sample_does_not_claim_whole_document_authorship",
+      "mark": "delete",
+      "ticket": "TK-272",
+      "approved": "2027-01-01",
+      "scope": {
+        "body": "4a6db0e862745cb2"
+      },
+      "reason": "이름 변경. 24,000자 표본이 아니라 구간으로 나누어 전문을 보므로 '표본'을 이름에서 뺐다. 대체: test_partly_reviewed_long_document_does_not_claim_whole_document_authorship — 답을 받지 못한 구간이 있으면 문서 전체 작성이라 하지 않는다는 보호와 글자 수 합 검사는 그대로다. 사용자 승인 2027-01-01 원문 \"세 가지 모두 #521에 구현하고 기존 시험도 수정해\"."
+    },
+    {
+      "test": "tests/test_tk171_overview_real_data.py::test_review_panel_is_a_low_band_with_reason_cards",
+      "mark": "delete",
+      "ticket": "TK-271",
+      "approved": "2027-01-01",
+      "scope": {
+        "body": "a5372cdb8eb7bb29"
+      },
+      "reason": "안내 패널 자체를 없앴으므로 그 배치를 보던 시험도 없앤다(사용자 2026-11-14 배치안 A를 이번 지시로 대체). 대체: tests/test_tk271_overview_without_duplicate_panel.py — 패널이 없고 요약 카드 다음에 바로 탭이 오는지, 확인하지 못한 항목 수와 사유 보기가 남는지 본다. 사용자 승인 2027-01-01 원문 \"세 가지 모두 #521에 구현하고 기존 시험도 수정해\"."
+    },
+    {
+      "test": "tests/test_tk185_ai_scope_and_evidence.py::test_partial_sampling_coverage_preserved_end_to_end",
+      "mark": "delete",
+      "ticket": "TK-272",
+      "approved": "2027-01-01",
+      "scope": {
+        "body": "88e296111f42229b"
+      },
+      "reason": "이름 변경. 대체: test_partial_coverage_preserved_end_to_end — 일부만 검토한 상태를 '답을 받지 못한 구간'으로 만들고, 범위가 지적·집계까지 그대로 전달되는지는 같은 항목으로 본다. 사용자 승인 2027-01-01 원문 \"세 가지 모두 #521에 구현하고 기존 시험도 수정해\"."
+    },
+    {
+      "test": "tests/test_tk185_ai_scope_and_evidence.py::test_uncertain_partial_sampling_with_scope_disagreement_preserves_detail_and_features",
+      "mark": "delete",
+      "ticket": "TK-272",
+      "approved": "2027-01-01",
+      "scope": {
+        "body": "82b1a78a42a3858e"
+      },
+      "reason": "이름 변경. 대체: test_uncertain_segmented_review_with_scope_disagreement_preserves_detail_and_features — 판단을 유보할 때 모델 간 범위 이견이 상세·특징·집계에 남는지 같은 항목으로 본다. 사용자 승인 2027-01-01 원문 \"세 가지 모두 #521에 구현하고 기존 시험도 수정해\"."
     }
   ]
 }
