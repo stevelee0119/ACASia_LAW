@@ -1,6 +1,7 @@
 """공식 법령 DB(국가법령정보센터) 연결 진단(TK-286). 모델을 부르지 않고 비용이 들지 않는다.
 
     python scripts/source_probe.py            # LV_LAW_GO_KR_OC가 있어야 한다
+    python scripts/source_probe.py --quick    # 이 실행기에서 닿는지만 빨리 본다. 닿지 않으면 종료 코드 1
 
 같은 짧은 조회를 호출 간격과 연결 방식을 바꿔 가며 보내, 실패가 어느 단계(연결·응답)에서 나는지와 호출 간격에
 따라 달라지는지를 집계로만 찍는다. 주소·인증값·응답 본문은 찍지 않는다.
@@ -18,6 +19,11 @@ import urllib.parse
 from typing import Any, Callable
 
 HOST = "www.law.go.kr"
+# 빠른 확인: 짧은 연결 제한으로 몇 번 보내 대부분 닿아야 통과. 실행기 한 대는 출발 주소가 하나라, 닿지 않는 실행기는
+# 기다려도 닿지 않았다(2027-01-02 GitHub Actions에서 40건 모두 연결 시간 초과). 그때는 새 실행기에서 다시 돌린다.
+QUICK_TRIES = 6
+QUICK_NEED = 5
+QUICK_CONNECT_TIMEOUT = 5.0
 QUERIES = (("law", "민법"), ("prec", "손해배상"), ("law", "상법"), ("prec", "해고"))
 
 
@@ -70,10 +76,24 @@ def until_ok(index: int, *, tries: int, connect_timeout: float, call: Callable[.
     return kind, total, tries
 
 
-def main() -> int:
+def quick() -> int:
+    rows = []
+    for index in range(QUICK_TRIES):
+        rows.append(attempt(index, connect_timeout=QUICK_CONNECT_TIMEOUT))
+        time.sleep(1.0)
+    good = sum(kind == "ok" for kind, _ in rows)
+    verdict = "닿음" if good >= QUICK_NEED else "닿지 않음(새 실행기에서 다시 돌린다)"
+    print(f"공식 DB 연결 확인: {verdict} — {summarize(rows)}")
+    return 0 if good >= QUICK_NEED else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     if not os.getenv("LV_LAW_GO_KR_OC"):
         print("NOT_MEASURED: LV_LAW_GO_KR_OC 없음")
-        return 0
+        return 1 if "--quick" in argv else 0
+    if "--quick" in argv:
+        return quick()
     try:
         addresses = sorted({item[4][0] for item in socket.getaddrinfo(HOST, 443, proto=socket.IPPROTO_TCP)})
     except OSError:
@@ -87,6 +107,9 @@ def main() -> int:
             index += 1
             time.sleep(gap)
         print(f"{label}, 요청마다 새 연결, 제한 20초: {summarize(rows)}", flush=True)
+        if index == count and not any(kind == "ok" for kind, _ in rows):
+            print("이 실행기에서는 한 번도 닿지 않음 — 나머지 구간은 보내지 않는다", flush=True)
+            return 0
     rows, tries = [], []
     for _ in range(15):
         kind, seconds, used = until_ok(index, tries=8, connect_timeout=4.0)

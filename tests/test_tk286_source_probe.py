@@ -60,3 +60,50 @@ def test_workflow_runs_the_probe_without_model_keys_and_never_with_the_paid_scor
         assert key not in job
     score = text[text.index("\n  score:"):text.index("\n  probe:")]
     assert "github.event.inputs.probe != 'on'" in score           # 진단만 부른 실행은 유료 채점을 돌리지 않는다
+
+
+def test_quick_check_passes_when_the_source_answers(monkeypatch, capsys):
+    monkeypatch.setenv("LV_LAW_GO_KR_OC", "k")
+    monkeypatch.setattr(source_probe, "attempt", lambda index, *, connect_timeout, read_timeout=20.0: ("ok", 0.8))
+    monkeypatch.setattr(source_probe.time, "sleep", lambda seconds: None)
+    assert source_probe.main(["--quick"]) == 0
+    assert "닿음" in capsys.readouterr().out
+
+
+def test_quick_check_fails_fast_when_this_runner_cannot_connect(monkeypatch, capsys):
+    """실행기에서 연결이 전혀 맺어지지 않으면 설치·유료 호출 전에 실패로 끝낸다(새 실행기에서 다시 돌리도록)."""
+    calls = []
+    monkeypatch.setenv("LV_LAW_GO_KR_OC", "k")
+    monkeypatch.setattr(source_probe, "attempt",
+                        lambda index, *, connect_timeout, read_timeout=20.0: calls.append(connect_timeout) or ("connect:TimeoutError", connect_timeout))
+    monkeypatch.setattr(source_probe.time, "sleep", lambda seconds: None)
+    assert source_probe.main(["--quick"]) == 1
+    assert len(calls) == source_probe.QUICK_TRIES and max(calls) <= 6
+    assert "닿지 않음" in capsys.readouterr().out
+
+
+def test_quick_check_needs_most_attempts_to_succeed(monkeypatch):
+    answers = iter([("ok", 0.8), ("connect:ConnectionResetError", 5.0)] * 3)
+    monkeypatch.setenv("LV_LAW_GO_KR_OC", "k")
+    monkeypatch.setattr(source_probe, "attempt", lambda index, *, connect_timeout, read_timeout=20.0: next(answers))
+    monkeypatch.setattr(source_probe.time, "sleep", lambda seconds: None)
+    assert source_probe.main(["--quick"]) == 1          # 절반만 닿는 실행기에서는 조회가 빠진다
+
+
+def test_full_probe_stops_early_when_nothing_connects(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setenv("LV_LAW_GO_KR_OC", "k")
+    monkeypatch.setattr(source_probe, "attempt",
+                        lambda index, *, connect_timeout, read_timeout=20.0: calls.append(1) or ("connect:TimeoutError", connect_timeout))
+    monkeypatch.setattr(source_probe.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(source_probe.socket, "getaddrinfo", lambda *a, **k: [])
+    assert source_probe.main([]) == 0
+    assert len(calls) == 10                               # 첫 구간만 보내고 끝낸다
+    assert "닿지 않음" in capsys.readouterr().out
+
+
+def test_scoring_job_checks_the_connection_before_installing_anything():
+    text = (ROOT / ".github/workflows/online-score.yml").read_text(encoding="utf-8")
+    score = text[text.index("\n  score:"):text.index("\n  probe:")]
+    assert score.index("python scripts/source_probe.py --quick") < score.index("pip install -r requirements.txt")
+
