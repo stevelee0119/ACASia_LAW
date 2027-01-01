@@ -349,6 +349,7 @@ def build_isolated_extract_env(
         MKL_NUM_THREADS="1",
         LV_DATA_DIR=str(Path(temporary_dir) / "data"),
         LV_STORAGE_ROOT=str(Path(temporary_dir) / "storage"),
+        LV_EXTRACT_WORKDIR=str(temporary_dir),  # 하위 프로세스는 이 폴더 안의 파일만 읽고 쓴다
     )
     return env
 
