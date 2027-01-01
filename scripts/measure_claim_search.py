@@ -29,7 +29,7 @@ SEED = 20270101
 KINDS = ("issue", "holding", "plain")
 
 
-def make_set(precedents: str, easylaw: str) -> dict:
+def make_set(precedents: Path, easylaw: Path) -> dict:
     import pandas as pd
 
     rnd = random.Random(SEED)
@@ -50,7 +50,7 @@ def make_set(precedents: str, easylaw: str) -> dict:
         queries.append({"kind": "issue", "split": split, "gold": doc_id, "q": one_item(row["판시사항"])[:600]})
         queries.append({"kind": "holding", "split": split, "gold": doc_id, "q": one_item(row["판결요지"])[:600]})
     seen = set()
-    for index, item in enumerate(json.loads(Path(easylaw).read_text(encoding="utf-8"))):
+    for index, item in enumerate(json.loads(easylaw.read_text(encoding="utf-8"))):
         if item["output"] in seen:
             continue
         seen.add(item["output"])
@@ -114,8 +114,8 @@ def _ask(query: dict) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--precedents", required=True)
-    parser.add_argument("--easylaw", required=True)
+    parser.add_argument("--precedents", required=True, type=Path)
+    parser.add_argument("--easylaw", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
