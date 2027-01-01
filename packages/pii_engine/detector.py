@@ -296,15 +296,16 @@ PARTY_HEADER_NAME_RE = LABELLED_PARTY_PERSON_RE
 # TK-285: 이름표 하나 뒤에 이름을 여럿 이어 적은 꼴과, 이름표·직함이 겹친 꼴.
 _LABEL_WORDS = frozenset(PARTY_AND_TITLE_LABELS)
 _NAME_LIST_CONNECTORS = frozenset({"및", "외"})
-_NAME_LIST_SEPARATOR_RE = re.compile(r"[ \t]*[,，·ㆍ・][ \t]*|[ \t]+및[ \t]+")
+_NAME_LIST_SEPARATOR_RE = re.compile(r"[ \t]{0,8}[,，·ㆍ・][ \t]{0,8}|[ \t]{1,8}및[ \t]{1,8}")
 # 줄바꿈으로 이은 이름은 다음 줄이 이름(과 날인 표시·'외 2' 따위)만으로 이루어질 때만 본다.
+# 공백 반복에는 모두 상한을 둔다(겹치는 무제한 공백 반복은 긴 공백 입력에서 느려질 수 있다).
 _LAWYER_LIST_GAP_RE = re.compile(
-    r"[ \t]*\r?\n[ \t]*(?=[가-힣 \t]{2,9}(?:[ \t]*[(（]인[)）]|[ \t]외[ \t]*\d+[ \t]*[인명]?)?[ \t]*(?:\r?\n|$))"
-    r"|[ \t]+(?=[가-힣])"
+    r"[ \t]{0,8}\r?\n[ \t]{0,8}(?=[가-힣 \t]{2,9}(?:[(（]인[)）]|외[ \t]{0,4}\d{1,3}[ \t]{0,2}[인명]?)?[ \t]{0,8}(?:\r?\n|$))"
+    r"|[ \t]{1,8}(?=[가-힣])"
 )
 _LISTED_NAME_RE = re.compile(r"((?:[가-힣][ \t]){1,3}[가-힣]|[가-힣]{2,4})(?=[ \t\r\n)）\]］,，.;:·ㆍ・(（]|$)")
-_LAWYER_LIST_END_RE = re.compile(r"[ \t]*(?:$|[\r\n,，·ㆍ・.;]|[(（]인[)）]|[ \t](?:귀하|귀중|외[ \t]*\d))")
-_LISTED_NAME_SEAL_RE = re.compile(r"[ \t]*[(（]인[)）]")
+_LAWYER_LIST_END_RE = re.compile(r"[ \t]{0,8}(?:$|[\r\n,，·ㆍ・.;]|[(（]인[)）]|(?:귀하|귀중|외[ \t]{0,4}\d))")
+_LISTED_NAME_SEAL_RE = re.compile(r"[ \t]{0,8}[(（]인[)）]")
 _LISTED_NAME_PREDICATE_ENDINGS = ("함", "됨", "음")
 
 # 법인·기관 대표자/임원 직책 라벨 뒤 성명 (본문 인적사항란의 띄어쓴 성명 일반 규칙 지원)

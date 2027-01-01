@@ -86,3 +86,23 @@ def test_words_after_a_name_are_not_swallowed(tmp_path, text, kept):
 def test_single_lawyer_name_result_is_unchanged(tmp_path):
     assert _mask(tmp_path, "담당변호사 김철수").masked_text == "담당변호사 [PERSON_001]"
     assert _mask(tmp_path, "소송대리인 변호사 김철수 (인)").masked_text == "소송대리인 변호사 [PERSON_001] (인)"
+
+
+@pytest.mark.parametrize("filler", ["\t", " ", " \t", "\n ", ", ", " 및 "])
+def test_long_runs_of_separators_after_a_name_stay_fast(filler):
+    """이어 적은 이름을 찾는 규칙이 이름 뒤의 긴 공백·구분자 반복에서 느려지지 않는다(입력 길이에 비례)."""
+    from time import perf_counter
+
+    def seconds(size):
+        text = "담당변호사 김철수" + filler * size + "끝"
+        best = float("inf")
+        for _ in range(3):
+            started = perf_counter()
+            detect(text)
+            best = min(best, perf_counter() - started)
+        return best
+
+    small, large = seconds(4000), seconds(32000)
+    assert large < 5.0
+    assert large < max(small, 0.005) * 40          # 길이 8배에 시간 40배 미만(제곱이면 64배)
+
