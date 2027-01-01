@@ -121,6 +121,28 @@ def _unconfirmed_authority(finding: Finding) -> bool:
     return False
 
 
+# 복합 정황 문구의 맺음말. 같은 정황이라도 판정에 쓰였을 때와 쓰이지 않았을 때를 달리 적는다(TK-275).
+_CLUSTER_ADOPTED = "함께 나와 생성형 AI 작성이 의심되는 복합 정황으로 봄"
+_CLUSTER_WITHHELD = "함께 나왔으나 그것만으로 AI 작성으로 판단하지 않음"
+# 규칙 검사의 유보 문장 → 모델 의견으로 판정이 정해졌을 때의 문장
+_WITHHELD_REASONS = {
+    "문서 분량이 너무 적어 판정을 유보함": "문서 분량이 적어 규칙 검사로는 판정하지 못함",
+    "메타데이터 힌트가 있으나 본문 내 객관적 AI 작성 흔적이 확인되지 않아 판정을 유보함":
+        "메타데이터 힌트가 있으나 규칙 검사에서는 본문 내 객관적 AI 작성 흔적을 찾지 못함",
+    "객관적 작성 흔적을 찾지 못해 판단을 유보함(흔적이 없다는 것이 사람 작성의 근거는 아님)":
+        "규칙 검사에서는 객관적 작성 흔적을 찾지 못함",
+}
+
+
+def _reasons_for_verdict(reasons: List[str], verdict: str) -> List[str]:
+    """규칙 검사의 사유를 최종 판정과 어긋나지 않게 적는다. 판정·점수는 바꾸지 않는다."""
+    if verdict != "UNCERTAIN":
+        reasons = [_WITHHELD_REASONS.get(r, r) for r in reasons]
+    wanted, other = ((_CLUSTER_ADOPTED, _CLUSTER_WITHHELD) if verdict.startswith("AI_")
+                     else (_CLUSTER_WITHHELD, _CLUSTER_ADOPTED))
+    return [r.replace(other, wanted) for r in reasons]
+
+
 def _rule_based_ai_detection(
     doc: NormalizedDocument,
     citation_findings: List[Finding],
@@ -197,10 +219,15 @@ def _rule_based_ai_detection(
         score += 0.35
         signals["synthetic_citation_cluster"] = True
         signals["citation_errors_used_for_authorship"] = True
-        reasons.append(
-            f"가상 판례·행정규칙 다수({len(unconfirmed)}건) 미확인과 영문 직역 번역투/프롬프트 인젝션 흔적이 결합되어 "
-            "생성형 AI 작성 복합 정황으로 인정됨"
-        )
+        # 실제로 있는 흔적만 적는다. 문체 신호는 성립할 수 없는 사건번호가 2건 이상일 때만 정황에 쓰인다.
+        traces = [r.label for r in residues if r.category in ("TRANSLATION_CALQUE", "ENGLISH_GLOSS")]
+        if has_injection_directive:
+            traces.append("문서 속 지시문")
+        if objective_hits:
+            traces.append("AI 응답 잔재")
+        cited = (f"확인되지 않은 판례·법령 {len(unconfirmed)}건" if len(unconfirmed) >= 3
+                 else f"성립할 수 없는 사건번호 {len(impossible)}건")
+        reasons.append(f"{cited}과 다른 흔적({', '.join(traces) or '정형화된 문체'})이 {_CLUSTER_ADOPTED}")
     elif unconfirmed:
         reasons.append(f"법률 인용 오류·미확인 {len(unconfirmed)}건은 인용 검증 축에서 다루며, "
                        "작성 주체(AI 사용 여부) 판단에는 단독 반영하지 않음")
@@ -272,7 +299,7 @@ def _rule_based_ai_detection(
     return AIDetectorResult(
         verdict=verdict,
         score=score,
-        reasons=reasons,
+        reasons=_reasons_for_verdict(reasons, verdict),
         suspicious_excerpts=suspicious_excerpts,
         signals=signals,
         used_llm=False,
@@ -869,7 +896,7 @@ def _assemble(rule_res: AIDetectorResult, answers: List[Any], opinions: List[Dic
         if o.get("admissibility_note"):
             reasons.append(f"[{o['provider']}] {o['admissibility_note']}")
         reasons.extend(f"[{o['provider']}] {r}" for r in o["reasons"])
-    for r in rule_res.reasons:
+    for r in _reasons_for_verdict(rule_res.reasons, verdict):
         if not any(r[:10] in cr for cr in reasons):
             reasons.append(r)
 

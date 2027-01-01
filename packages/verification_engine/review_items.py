@@ -175,17 +175,30 @@ def claim_verdict_of(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"code": code, "label": row.get("claim_verdict_label"), "note": row.get("claim_verdict_note")}
 
 
-def _confirmed_label(verdict: Dict[str, Any]) -> str:
-    """공식 목록에서 존재만 확인한 재결례·해석례·행정규칙의 표시. 내용까지 확인한 것처럼 적지 않는다(TK-260)."""
-    record = verdict.get("official_record") or {}
-    if str(verdict.get("status")) != "PARTIALLY_VERIFIED":
-        return ""
+def _unflagged_label(verdict: Dict[str, Any], cit: Any) -> str:
+    """지적이 없는 인용의 표시. 무엇을 확인했고 무엇이 남았는지만 적는다(TK-260·276). 내용까지 확인한 것처럼 적지 않는다."""
+    status, kind = str(verdict.get("status") or ""), str(verdict.get("type"))
+    record, levels = verdict.get("official_record") or {}, verdict.get("levels") or {}
+    if status == "CONTRADICTED":
+        return "공식 기록과 불일치 (원문 대조 필요)"
+    if status != "PARTIALLY_VERIFIED":
+        return "확인하지 않음 (원문은 직접 검토)"
     if record.get("rule_name"):
         return "공식 목록과 이름 일치 (내용·사건 적용은 직접 검토)"
-    if str(verdict.get("type")) in ("ADMIN_APPEAL", "INTERPRETATION"):
+    if kind in ("ADMIN_APPEAL", "INTERPRETATION"):
         return ("공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)" if record
                 else "같은 번호의 기록이 여러 건 (직접 선택 필요)")
-    return ""
+    if kind == "STATUTE" and levels.get("existence") == "PARTIALLY_VERIFIED":
+        return "같은 이름의 규범이 여러 건 (직접 선택 필요)"
+    if kind == "STATUTE" and levels.get("existence") == "VERIFIED":
+        if levels.get("article") != "VERIFIED":
+            return "공식 목록과 이름 일치 (조문·내용·사건 적용은 직접 검토)"
+        detailed = any(cit.get(k) if isinstance(cit, dict) else getattr(cit, k, None) for k in ("paragraph", "item"))
+        unchecked = "항·호·" if detailed and levels.get("provision") != "VERIFIED" else ""
+        return f"공식 법령과 조문 번호 일치 ({unchecked}내용·사건 적용은 직접 검토)"
+    if kind in ("CASE", "CONSTITUTIONAL") and record:
+        return "공식 기록과 사건번호 일치 (내용·사건 적용은 직접 검토)"
+    return "일부만 확인 (원문은 직접 검토)"
 
 
 def build_document_review_items(
@@ -337,7 +350,7 @@ def build_document_review_items(
             elif off_status == OfficialConfirmationStatus.UNVERIFIED_SCOPE:
                 verdict_label = "미확인 범위"
             else:
-                verdict_label = "검토 필요" if linked_fids else _confirmed_label(v_row) or "검토 완료"
+                verdict_label = "검토 필요" if linked_fids else _unflagged_label(v_row, cit)
 
         # 주장 텍스트(claim_text)
         claim_text = h_row.get("claim_text")
