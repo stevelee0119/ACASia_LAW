@@ -1311,6 +1311,18 @@
       "priority": "P2",
       "kind": "evaluation",
       "note": "공식 DB와 AI 모델 3종을 모두 켠 채점 도구와 워크플로. 조회가 실패한 문서는 다시 돌려 전체 검사를 마친 점수만 확정값으로 적는다."
+    },
+    "TK-283": {
+      "status": "in_review",
+      "priority": "P2",
+      "kind": "security",
+      "note": "코드 스캔 경로 경고 2건 보완(추출 하위 프로세스·실연동 점검 도구의 경로를 정해진 폴더로 제한), 의존성 7개 패치·마이너 상향. Pillow 권고는 수정판 없음."
+    },
+    "TK-284": {
+      "status": "open",
+      "priority": "P3",
+      "kind": "dependency",
+      "note": "fastapi 0.168.5 이상에서 접근 제어(apps/api/access.py _route)가 라우터 내부 구조 변경으로 깨진다. 제품 코드를 고친 뒤 requirements.in의 상한을 푼다."
     }
   },
   "updated_on": "2027-01-01"
