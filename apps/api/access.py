@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import HTTPException
+from fastapi.routing import iter_route_contexts
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import Match
@@ -37,15 +38,13 @@ def project_scoped(endpoint):
 
 
 def _route(request):
+    """요청이 닿을 라우트와 경로 변수를 찾는다. 돌려주는 라우트의 `path`는 포함 접두까지 붙은 전체 경로다.
+
+    포함 라우터의 내부 후보 객체는 FastAPI 판마다 달라진다(0.168.5에서 바뀌어 모든 요청이 실패했다, TK-284).
+    FastAPI가 OpenAPI 문서를 만들 때 쓰는 `iter_route_contexts`로 라우트를 펼쳐, 라우터와 같은 순서·같은 매칭 함수로 찾는다.
+    """
     def match_routes(routes, scope):
-        for route in routes:
-            # New FastAPI versions retain included routers with effective prefixes.
-            candidates = getattr(route, "effective_candidates", None)
-            if callable(candidates):
-                found, params = match_routes(candidates(), scope)
-                if found is not None:
-                    return found, params
-                continue
+        for route in iter_route_contexts(routes):
             match, child = route.matches(scope)
             if match == Match.FULL:
                 nested = getattr(route, "routes", None)
@@ -53,7 +52,7 @@ def _route(request):
                     return match_routes(nested, {**scope, **child})
                 return route, child.get("path_params", {})
         return None, {}
-    return match_routes(request.app.router.routes, request.scope)
+    return match_routes(request.app.router.routes, dict(request.scope))
 
 
 def _resource_project(session, key: str, value: str) -> str:
