@@ -724,7 +724,7 @@ def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], samp
 def _combine_segment_verdicts(rule_res: AIDetectorResult, reviews: List[_SegmentReview], sample: str) -> AIDetectorResult:
     """나누어 본 구간들의 판정을 한 문서의 판정으로 합친다(TK-272).
 
-    구간마다 먼저 다수결을 낸다. 서로 다른 구간을 지목한 두 모델은 같은 의견이 아니므로 합쳐 세지 않는다.
+    구간마다 먼저 다수결을 낸다. 지목한 구간이 엇갈린 두 모델은 같은 의견이 아니므로 합쳐 세지 않는다.
     모든 구간이 전체 AI 작성일 때만 문서 전체로 보고, 일부 구간만 그러면 '일부'로 보고 그 쪽을 적는다.
     """
     answers = [a for r in reviews for a in r.answers]
@@ -759,7 +759,7 @@ def _combine_segment_verdicts(rule_res: AIDetectorResult, reviews: List[_Segment
                              single_downgraded=any(d.single_downgraded for d in decisions))
     elif sum(o["verdict"] in _AI_VERDICTS for o in opinions) > len(opinions) / 2:
         decision = _Decision("UNCERTAIN", "DISAGREE", "HELD_SEGMENT_DISAGREEMENT",
-                             held="모델마다 서로 다른 구간을 지목하여, 같은 곳을 함께 지목한 구간이 없으므로 판단을 유보함")
+                             held="모델마다 지목한 구간이 달라, 과반이 함께 지목한 구간이 없으므로 판단을 유보함")
     else:
         decision = _Decision("UNCERTAIN", "AGREE" if same else "DISAGREE",
                              "AGREED_UNCERTAIN" if same else "HELD_DISAGREEMENT")
