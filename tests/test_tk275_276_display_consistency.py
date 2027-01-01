@@ -93,6 +93,23 @@ def test_every_withheld_sentence_follows_the_final_verdict(reason):
     assert not any("유보" in r for r in _models(rule, *["AI_PARTIAL_GENERATION"] * 3).reasons)
 
 
+@pytest.mark.parametrize("verdicts,shown", [
+    (["UNCERTAIN"], "판단 보류"), (["HUMAN_AUTHORED_LIKELY", "UNCERTAIN"], "판단 보류"), (["HUMAN_AUTHORED_LIKELY"], "인간 작성 유력"),
+    (["UNCERTAIN", "AI_PARTIAL_GENERATION"], "일부 AI 작성"), (["AI_FULL_GENERATION_LIKELY", "UNCERTAIN"], "AI 전체 작성 의심"), ([], "미분석")])
+def test_overview_card_shows_the_same_verdict_as_the_diagnosis(verdicts, shown):
+    """분석을 마치고 판단을 보류한 서면을 개요에서 '미분석'이라고 적지 않는다."""
+    with sync_playwright() as playwright:
+        browser, page = screen._open(playwright)
+        try:
+            page.evaluate("""verdicts => { const base = state.result.documents[0];
+                state.result.documents = verdicts.length ? verdicts.map(v => ({...base, ai_detector_result: {...base.ai_detector_result, verdict: v}}))
+                    : [{...base, ai_detector_result: null}];
+                renderSummary(); }""", verdicts)
+            expect(page.locator("#summary .metric", has_text="AI 작성·보안 진단").locator("strong")).to_have_text(shown)
+        finally:
+            browser.close()
+
+
 # --- TK-276: 서버가 적는 문구 -----------------------------------------------------------------------------
 
 STATUTE = {"existence": "VERIFIED", "article": "VERIFIED", "content": "UNVERIFIED"}

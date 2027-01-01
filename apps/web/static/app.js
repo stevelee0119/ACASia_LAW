@@ -1465,6 +1465,8 @@ function renderSummary() {
       aiStatus = "AI 전체 작성 의심";
     } else if (d.ai_detector_result?.verdict === "AI_PARTIAL_GENERATION" && aiStatus !== "AI 전체 작성 의심") {
       aiStatus = "일부 AI 작성";
+    } else if (d.ai_detector_result?.verdict === "UNCERTAIN" && ["미분석", "인간 작성 유력"].includes(aiStatus)) {
+      aiStatus = "판단 보류";  // TK-275: 분석을 마치고 유보한 것은 미분석이 아니다
     } else if (d.ai_detector_result?.verdict === "HUMAN_AUTHORED_LIKELY" && aiStatus === "미분석") {
       aiStatus = "인간 작성 유력";
     }
