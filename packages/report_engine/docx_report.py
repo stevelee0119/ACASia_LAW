@@ -6,12 +6,12 @@ import json
 
 from packages.legal_engine.reasoning_format import row_cell_text, format_context_review
 from packages.common.privacy_notice import REPORT_HEADER_NOTICE
-from packages.common.terminology import EDITABLE_COPY_NOTICE, REVIEW_NOTICE
+from packages.common.terminology import EDITABLE_COPY_NOTICE
 from packages.common.display_text import readable, word
 
 from .snapshot import json_lines, technical_payload, xml_text
-from .summary import (FULL_RECORD_NOTE, SUMMARY, assessed_claims, detail_level, evidence_summary,
-                      grouped_unverified, reviewed_workflow)
+from .summary import (FULL_RECORD_NOTE, REVISED_NOTE, SUMMARY, detail_level, evidence_summary,
+                      revised_rows, unverified_rows)
 
 
 def build_report_docx(run_result, *, project=None, manifest=None, reveal_sealed=False):
@@ -112,8 +112,7 @@ def build_report_docx(run_result, *, project=None, manifest=None, reveal_sealed=
     paragraph(metadata.get("label", "DRAFT / 검토용 초안"), "Subtitle")
     paragraph(REPORT_HEADER_NOTICE)
     project = project or {}
-    paragraph(f"{project.get('name', '')} 사건의 문서 검증 결과와 사람의 검토 기록입니다. 시스템 판정은 실행 당시의 근거 범위에 한정됩니다.")
-    paragraph(REVIEW_NOTICE)
+    paragraph(f"{project.get('name', '')} 사건의 문서 검증 결과입니다. 시스템 판정은 실행 당시의 근거 범위에 한정됩니다.")
     paragraph(EDITABLE_COPY_NOTICE)
     for key in ("source_run_id", "source_run_hash", "snapshot_hash", "export_snapshot_hash", "created_by", "created_at", "finalized_by", "finalized_at", "note"):
         if metadata.get(key) is not None:
@@ -162,22 +161,23 @@ def build_report_docx(run_result, *, project=None, manifest=None, reveal_sealed=
     for finding in detailed:
         doc.add_heading(readable(xml_text(finding.title)), 2)
         paragraph(finding.detail)
-    doc.add_heading("미검증 항목과 사용 불가 자료", 1)
-    unverified = ([[i["target"] + (f" ({i['count']}건)" if i["count"] > 1 else ""), i["reason"]]
-                   for i in grouped_unverified(run_result.unverified_items)] if summary else
-                  [[item.get("raw_text") or item.get("document_id") or item.get("kind"), item.get("reason")]
-                   for item in run_result.unverified_items if item.get("kind") != "applicability"])
-    table(["대상", "사유"],
-          unverified +
-          [[s.get("name"), f"{s.get('status')} / {s.get('note', '')}"] for s in run_result.unavailable_sources], [2.5, 4.5])
-    # 공식 원문과 일치를 확인한 인용(v3 D4). 사건 적용성은 별도로 사람이 검토한다.
+    doc.add_heading("확인하지 못한 항목과 사용 불가 자료", 1)
+    table(["유형", "대상", "확인할 일"],
+          unverified_rows(run_result.unverified_items, full=not summary) +
+          [["연결되지 않은 출처", s.get("name"), f"{s.get('status')} / {s.get('note', '')}"] for s in run_result.unavailable_sources],
+          [1.7, 2.6, 2.7])
+    revised = revised_rows(run_result.unverified_items)
+    if revised:
+        doc.add_heading(f"사건 이후 내용이 바뀐 조문 ({len(revised)}건)", 1)
+        paragraph(REVISED_NOTE)
+        table(["조문", "사건 당시", "현행"], revised, [1.4, 2.8, 2.8])
+    # 공식 원문과 일치를 확인한 인용(v3 D4).
     verified_rows = []
     for d in run_result.documents:
         for item in getattr(d, "unverified_items", None) or []:
             if isinstance(item, dict) and item.get("kind") == "applicability":
                 verified_rows.append([getattr(d, "filename", "-"), item.get("raw_text") or "-", item.get("verification_label") or "-",
-                                      "사건 적용성 미검토" + ("; " + "; ".join(item.get("advisories") or [])
-                                                          if item.get("advisories") else "")])
+                                      "; ".join(item.get("advisories") or [])])
     if verified_rows:
         doc.add_heading(f"확인 완료 인용 ({len(verified_rows)}건)", 1)
         table(["문서", "인용", "판정", "비고"], verified_rows, [1.3, 2.7, 1.4, 1.6])
@@ -262,31 +262,6 @@ def build_report_docx(run_result, *, project=None, manifest=None, reveal_sealed=
         for line in reference_lines:
             paragraph(line)
 
-    doc.add_heading("사람의 검토 기록", 1)
-    workflow = snapshot.get("workflow", [])
-    shown, untouched = reviewed_workflow(workflow) if summary else (workflow, 0)
-    table(["항목", "진행과 의견", "검토자와 메모"],
-          [[r.get("title") or r.get("finding_id"), f"{r.get('workflow_state')} / {r.get('decision')}",
-            f"{r.get('updated_by', '')} / {r.get('updated_at', '')}\n{r.get('note', '')}"]
-           for r in shown], [2.5, 1.8, 2.7])
-    if untouched:
-        paragraph(f"검토를 시작하지 않은 항목 {untouched}건은 목록에서 생략했습니다(전체 목록은 검증 상세 JSON).")
-    doc.add_heading("쟁점과 주장 및 증거 관계", 1)
-    for issue in snapshot.get("matrix", {}).get("issues", []):
-        doc.add_heading(readable(xml_text(issue.get("title"))), 2)
-        paragraph(f"요건사실: {issue.get('elements', [])}")
-        paragraph(f"법적 근거: {issue.get('legal_basis', '')} / 기준일: {issue.get('reference_date')}")
-    rows = []
-    claims = snapshot.get("matrix", {}).get("claims", [])
-    shown, unassessed = assessed_claims(claims) if summary else (claims, 0)
-    for item in shown:
-        assessment = item.get("assessment", {})
-        rows.append([item["claim"].get("text"), f"{assessment.get('position', 'UNASSESSED')} / {item.get('review_status')}",
-                     {"issue_id": assessment.get("issue_id"), "evidence_links": assessment.get("evidence_links", []),
-                      "missing_material": assessment.get("missing_material", "")}])
-    table(["주장", "입장과 증거 검토", "쟁점 및 증거 연결"], rows, [2.5, 1.8, 2.7])
-    if unassessed:
-        paragraph(f"입장·증거를 아직 적지 않은 주장 {unassessed}건은 목록에서 생략했습니다(전체 목록은 검증 상세 JSON).")
     if summary:
         evidence = evidence_summary(run_result)
         doc.add_heading("검증 근거 요약", 1)

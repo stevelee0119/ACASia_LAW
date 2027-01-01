@@ -6,7 +6,7 @@
 
 요약본(SUMMARY)은 판단에 필요한 것을 모두 싣되 원자료 나열을 줄인다.
   - 판정·미확인 항목·인용별 단계는 그대로 싣는다.
-  - 출처 조회 기록은 출처·상태별 건수와 실패한 조회만, 사람 검토 기록은 진행된 항목만 싣는다.
+  - 출처 조회 기록은 출처·상태별 건수와 실패한 조회만, 확인하지 못한 항목은 유형별로 묶는다.
   - 전체 기술 기록은 함께 생성하는 '검증 상세(JSON)'와 고정본 스냅샷(해시로 고정)에 보존한다.
 전체본(FULL)은 종전처럼 전체 기술 기록을 보고서에 싣는다.
 """
@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from collections import Counter
 from typing import Any, Dict, List
+
+from packages.common.unverified import group_unverified, revised_provisions
 
 SUMMARY = "SUMMARY"
 FULL = "FULL"
@@ -79,31 +81,23 @@ def evidence_summary(run_result: Any) -> Dict[str, Any]:
     }
 
 
-def reviewed_workflow(rows: List[Dict[str, Any]]) -> tuple:
-    """사람 검토 기록 중 진행·의견·메모가 있는 것만 남기고, 나머지는 건수로 센다."""
-    active = [r for r in rows if r.get("workflow_state") not in (None, "NOT_STARTED")
-              or r.get("decision") not in (None, "UNDECIDED") or r.get("note")]
-    return active, len(rows) - len(active)
-
-
-def assessed_claims(rows: List[Dict[str, Any]]) -> tuple:
-    """주장·증거 검토표 중 사람이 입장·증거를 적은 주장만 남기고, 나머지는 건수로 센다."""
-    active = [r for r in rows if (r.get("assessment") or {}).get("position", "UNASSESSED") != "UNASSESSED"
-              or r.get("review_status") not in (None, "UNASSESSED")]
-    return active, len(rows) - len(active)
-
-
 _GROUPS = [("확인", {"CONFIRMED", "TEXT_AVAILABLE"}), ("일부", {"PARTIAL"}),
            ("불일치", {"MISMATCH", "INVALID_FORMAT"}),
            ("미발견", {"NOT_FOUND_IN_SEARCHED_SCOPE", "NOT_FOUND_IN_SELECTED_VERSION", "DELETED"}),
-           ("미확인", {"UNVERIFIED", "NOT_RUN"}), ("사람 검토", {"REVIEW_NEEDED"})]
+           ("미확인", {"UNVERIFIED", "NOT_RUN"})]
+
+
+def shown_components(components: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """모든 인용에 똑같이 붙는 '사건 적용 가능성: 검토 필요'는 뺀다. 그 인용을 따로 살핀 결과가 있을 때만 남긴다(TK-270)."""
+    return [c for c in components or []
+            if c.get("key") != "case_applicability" or c.get("raw") not in ("REVIEW_NEEDED", "APPLICABILITY_UNREVIEWED")]
 
 
 def component_line(components: List[Dict[str, Any]]) -> str:
     """인용 한 건의 단계별 결과를 한 줄로 줄인다. 예: '확인: 법령 존재·조문 존재 / 미확인: 시간적 적용'."""
     parts = []
     for name, statuses in _GROUPS:
-        labels = [c["label"] for c in components if c.get("status") in statuses]
+        labels = [c["label"] for c in shown_components(components) if c.get("status") in statuses]
         if labels:
             parts.append(f"{name}: {'·'.join(labels)}")
     return ("\n" + " / ".join(parts)) if parts else ""
@@ -134,16 +128,24 @@ def grouped_citations(documents: List[Any]) -> List[Dict[str, Any]]:
     return list(rows.values())
 
 
-def grouped_unverified(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """같은 대상·같은 사유의 미확인 항목을 한 줄로 묶는다(건수 보존)."""
-    rows: Dict[tuple, Dict[str, Any]] = {}
-    for item in items:
-        if item.get("kind") == "applicability":
-            continue  # 확인 완료 인용(v3 D4)은 미확인 목록에 넣지 않는다
-        target = " ".join(str(item.get("raw_text") or item.get("document_id") or "-").split())
-        key = (item.get("kind", "-"), target, item.get("reason") or "-")
-        rows.setdefault(key, {"kind": key[0], "target": target, "reason": key[2], "count": 0})["count"] += 1
-    return list(rows.values())
+def unverified_rows(items: List[Dict[str, Any]], full: bool) -> List[List[str]]:
+    """확인하지 못한 항목의 유형별 행 [유형·건수, 대상, 확인할 일]. 조회 기록은 전체본에만 붙이되,
+    유형을 정하지 못한 항목은 사유가 곧 내용이므로 늘 싣는다."""
+    return [[f"{g['title']} {g['count']}건",
+             "\n".join(t["name"] + (f" ({t['count']}곳)" if t["count"] > 1 else "") for t in g["targets"]) or "-",
+             "\n".join([g["action"]] + (g["reasons"] if full or g["key"] == "other" else []))]
+            for g in group_unverified(items)]
+
+
+def revised_rows(items: List[Dict[str, Any]]) -> List[List[str]]:
+    """사건 기준일 이후 내용이 바뀐 인용 조문의 행 [조문, 사건 당시, 현행]."""
+    def side(row, when):
+        return f"({row.get(when + '_effective_from') or '시행일 미확인'} 시행)\n{row.get(when + '_text') or '-'}"
+    return [[r["target"] + (f" ({r['count']}곳)" if r["count"] > 1 else ""), side(r, "then"), side(r, "now")]
+            for r in revised_provisions(items)]
+
+
+REVISED_NOTE = "사건 당시의 조문과 현행 조문의 내용이 다르다. 서면이 어느 쪽 내용을 근거로 들었는지 확인해야 한다."
 
 
 FULL_RECORD_NOTE = (

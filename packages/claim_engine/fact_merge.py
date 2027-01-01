@@ -40,11 +40,11 @@ def _stem(word: str) -> str:
     return _PARTICLE_RE.sub("", word) if len(word) > 2 else word
 
 
-def _tokens(text: str) -> FrozenSet[str]:
+def text_words(text: str) -> FrozenSet[str]:
     return frozenset(_stem(w) for w in _TOKEN_RE.findall(text)) - _FILLER
 
 
-def _overlaps(first: str, second: str) -> bool:
+def words_overlap(first: str, second: str) -> bool:
     """'사건'과 '사건기록'처럼 한쪽이 다른 쪽을 품는가. 한 글자는 같아야 한다('갑'과 '갑을상사'는 다르다)."""
     if min(len(first), len(second)) < 2:
         return first == second
@@ -52,7 +52,7 @@ def _overlaps(first: str, second: str) -> bool:
 
 
 def _share(first: FrozenSet[str], second: FrozenSet[str]) -> bool:
-    return any(_overlaps(a, b) for a in first for b in second)
+    return any(words_overlap(a, b) for a in first for b in second)
 
 
 def _same_party(first: FrozenSet[str], second: FrozenSet[str]) -> bool:
@@ -64,8 +64,8 @@ def _same_party(first: FrozenSet[str], second: FrozenSet[str]) -> bool:
             short, name = sorted((a, b), key=len)
             if len(short) == 1 and len(name) == 3 and name[0] == short:      # '박 대령'과 '박○○ 수사단장'
                 return True
-    rest_first = [a for a in first if not any(_overlaps(a, b) for b in second)]
-    rest_second = [b for b in second if not any(_overlaps(a, b) for a in first)]
+    rest_first = [a for a in first if not any(words_overlap(a, b) for b in second)]
+    rest_second = [b for b in second if not any(words_overlap(a, b) for a in first)]
     return not (rest_first and rest_second)
 
 
@@ -114,10 +114,10 @@ def read_act(summary: str, original: str = "") -> Act:
                 objects.append(stem)
     recipient = _RECIPIENT_RE.search(body)
     return Act(
-        verbs=frozenset(verbs), header=_tokens(header[1]) if header else frozenset(), subject=_tokens(subject),
+        verbs=frozenset(verbs), header=text_words(header[1]) if header else frozenset(), subject=text_words(subject),
         objects=frozenset(objects), places=frozenset(_PLACE_RE.findall(body)),
         recipient=frozenset(filter(None, recipient.groups())) if recipient else frozenset(),
-        quantities=tuple((n.replace(",", ""), u) for n, u in _QUANTITY_RE.findall(body)), words=_tokens(body),
+        quantities=tuple((n.replace(",", ""), u) for n, u in _QUANTITY_RE.findall(body)), words=text_words(body),
         negative=bool(_NEGATIVE_RE.search(" ".join(body.split()[-2:]))), again=bool(_AGAIN_RE.search(body)))
 
 
@@ -215,4 +215,4 @@ def find_repeats(rows: List[Dict[str, Any]]) -> List[Tuple[int, int]]:
     return pairs
 
 
-__all__ = ["Act", "find_repeats", "read_act", "same_act"]
+__all__ = ["Act", "find_repeats", "read_act", "same_act", "text_words", "words_overlap"]

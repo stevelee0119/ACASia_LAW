@@ -294,6 +294,12 @@ def summarize_fact(sentence: str, raw_date: str = "", time_label: str = "") -> s
     return result
 
 
+def noun_style(sentence: str) -> str:
+    """한 문장의 끝만 명사형으로 바꾼다. 당사자의 말이므로 시제를 남긴다: '승낙을 받았다' → '승낙을 받았음'."""
+    text = _plain_style(" ".join(sentence.split())).rstrip(" .。")
+    return f"{text[:-1]}음" if text.endswith("다") and _has_past_tail(text[-2:-1]) else _noun_ending(text)
+
+
 def summarize_cell(text: str, time_label: str = "") -> str:
     """표의 칸은 이미 요약이므로 일시 칸에 옮긴 첫머리 시각만 덜어 낸다."""
     clock = next((t for t in find_times(text) if t.label == time_label), None) if time_label else None
@@ -315,4 +321,4 @@ def is_plain_past_statement(sentence: str, date_end: int) -> bool:
     return tail != sentence and _has_past_tail(tail[-1:]) and not _modifies_noun(sentence[date_end:])
 
 
-__all__ = ["leading_subject", "is_plain_past_statement", "states_no_fact", "summarize_cell", "summarize_fact"]
+__all__ = ["leading_subject", "is_plain_past_statement", "noun_style", "states_no_fact", "summarize_cell", "summarize_fact"]

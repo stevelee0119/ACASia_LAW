@@ -303,6 +303,7 @@ class LegalVerifier:
                 finding.confidence_features.setdefault("citation_id", verdict.citation.citation_id)
             result.findings.extend(verdict.findings)
             result.source_records.extend(verdict.source_records)
+            revision = {"revision": verdict.review["revision"]} if (verdict.review or {}).get("revision") else {}
             if verdict.status in (VerificationStatus.UNVERIFIED, VerificationStatus.PARTIALLY_VERIFIED, VerificationStatus.SKIPPED):
                 result.unverified_items.append(
                     {
@@ -317,6 +318,7 @@ class LegalVerifier:
                         # UNVERIFIED: 조회 실패·찾지 못함 등 실제로 확인하지 못했다.
                         # 둘을 한 숫자로 세면 확인된 판례까지 '미확인'으로 보인다.
                         "scope": "PARTIAL" if verdict.status == VerificationStatus.PARTIALLY_VERIFIED else "UNVERIFIED",
+                        **revision,
                     }
                 )
             elif verdict.status == VerificationStatus.VERIFIED:
@@ -327,7 +329,7 @@ class LegalVerifier:
                     "verification_label": (verdict.review or {}).get("verification_label"),
                     "applicability": "APPLICABILITY_UNREVIEWED", "status": "VERIFIED", "scope": "PARTIAL",
                     "advisories": (verdict.review or {}).get("advisories", []),
-                    "reason": "공식 원문과 일치 확인 — 사건 적용성은 사람이 검토"})
+                    "reason": "공식 원문과 일치 확인 — 사건 적용성은 사람이 검토", **revision})
         def components_of(v):
             return citation_components(str(v.citation.type), v.levels, article_cited=bool(v.citation.article))
 

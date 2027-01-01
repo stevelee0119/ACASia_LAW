@@ -10,7 +10,7 @@ import re
 
 from packages.common.enums import CitationType, EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Evidence, Finding
-from packages.source_adapters.legal_history import legal_date, select_provision, today_korea
+from packages.source_adapters.legal_history import legal_date, provision_number, select_provision, today_korea
 
 from . import public_authority
 from .spec_mapping import relevance_review
@@ -50,6 +50,60 @@ def _resolve(verifier, law_name, citation, as_of, current_date):
     if accepts and citation.article:
         return resolver(law_name, as_of=as_of, current_date=current_date, article=citation.article)
     return resolver(law_name, as_of=as_of, current_date=current_date)
+
+
+def _names_article(enforcement, article):
+    """조문별 시행일 표시(예: '20221213:제49조의2,제64조')가 인용 조문에 관한 것인지. 읽을 수 없는 표시는 관련 있다고 본다."""
+    text = str(enforcement or "").strip()
+    if not text:
+        return False
+    if not re.fullmatch(r"(?:\d{8}\s*:\s*(?:제\d+조(?:의\d+)?\s*,?\s*)+[;/\s]*)+", text):
+        return True
+    main, _, branch = (provision_number(article) or "").partition("의")
+    return f"제{main}조" + (f"의{branch}" if branch else "") in re.findall(r"제\d+조(?:의\d+)?", text)
+
+
+def _wording(text):
+    """개정 연혁 표시(<개정 …>, [전문개정 …])와 띄어쓰기를 뺀 문언."""
+    return re.sub(r"\s+", "", re.sub(r"<[^>]*\d{4}[^>]*>|\[[^\]]*(?:개정|신설|이동)[^\]]*\]", "", text or ""))
+
+
+def _revision_since(verifier, official, citation, subitem, provision):
+    """기준일 당시 조문과 현행 조문의 문언을 비교한다. 법령의 다른 조문·항만 바뀌었으면 바뀐 것이 아니다."""
+    now = official.get("current_version")
+    then_from = official.get("effective_from")
+    if now and (now.get("version_id"), now.get("effective_from")) == (official.get("version_id"), then_from):
+        return {"status": "UNCHANGED", "then_effective_from": then_from, "now_effective_from": then_from}
+    fetch = getattr(verifier.registry.law, "fetch_law_version", None)
+    if fetch is None:
+        return None
+    unknown = {"status": "UNKNOWN", "then_effective_from": then_from}
+    if not now:
+        return unknown
+    # 같은 법령의 현행 판은 인용마다 다시 받지 않는다. 판 번호와 시행일로 정해지는 공식 원문이라 값이 변하지 않는다.
+    cache = verifier.__dict__.setdefault("_current_law_bodies", {})
+    key = (now.get("version_id"), now.get("effective_from"))
+    if key not in cache:
+        detail = fetch({"law_name": official.get("law_name"), **now})
+        if not detail.ok or not detail.records:
+            return unknown
+        if len(cache) >= 64:
+            cache.clear()
+        cache[key] = (detail.records[0], getattr(detail.source_record, "response_hash", None))
+    law, response_hash = cache[key]
+    current = select_provision(law, citation.article or "", citation.paragraph, citation.item, subitem)
+    if current["status"] == "UNVERIFIED":
+        # 조문은 있는데 인용한 항·호가 없어졌으면 번호가 옮겨졌거나 바뀐 것이다. 조문 전체를 보인다.
+        whole = select_provision(law, citation.article or "")
+        if whole["status"] != "VERIFIED" or not str(current.get("reason") or "").startswith("Missing"):
+            return unknown
+        current = {**whole, "status": "VERIFIED"}
+    gone = {"DELETED": "현행법에서 삭제됨", "NOT_FOUND": "현행법에 이 조문이 없음"}.get(current["status"])
+    row = {"then_effective_from": then_from, "now_effective_from": now.get("effective_from"),
+           "now_version_id": now.get("version_id"), "now_response_hash": response_hash}
+    if not gone and _wording(current.get("text")) == _wording(provision.get("text")):
+        return {"status": "UNCHANGED", **row}
+    return {"status": "CHANGED", **row, "then_text": provision.get("text") or "", "now_text": gone or current.get("text") or ""}
 
 
 def verify_statute_source(verifier, citation, *, as_of=None, incident_date=None, current_date=None):
@@ -145,25 +199,33 @@ def verify_statute_source(verifier, citation, *, as_of=None, incident_date=None,
     _offense_name_check(verdict, official, provision)
     article_start = provision.get("article_effective_from")
     enforcement = official.get("enforcement_note") or ""
-    supplement_text = "\n".join(s.get("text", "") for s in official.get("supplementary_provisions", []))
-    partial = bool(enforcement.strip()) or bool(re.search(
+    # 부칙에는 제정 때부터의 것이 모두 들어 있다. 지금 대조하는 판의 부칙만 본다.
+    number = official.get("promulgation_number")
+    supplement_text = "\n".join(s.get("text", "") for s in official.get("supplementary_provisions", [])
+                                if not number or not s.get("promulgation_number") or s["promulgation_number"] == number)
+    partial = _names_article(enforcement, citation.article) or bool(re.search(
         r"다만|일부\s+.*시행|각 호.*시행|대통령령으로 정하는 날|별도로 정하는 날",
         supplement_text))
-    verdict.review["enforcement_review_needed"] = bool(
-        partial or not article_start or (as_of and article_start > legal_date(as_of)))
-    if as_of and article_start and article_start <= legal_date(as_of) and not partial:
+    in_force = bool(as_of and article_start and article_start <= legal_date(as_of))
+    verdict.review["enforcement_review_needed"] = bool(partial or not in_force)
+    # 사건 기준일 이후 '인용한 그 조문'의 내용이 바뀌었을 때만 확인하도록 안내한다(TK-270).
+    revision = _revision_since(verifier, official, citation, subitems[0] if subitems else None, provision) if as_of else None
+    if revision is not None:
+        verdict.review["revision"] = revision
+    unchanged = (revision or {}).get("status") == "UNCHANGED"
+    settled = unchanged or (official.get("supplementary_complete") and not official.get("transitional_review_needed"))
+    if in_force and not partial and settled:
         verdict.levels["temporal"] = "VERIFIED"
         verdict.notes.append(f"사건 특정 기준일({as_of}) 당시 시행 법령(시행일: {official.get('effective_from') or article_start}) 제{citation.article}조 특정 검토 완료")
-    else:
-        verdict.notes.append("기준일·조문 시행일 또는 부분 시행 조건 확인이 필요하다")
-    if not official.get("supplementary_complete") or official.get("transitional_review_needed"):
-        supplements = official.get("supplementary_provisions") or []
-        trans_texts = [s.get("text", "").strip() for s in supplements if s.get("transitional")]
-        if trans_texts:
-            verdict.notes.append(f"부칙·경과조치의 사건 적용 여부는 검토자가 확인해야 한다 (부칙 내용: {trans_texts[0][:100]}...)")
-        else:
-            verdict.notes.append("부칙·경과조치의 사건 적용 여부는 검토자가 확인해야 한다")
-        verdict.levels["temporal"] = "UNVERIFIED"
+    elif not as_of:
+        verdict.notes.append("법령 적용 기준일이 입력되지 않았다")
+    elif not in_force:
+        verdict.notes.append("인용한 조문이 사건 기준일에 시행 중이었는지 확인하지 못했다")
+    if (revision or {}).get("status") == "CHANGED":
+        verdict.notes.append(f"사건 기준일 이후 이 조문의 내용이 개정됐다(현행 시행일 {revision['now_effective_from']}). "
+                             "사건 당시 조문과 현행 조문을 비교해야 한다")
+    elif (revision or {}).get("status") == "UNKNOWN":
+        verdict.notes.append("사건 기준일 이후 이 조문의 내용이 바뀌었는지 확인하지 못했다")
     verdict.levels["content"] = "AVAILABLE"
     verdict.status = VerificationStatus.PARTIALLY_VERIFIED
     if citation.quoted_text:

@@ -36,15 +36,17 @@ def test_words_about_the_version_are_not_part_of_the_law_name(text, name):
     assert [c.law_name for c in extract_citations(_doc(text))] == [name]
 
 
-@pytest.mark.parametrize("heading", ["제4절. 하천관리법상 사용허가 및 행정절차법 적용 여부", "제2장 사용허가의 위법성"])
+@pytest.mark.parametrize("heading", [
+    "제4절. 하천관리법상 사용허가 및 행정절차법 적용 여부", "제2장 사용허가의 위법성", "제1절. 적용 법령"])
 def test_a_heading_is_not_joined_to_the_law_name_in_the_next_paragraph(heading):
     doc = _doc("원고의 주장은 이유 없다.", heading, "하천관리법 제17조는 허가의 기준을 정한다.")
     assert [c.law_name for c in extract_citations(doc)] == ["하천관리법"]
 
 
-def test_a_long_law_name_is_kept_whole():
-    doc = _doc("제1절. 관련 법령", "공공기관의 정보공개에 관한 법률 제9조는 비공개 대상을 정한다.")
-    assert [c.law_name for c in extract_citations(doc)] == ["공공기관의 정보공개에 관한 법률"]
+@pytest.mark.parametrize("name", ["공공기관의 정보공개에 관한 법률", "개인정보 보호법", "신용정보의 이용 및 보호에 관한 법률"])
+def test_a_long_law_name_is_kept_whole(name):
+    doc = _doc("제1절. 관련 법령", f"{name} 제9조는 대상을 정한다.")
+    assert [c.law_name.replace(" ", "") for c in extract_citations(doc)] == [name.replace(" ", "")]
 
 
 # 3. 서술 순서와 일자 역전
@@ -56,6 +58,7 @@ NARRATIVE = "NARRATIVE_TEMPORAL_ORDER_INVERSION"
     "위원회는 2024. 7. 8. 처분 결정을 하였다. 또한 을은 2024. 4. 26. 계약 해제 논란 끝에 출국하였다가 귀국하였다.",
     # 여러 문장 뒤의 회고
     "위원회는 2024. 8. 2. 중단을 명령하였다. 이후 논의가 이어졌다. 이처럼 2024. 7. 19. 발생한 사고는 관리 문제로 번졌다.",
+    "원고는 2024. 6. 10. 소장을 접수하였다. 피고는 2024. 3. 2. 계약 해지 통보 이후 연락을 끊었다.",
 ])
 def test_an_order_word_elsewhere_does_not_chain_separate_events(text):
     assert _rules(verify_dates_in_document(_doc(text)), NARRATIVE) == []
@@ -86,6 +89,7 @@ def test_quoting_a_statutory_penalty_is_not_a_request_for_punishment(text):
 @pytest.mark.parametrize("text", [
     "청구취지 1. 피고를 징역 3년에 처한다. 청구원인 원고는 손해를 입었다.",
     "원고는 피고에게 징역 3년을 선고하여 주시기 바랍니다.",
+    "형법 제347조는 10년 이하의 징역에 처한다고 규정하므로, 피고에게 징역 3년을 선고하여 주시기 바랍니다.",
 ])
 def test_asking_a_civil_court_for_punishment_is_still_reported(text):
     assert len(_rules(review_claims(_doc(text, title="소장")), "NO_BASIS_REMEDY")) == 1
@@ -104,8 +108,13 @@ def test_a_matching_or_defining_sentence_is_not_the_opposite_holding(claim):
     assert direction_conflict(claim, HOLDING) is None
 
 
-def test_the_opposite_holding_is_still_reported():
-    assert direction_conflict("사용허가 취소처분에도 행정절차법의 이유 제시 규정이 적용된다.", HOLDING)["strong"]
+@pytest.mark.parametrize("claim, holding", [
+    ("사용허가 취소처분에도 행정절차법의 이유 제시 규정이 적용된다.", HOLDING),
+    ("사용허가 취소처분은 행정절차법상 이유 제시 규정의 적용 대상이 아니다.", HOLDING.replace("소극", "적극")),
+    ("사용허가 취소처분은 행정절차법상 이유 제시 규정의 적용 대상이 아님.", HOLDING.replace("소극", "적극")),
+])
+def test_the_opposite_holding_is_still_reported(claim, holding):
+    assert direction_conflict(claim, holding)["strong"]
 
 
 def test_a_hedged_opposite_is_left_to_a_person():
@@ -128,28 +137,47 @@ def test_another_event_in_the_same_clause_does_not_lend_its_date(other):
     assert _rules(check_internal_inconsistency(doc), DATE_RULE) == []
 
 
-def test_two_dates_for_one_accident_are_still_reported():
-    doc = _doc("이 사건 사고는 2024. 7. 15. 발생하였다.", "2024년 7월 19일 발생한 이 사건 사고로 원고가 다쳤다.")
+@pytest.mark.parametrize("first", [
+    "이 사건 사고는 2024. 7. 15. 발생하였다.",
+    "2024. 7. 15. 이 사건 사고가 발생했다.",
+    "2024. 7. 15. 이 사건 사고 발생 당시 현장에는 아무도 없었다.",
+])
+def test_two_dates_for_one_accident_are_still_reported(first):
+    doc = _doc(first, "2024년 7월 19일 발생한 이 사건 사고로 원고가 다쳤다.")
     assert len(_rules(check_internal_inconsistency(doc), DATE_RULE)) == 1
 
 
 # 7. 지각 범위
-def test_a_courts_view_is_not_an_eyewitness_account():
-    text = "제1심은 합리적 의심 없이 증명되었다고 볼 수 없다고 하였고, 원심은 다른 가능성을 배제하기 어렵다고 보았다."
+@pytest.mark.parametrize("text", [
+    "제1심은 합리적 의심 없이 증명되었다고 볼 수 없다고 하였고, 원심은 다른 가능성을 배제하기 어렵다고 보았다.",
+    "대법원은 지시가 있었다고 볼 수 없다고 하면서도 과실은 있다고 보았다.",
+    "위원회는 위법하다고 보지 않았고, 재량을 벗어났다고 볼 수도 없다고 보았다.",
+])
+def test_a_courts_view_is_not_an_eyewitness_account(text):
     assert _rules(check_statements(_doc(text)), "EVI.BEYOND_PERCEPTION") == []
 
 
-def test_certainty_about_something_unseen_is_still_reported():
-    text = "저는 어두워서 얼굴을 볼 수 없었지만 피고가 때린 것이 확실합니다."
+@pytest.mark.parametrize("text", [
+    "저는 어두워서 얼굴을 볼 수 없었지만 피고가 때린 것이 확실합니다.",
+    "저는 대화를 듣지 못했지만 피고가 협박한 것이 분명합니다.",
+    "저는 현장을 보지 못했으나 피고가 물건을 가져가는 것을 보았습니다.",
+])
+def test_certainty_about_something_unseen_is_still_reported(text):
     assert len(_rules(check_statements(_doc("진술서", text, title="진술서")), "EVI.BEYOND_PERCEPTION")) == 1
 
 
 # 8. 내심 단정
-def test_a_table_of_opposing_positions_is_not_a_one_sided_statement():
-    text = "쟁점 | 입장 A | 입장 B 통화의 성격 | 검찰 공소사실: 자료를 받았다. 을이 고의로 압력을 넣었다. | 을 측 입장: 일반적 설명이었다."
+@pytest.mark.parametrize("label", ["검찰 공소사실", "갑 측 진술", "피고 주장"])
+def test_a_table_of_opposing_positions_is_not_a_one_sided_statement(label):
+    text = f"쟁점 | 입장 A | 입장 B 통화의 성격 | {label}: 자료를 받았다. 을이 고의로 압력을 넣었다. | 을 측 입장: 일반적 설명이었다."
     assert _rules(check_statements(_doc(text)), "EVI.INNER_STATE_OVERCLAIM") == []
 
 
-def test_a_one_sided_claim_about_intent_is_still_reported():
-    doc = _doc("진술서", "피고는 내심 돈을 갚지 않을 생각이었습니다.", title="진술서")
+@pytest.mark.parametrize("text", [
+    "피고는 내심 돈을 갚지 않을 생각이었습니다.",
+    "피고는 고의로 연락을 끊었습니다.",
+    "구분 | 내용 경위 | 피고는 일부러 물건을 숨겼습니다.",
+])
+def test_a_one_sided_claim_about_intent_is_still_reported(text):
+    doc = _doc("진술서", text, title="진술서")
     assert len(_rules(check_statements(doc), "EVI.INNER_STATE_OVERCLAIM")) == 1

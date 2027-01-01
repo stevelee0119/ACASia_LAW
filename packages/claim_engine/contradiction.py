@@ -13,6 +13,7 @@ from typing import Any
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Claim, Evidence, Event, Finding
 from .fact_merge import find_repeats
+from .positions import Dispute, attach_disputes
 from .structure import structure_claim_text
 
 ENGINE_NAME = "claim_engine.contradiction"
@@ -383,8 +384,11 @@ def _fold_repeats(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [row for index, row in enumerate(rows) if index not in gone]
 
 
-def build_timeline(events: list[Event]) -> list[dict[str, Any]]:
-    """날짜 → 시각 순서의 사실 줄. 같은 사실을 거듭 적은 서술은 지우지 않고 대표 줄 아래에 모은다."""
+def build_timeline(events: list[Event], disputes: list[Dispute] | None = None) -> list[dict[str, Any]]:
+    """날짜 → 시각 순서의 사실 줄. 같은 사실을 거듭 적은 서술은 지우지 않고 대표 줄 아래에 모은다.
+
+    disputes는 서면이 적은 당사자별 입장이며 해당 사실 줄에 붙는다.
+    """
     out: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
     # 같은 일시에서는 문서가 스스로 정리한 표의 행을 대표로 쓴다.
@@ -415,4 +419,6 @@ def build_timeline(events: list[Event]) -> list[dict[str, Any]]:
         item["evidence_summary"] = ev_summary
         item["same_time_statements"] = []
         out.append(item)
-    return _fold_repeats(out)
+    rows = _fold_repeats(out)
+    attach_disputes(rows, disputes or [])
+    return rows

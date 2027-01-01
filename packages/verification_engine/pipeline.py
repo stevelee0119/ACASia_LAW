@@ -29,6 +29,7 @@ from packages.claim_engine import (
     extract_claims,
     extract_entities,
     extract_events,
+    read_disputes,
     resolve_entities,
     verify_cross_document_entities,
 )
@@ -50,6 +51,7 @@ from packages.common.enums import (
     VerificationStatus,
 )
 from packages.common.schemas import Claim, Finding, NormalizedDocument, SourceRecord
+from packages.common.unverified import truly_unverified
 from packages.document_engine import parse_document
 from packages.document_engine.boundary_candidates import boundary_association_metadata
 from packages.forensic_engine import ForensicContext, ForensicEngine
@@ -819,13 +821,14 @@ class VerificationPipeline:
         result.run_manifest["rag_retrieval_diagnostics"] = dict(next_gen_diag.get("rag") or {})
         result.run_manifest["ocr_fallback_diagnostics"] = dict(next_gen_diag.get("ocr_fallback") or {})
         result.timeline = build_timeline(
-            [e for d in result.documents for e in _events_from(d)]
+            [e for d in result.documents for e in _events_from(d)],
+            [x for d in result.documents if d.normalized is not None for x in read_disputes(d.normalized)],
         )
         result.finished_at = datetime.utcnow()
 
         # '일부 미확인'은 실제로 확인하지 못한 항목이 있을 때만이다. 공식 원문으로 확인했고
         # 취지·적용 검토만 남은 인용(PARTIAL)까지 세면 인용이 있는 모든 문서가 미확인이 된다.
-        degraded = bool(result.errors or any(item.get("scope") != "PARTIAL" for item in result.unverified_items))
+        degraded = bool(result.errors or any(truly_unverified(item) for item in result.unverified_items))
         result.state = JobState.PARTIAL_COMPLETED if degraded else JobState.COMPLETED
         if all(d.normalized is None for d in result.documents) and result.documents:
             result.state = JobState.FAILED
@@ -1728,7 +1731,8 @@ class VerificationPipeline:
                     finding.detail = f"쟁점 {issue_id}, 검토 기준일 {when or '미입력'}. " + finding.detail
             result.findings.extend(legal.findings)
             result.source_records.extend(legal.source_records)
-            result.unverified_items.extend({**item, **label} for item in legal.unverified_items)
+            # 검토 기준일 묶음(incident·issue)은 review_id에 있다. 확인 상태를 나타내는 scope는 덮어쓰지 않는다(TK-270).
+            result.unverified_items.extend({**item, **label, "scope": item["scope"]} for item in legal.unverified_items)
             grouped.append({
                 **label, "advisory_only": True,
                 "citation_ids": [c.citation_id for c in review_citations],

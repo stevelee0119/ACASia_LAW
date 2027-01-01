@@ -1,5 +1,6 @@
 from .calculation import Amount, CalculationCheck, CalculationEngine, day_count, parse_amounts, simple_interest
 from .contradiction import analyze_timeline, build_timeline, cross_document_contradictions, claim_contradictions
+from .positions import read_disputes
 from .extractor import classify_claim, extract_claims, extract_entities, extract_events, resolve_entities
 from .entity_resolution import ClaimCandidate, search_claim_candidates
 from .structure import EvidenceItem, EvidenceMatch, extract_evidence_references, match_evidence_references, structure_claim_text
@@ -24,6 +25,7 @@ __all__ = [
     "analyze_timeline",
     "cross_document_contradictions",
     "build_timeline",
+    "read_disputes",
     "claim_contradictions",
     "ClaimCandidate",
     "search_claim_candidates",
