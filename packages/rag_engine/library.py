@@ -2728,13 +2728,13 @@ class ReferenceLibrary:
         identifiers = relevance.extract_identifiers(query, citations=citations)
         stems = relevance.content_stems(query, limit=24)
         stems_set = set(stems)
-        q_tokens = list(dict.fromkeys(relevance.tokens(relevance.query_text(query))))[:48]
-        q_token_set = set(q_tokens)
+        raw_tokens = sorted(set(relevance.query_tokens(query)))
+        profile: dict[str, float] = {}
 
         candidates: dict[tuple[str, int, int], dict] = {}
 
         def _register(fid: str, page: int, start: int, text: str, path_name: str, *,
-                      exact: bool = False, fts_rank: int | None = None, c_terms: set[str] | None = None):
+                      exact: bool = False, c_terms: set[str] | None = None):
             meta = prose_eligible.get(fid)
             if not meta:
                 return
@@ -2743,14 +2743,12 @@ class ReferenceLibrary:
             if entry is None:
                 entry = {
                     "file_id": fid, "page": int(page), "start": int(start), "text": text,
-                    "paths": set(), "exact": False, "fts_rank": None, "c_terms": c_terms,
+                    "paths": set(), "exact": False, "c_terms": c_terms,
                 }
                 candidates[key] = entry
             entry["paths"].add(path_name)
             if exact:
                 entry["exact"] = True
-            if fts_rank is not None and (entry["fts_rank"] is None or fts_rank < entry["fts_rank"]):
-                entry["fts_rank"] = fts_rank
 
         # 경로 1: 사건번호 및 법령명+조문 정확 식별자 조회
         cit_list = list(citations or [])
@@ -2786,6 +2784,24 @@ class ReferenceLibrary:
             db.executemany("INSERT INTO claim_eligible VALUES (?,?)",
                            [(k, v["revision"]) for k, v in prose_eligible.items()])
 
+            # 전체 문서 검색(select)과 같은 희소도 가중치를 쓴다. 흔한 낱말은 가볍게, 드문 핵심어는 무겁게 센다.
+            frequency: dict[str, int] = {}
+            try:
+                for offset in range(0, len(raw_tokens), 500):
+                    batch = raw_tokens[offset:offset + 500]
+                    frequency.update(db.execute("SELECT term, doc FROM chunk_terms WHERE term IN ("
+                                                + ",".join("?" for _ in batch) + ")", batch).fetchall())
+            except Exception as exc:
+                if not _is_claim_interrupted(exc):
+                    raise
+                claim_interrupted_phases.append("claim_term_frequency")
+                claim_partial = True
+                deadline = time.monotonic() + 1.5
+            # 낱말 빈도는 색인 전체에서 세므로, 지금 쓸 수 있는 문단 수보다 크면 그 빈도를 전체 수로 본다.
+            total_chunks = max([sum(v.get("chunk_count") or 0 for v in prose_eligible.values()), *frequency.values()])
+            profile = relevance.query_profile(query, frequency, total_chunks)
+            q_tokens = list(profile)
+
             if q_tokens:
                 fts_rows: list[tuple] = []
                 try:
@@ -2815,9 +2831,9 @@ class ReferenceLibrary:
                             if not _is_claim_interrupted(retry_exc):
                                 raise
                             claim_interrupted_phases.append("claim_fts_retry")
-                for rank_idx, (fid, page, start, ctext, cterms) in enumerate(fts_rows):
+                for fid, page, start, ctext, cterms in fts_rows:
                     _register(fid, int(page), int(start), ctext, "LEXICAL_STEM_FTS",
-                              fts_rank=rank_idx, c_terms=set(cterms.split()))
+                              c_terms=set(cterms.split()))
 
             stem_probes = [s for s in stems if len(s) >= 2][:10]
             if stem_probes and time.monotonic() < deadline:
@@ -2893,41 +2909,29 @@ class ReferenceLibrary:
             return []
 
         scored = []
-        law_names = identifiers.get("law_names", [])
         for cand in candidates.values():
             ctext = cand["text"]
             meta = prose_eligible[cand["file_id"]]
+            # TK-265: 겹친 낱말 수가 아니라 주장 핵심어 가중치 가운데 얼마를 담았는지로 거르고 순위를 매긴다.
+            coverage, _matched = relevance.coverage(
+                profile, cand["c_terms"] or set(relevance.tokens(ctext)))
+            if not cand["exact"] and coverage < relevance.MIN_CHUNK_COVERAGE:
+                continue
             c_stems = set(relevance.content_stems(ctext, limit=80))
-            stem_hits = [s for s in stems if s in ctext or s in c_stems]
-            bigram_hits = len(q_token_set & (cand["c_terms"] or set(relevance.tokens(ctext))))
+            # 포함률이 문턱 근처이면 말끝·조사 조각만 겹친 것일 수 있어 어간 두 개(어간이 하나면 그 하나)의 일치를 함께 요구한다.
+            if not cand["exact"] and coverage < relevance.STRONG_CHUNK_COVERAGE:
+                stem_hits = sum(1 for s in stems if s in ctext or s in c_stems)
+                if stem_hits < min(2, max(1, len(stems))):
+                    continue
             sem = (relevance.local_semantic_score(query, ctext, query_stems=stems_set, candidate_stems=c_stems)
                    if hybrid_enabled else 0.0)
-            law_hit = any(ln in ctext for ln in law_names)
-            qualified = (
-                cand["exact"]
-                or (len(stems) >= 2 and len(stem_hits) >= 2)
-                or (len(stems) == 1 and len(stem_hits) == 1)
-                or (law_hit and len(stem_hits) >= 1)
-                or (hybrid_enabled and sem >= 0.24 and (len(stem_hits) >= 1 or bigram_hits >= 3))
-            )
-            if not qualified:
-                continue
             if hybrid_enabled and sem >= 0.20:
                 cand["paths"].add("HYBRID_SEMANTIC")
-            stem_ratio = len(stem_hits) / max(1, len(stems)) if stems else 0.0
-            rrf = (1.0 / (20 + cand["fts_rank"])) if cand["fts_rank"] is not None else 0.0
             meta_bonus = min(0.05, (meta.get("metadata_score") or 0) / 1000)
-            score = (
-                (2.0 if cand["exact"] else 0.0)
-                + 0.45 * stem_ratio
-                + 0.08 * min(5, len(stem_hits))
-                + 0.45 * sem
-                + 0.35 * rrf
-                + meta_bonus
-            )
+            # 포함률과 유사도는 각각 0~1이라 정확 식별자 가점(3.0)을 넘지 못한다.
+            score = (3.0 if cand["exact"] else 0.0) + coverage + sem + meta_bonus
             cand["score"] = round(score, 4)
             cand["semantic_score"] = sem
-            cand["stem_hits"] = len(stem_hits)
             scored.append(cand)
 
         scored.sort(key=lambda c: (-c["score"], c["file_id"], c["page"], c["start"]))
@@ -3016,18 +3020,25 @@ class ReferenceLibrary:
 
         # 인접 같은 (파일, 쪽) 청크 문맥 결합(문단 경계 절단 완화, review.py에서 800자 내로 발췌)
         results = []
+        adjacent = sorted({(c["file_id"], c["page"]) for c in picked[:limit] if not c["exact"]})
+        following: dict[tuple[str, str, int], list[tuple[int, str]]] = {}
         with self.connect() as db:
+            # chunks는 file_id 색인이 없는 FTS 표라 조회마다 전체를 훑는다. 후보별로 따로 묻지 않고 한 번에 읽는다.
+            if adjacent:
+                for fid, rev, page, start, ctext in db.execute(
+                    "SELECT file_id, revision, page, start, text FROM chunks WHERE "
+                    + " OR ".join("(file_id=? AND page=?)" for _ in adjacent),
+                    [value for pair in adjacent for value in pair],
+                ).fetchall():
+                    following.setdefault((fid, rev, int(page)), []).append((int(start), ctext))
             for cand in picked[:limit]:
                 fid = cand["file_id"]
                 meta = prose_eligible[fid]
                 text_out = cand["text"]
                 if not cand["exact"]:
                     rev = meta["revision"]
-                    nxt = db.execute(
-                        "SELECT start, text FROM chunks WHERE file_id=? AND revision=? AND page=? AND start>? "
-                        "ORDER BY start ASC LIMIT 1",
-                        (fid, rev, cand["page"], cand["start"]),
-                    ).fetchone()
+                    nxt = min((c for c in following.get((fid, rev, cand["page"]), []) if c[0] > cand["start"]),
+                              default=None)
                     if nxt and len(text_out) + len(nxt[1]) <= 2200:
                         text_out = text_out.rstrip() + "\n" + nxt[1].lstrip()
                 fp_out = relevance.content_fingerprint(text_out) or cand.get("_fp", "")
