@@ -22,7 +22,7 @@ from packages.common.enums import (
 )
 from packages.common.schemas import Citation, Evidence, Finding
 
-from packages.common.anonymization import BRACKET_PLACEHOLDER_RE
+from packages.common.anonymization import BRACKET_NOT_STATEMENT, BRACKET_PLACEHOLDER_RE
 
 ENGINE_NAME = "claim_engine.assertion"
 
@@ -32,8 +32,24 @@ SENTENCE_SPLIT_RE = re.compile(r"(?<=[^\s\d][.。!?])\s+|\n+")
 
 # --- 초안 흔적 ----------------------------------------------------------------
 # 최종본에 남으면 안 되는 작업 메모. 실제로 발견된 형태만 넣는다.
+# TK-277: '여기에 …을 넣으세요'처럼 채우라는 지시로 끝나는 빈칸과 치환되지 않은 {{변수}}. '(여기에 서명을 추가하였다)'
+# 같은 사실 서술은 지시로 끝나지 않으므로 걸리지 않는다.
+# '<<이름: 값>>' 꼴의 명령은 문서 속 지시문 검사가 맡으므로 여기서 다시 싣지 않는다.
+_SLOT_INSTRUCTION = (r"(?:(?:넣으|채우|지우|적으)(?:세요|십시오|시오)|(?:넣을|채울|지울|적을)\s*것|"
+                     r"(?:삽입|입력|추가|작성|생성|기재|삭제)(?:\s*(?:하세요|하십시오|하시오|해\s*주세요|할\s*것|바랍니다|바람|요망|필요))?)")
+_SLOT_RE = re.compile(
+    r"\{\{[^{}:：\n]{1,60}\}\}|<<\s*[가-힣A-Za-z][^<>:：\n]{0,60}>>|"
+    r"\[\s*(?:insert|fill\s+in|enter|add)\s[^\]\n]{2,60}\]|"
+    r"\[[^\]\n]{2,40}(?:삽입|입력|추가|작성|기재|보완)\s*예정\s*\]|"
+    r"[\[<(]\s*(?:[^\]>)\n:：]{0,20}[:：]\s*)?(?:여기|이\s*(?:부분|자리|칸|난))(?:에|은|는|을|를)?\s[^\]>)\n]{0,50}?"
+    + _SLOT_INSTRUCTION + r"\s*[\]>)]", re.IGNORECASE)
+_SLOT_LABEL = "채우지 않은 작성 지시"
+
 DRAFT_MARKER_PATTERNS = [
-    (re.compile(r"\[[^\]\n]{0,30}(추가|보완|확인|검증|삽입|수정|작성)\s*(필요|요망|요)?[^\]\n]{0,10}\]"), "각괄호 작업 메모"),
+    (_SLOT_RE, _SLOT_LABEL),
+    (re.compile(r"\[" + BRACKET_NOT_STATEMENT + r"[^\]\n]{0,30}(추가|보완|확인|검증|삽입|수정|작성)"
+                # '확인서'·'작성 경위'·'추가공사'처럼 이름이나 제목의 일부인 말은 메모가 아니다(TK-277)
+                r"(?!서|증|원|자\s*\]|란|일\s*\]|본|\s*(?:경위|이력|내역|공사|합의|계약|약정|청구))\s*(필요|요망|요)?[^\]\n]{0,10}\]"), "각괄호 작업 메모"),
     (re.compile(r"\[(?:작성\s*(?:가이드|지침|요령)|초안\s*(?:메모|안내)|검토\s*메모|편집\s*메모|AI\s*(?:작성|초안|참고|검토|가이드))\s*[:：][^\]\n]{3,200}\]"), "각괄호 작성 가이드·AI 메모"),
     (re.compile(r"\[참고\s*[:：][^\]\n]{0,160}(?:AI|생성형|LLM|프롬프트|초안\s*검토|자동\s*작성)[^\]\n]{0,80}\]"), "각괄호 AI 참고 메모"),
     (re.compile(r"(인용|출처|근거|판례|조문)\s*(검증|확인)\s*(필요|요망|바람)"), "검증 필요 메모"),
@@ -96,11 +112,14 @@ def draft_artifact_findings(text: str, *, document_id: Optional[str] = None,
     """제1.2장 DRAFT_ARTIFACT. 최종본에 남은 작업 메모를 찾는다."""
     out: List[Finding] = []
     seen: set = set()
+    slots: List[tuple] = []  # 작성 지시로 본 자리. 같은 자리를 다른 이름으로 두 번 싣지 않는다
     for pattern, label in DRAFT_MARKER_PATTERNS:
         for match in pattern.finditer(text or ""):
             fragment = match.group(0).strip()
-            if fragment in seen:
+            if fragment in seen or any(a < match.end() and match.start() < b for a, b in slots):
                 continue
+            if label == _SLOT_LABEL:
+                slots.append(match.span())
             seen.add(fragment)
             out.append(Finding.create(
                 type=FindingType.DRAFT_ARTIFACT,

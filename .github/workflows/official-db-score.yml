@@ -1,0 +1,63 @@
+name: 공식 DB 채점
+
+# 공식 법령·판례 DB만 켜고 AI 모델은 부르지 않는 채점(TK-278). 오프라인 성적표가 재지 못하는 인용 대조 기능의 회귀를 본다.
+# 실행: 매주 월요일 03:20(한국), Actions → "공식 DB 채점" → Run workflow, 또는 커밋 메시지에 [official-score]
+# PR 필수 검사가 아니다. 외부 DB가 응답하지 않으면 실패가 아니라 미측정으로 끝난다.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "20 18 * * 0"
+  push:
+    branches: ["claude/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: official-db-score-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  score:
+    name: 공식 DB 채점 (${{ matrix.set }})
+    if: >-
+      github.event.repository.fork == false &&
+      (github.event_name != 'push' || contains(github.event.head_commit.message, '[official-score]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        set: [dev, holdout, sealed_20261008, sealed_20261008b, sealed_20261009, sealed_20261010, sealed_20261025]
+    env:
+      LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
+      LV_ALLOW_NETWORK: "1"
+      LV_HTTP_TIMEOUT: "25"
+      LV_PSEUDONYM_SECRET: measure-only
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: 한국어 OCR 엔진 설치
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-kor
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+      # 제품 로그에는 서면 내용이 섞일 수 있어 공개 기록에는 점수 요약만 남긴다.
+      - name: 채점
+        run: |
+          set -o pipefail
+          python scripts/score_official_db.py --set "${{ matrix.set }}" --out official-score.json 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: official-score-${{ matrix.set }}
+          path: official-score.json
+          if-no-files-found: ignore
+          retention-days: 30
