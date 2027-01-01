@@ -2922,9 +2922,29 @@ dialog.admin-detail[open] {display:flex; flex-direction:column;}
   font-weight: 600;
   white-space: nowrap;
 }
+.timeline-time-text {
+  display: block;
+  color: #0f766e;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.timeline-basis-note {
+  display: block;
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 12px;
+}
+.timeline-restated { margin-top: 6px; color: #475569; font-size: 12px; }
+.timeline-restated summary { cursor: pointer; }
+.timeline-restated ul { margin: 4px 0 0; padding-left: 18px; }
+.timeline-source { margin-top: 6px; font-size: 12px; }
+.timeline-source-label { margin-right: 6px; color: #64748b; }
 .timeline-source-link {
-  display: inline-block;
-  margin-top: 4px;
+  display: inline;
+  min-height: 0;
+  box-shadow: none;
+  overflow-wrap: anywhere;
   padding: 0;
   border: 0;
   background: transparent;

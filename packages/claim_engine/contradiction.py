@@ -44,6 +44,9 @@ def _structured(event: Event) -> Event:
 
 
 def _assertion(event: Event) -> bool:
+    # 연도를 보충했거나 앞 문장에서 이어받은 날짜, 표에서 옮긴 줄은 정리용이다. 모순 판정의 근거로 쓰지 않는다(TK-266).
+    if event.date_basis != "EXPLICIT" or event.source_kind != "PROSE" or event.date_precision != "DAY":
+        return False
     return (event.stance == "ASSERTED" and not any((event.negated, event.hearsay,
             event.quoted, event.conditional, event.alternative)))
 
@@ -184,6 +187,7 @@ def claim_contradictions(claims: list[Claim], *, project_id: str) -> list[Findin
     return cross_document_contradictions(by_document)
 
 
+NO_EVIDENCE = "[근거 미작성]"
 _WEEKDAYS_KR = ("월", "화", "수", "목", "금", "토", "일")
 _TIMELINE_ATTACHMENT_RE = re.compile(
     r"(?:별첨|별지|첨부)\s*제?\s*\d+\s*호?(?:\s*의\s*\d+)*"
@@ -230,7 +234,7 @@ def _format_timeline_evidence(event: Event) -> str:
     for _, _, label in spans_and_labels:
         if label not in found:
             found.append(label)
-    return ", ".join(found) if found else "[근거 미작성]"
+    return ", ".join(found) if found else NO_EVIDENCE
 
 
 def _timeline_dedup_key(event: Event, desc: str, evidence_summary: str) -> tuple[Any, ...]:
@@ -268,23 +272,85 @@ def _timeline_dedup_key(event: Event, desc: str, evidence_summary: str) -> tuple
     return (date_key, desc, source_key, fact_key)
 
 
+def _timeline_sort_key(event: Event) -> tuple:
+    """날짜 → 시각 → 원문 위치. 시각을 적지 않은 사실은 그날의 맨 앞에 둔다."""
+    return (event.date, -1 if event.time_minutes is None else event.time_minutes,
+            event.document_id or "", event.page or 0, (event.span or (0, 0))[0])
+
+
+def _display_date(event: Event) -> str:
+    if event.date_precision == "MONTH":
+        return f"{event.date.year % 100:02d}.{event.date.month}."
+    text = _format_timeline_date(event.date)
+    if event.date_end:
+        end = date.fromisoformat(event.date_end)
+        full = _format_timeline_date(end)
+        text += "~" + (full if end.year != event.date.year else full.split(".", 1)[1])
+    return text
+
+
+_WORD_RE = re.compile(r"[가-힣A-Za-z0-9]{2,}")
+_TIME_WORD_RE = re.compile(r"^(?:\d+[년월일시분]?경?|오전|오후|새벽|아침|저녁|같은|다음)$")
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in _WORD_RE.findall(text) if not _TIME_WORD_RE.match(w)}
+
+
+def _same_fact(first: str, second: str, ratio: float) -> bool:
+    """두 서술이 같은 사실을 적은 것으로 볼 만큼 낱말이 겹치는가. 조사 차이는 포함 관계로 흡수한다."""
+    short, long_text = sorted((first, second), key=lambda t: len(_words(t)))
+    words = _words(short)
+    shared = sum(1 for w in words if w in long_text or (len(w) > 2 and w[:-1] in long_text))
+    return shared >= 2 and shared >= ratio * len(words)
+
+
+def _restates(row: dict[str, Any], event: Event, desc: str) -> bool:
+    """한 문서가 연표·통화표·본문에 거듭 적은 같은 일시의 같은 사실인가. 문서가 다르면 합치지 않는다."""
+    if (not event.document_id or row["document_id"] != event.document_id
+            or row["source_document_sha256"] != event.source_document_sha256
+            or (row["date"], row["time_minutes"], row["date_precision"])
+            != (event.date.isoformat(), event.time_minutes, event.date_precision)):
+        return False
+    clock = event.time_precision in ("MINUTE", "HOUR") and row["time_precision"] in ("MINUTE", "HOUR")
+    if clock:
+        return _same_fact(row["formatted_content"], desc, 0.3)
+    # 시각이 없으면 같은 날의 다른 일일 수 있다. 문서가 스스로 정리한 연표와 본문 사이에서만 합친다.
+    return row["source_kind"] == "TABLE" and event.source_kind == "PROSE" and _same_fact(
+        row["formatted_content"], desc, 0.5)
+
+
 def build_timeline(events: list[Event]) -> list[dict[str, Any]]:
-    ordered = sorted(
-        (e for e in events if e.date),
-        key=lambda e: (e.date, e.document_id or "", e.page or 0, (e.span or (0, 0))[0]),
-    )
+    """날짜 → 시각 순서의 사실 줄. 같은 사실을 거듭 적은 서술은 지우지 않고 대표 줄 아래에 모은다."""
     out: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
+    # 같은 일시에서는 문서가 스스로 정리한 표의 행을 대표로 쓴다.
+    ordered = sorted((e for e in events if e.date),
+                     key=lambda e: (_timeline_sort_key(e)[:2], e.source_kind != "TABLE", _timeline_sort_key(e)[2:]))
     for event in ordered:
         desc = " ".join((event.description or "").split())
         ev_summary = _format_timeline_evidence(event)
-        key = _timeline_dedup_key(event, desc, ev_summary)
+        key = (_timeline_dedup_key(event, desc, ev_summary), event.time_text)
         if key in seen:
             continue
         seen.add(key)
+        row = None
+        for candidate in reversed(out):
+            if (candidate["date"], candidate["time_minutes"]) != (event.date.isoformat(), event.time_minutes):
+                break
+            if _restates(candidate, event, desc):
+                row = candidate
+        if row is not None:
+            row["same_time_statements"].append({"description": desc, "time_text": event.time_text, **_location(event)})
+            if ev_summary != NO_EVIDENCE:
+                merged = [] if row["evidence_summary"] == NO_EVIDENCE else row["evidence_summary"].split(", ")
+                row["evidence_summary"] = ", ".join(dict.fromkeys(merged + ev_summary.split(", ")))
+            continue
         item = event.to_dict()
-        item["formatted_date"] = _format_timeline_date(event.date)
+        item["formatted_date"] = _display_date(event)
+        item["formatted_time"] = event.time_text
         item["formatted_content"] = desc
         item["evidence_summary"] = ev_summary
+        item["same_time_statements"] = []
         out.append(item)
     return out
