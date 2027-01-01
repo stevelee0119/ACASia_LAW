@@ -129,7 +129,9 @@ def test_answer_import_applies_to_row_without_changing_official_badge():
         expect(row.locator(".external-ai-answer")).to_contain_text("외부 AI 답변 A1")
         expect(row.locator(".external-ai-answer")).not_to_contain_text("공식 확인 아님")
         expect(row.locator(".external-ai-answer")).to_contain_text("판정: 부존재")
-        expect(row.locator(".validity-verdict")).to_have_text("공식 DB 미확인 (원문 확인 필요)")
+        # TK-264(2027-01-01 사용자 선택 '시안 3'): 배지는 결론만, 괄호 속 당부는 풍선말로 옮긴다.
+        expect(row.locator(".validity-verdict")).to_have_text("공식 DB 미확인")
+        expect(row.locator(".validity-verdict")).to_have_attribute("title", "공식 DB 미확인 (원문 확인 필요)")
         # 2026-11-16 사용자 결정(7-1): 하단 당연 고지 문구는 삭제하고 공식 DB 재조회 버튼도 두지 않는다.
         expect(row.locator(".external-ai-answer")).not_to_contain_text("참고용이며 위 공식 DB 판정은 바뀌지 않습니다")
         expect(row.get_by_role("button", name="공식 DB로 다시 조회")).to_have_count(0)

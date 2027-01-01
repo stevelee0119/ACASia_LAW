@@ -251,7 +251,8 @@ def test_review_tab_filters_out_ai_security_findings(f1_browser_page):
     findings_container = page.locator('section[data-panel="review"]')
 
     # 일반 법리 finding(CASE_NOT_FOUND)은 노출
-    expect(findings_container).to_contain_text("대법원 판례 공식 DB 미발견")
+    # TK-264(2027-01-01 사용자 선택 '시안 3'): 제목은 '상세 보기' 버튼의 접근성 이름에 둔다.
+    expect(findings_container.get_by_role("button", name="상세 보기: 대법원 판례 공식 DB 미발견")).to_be_visible()
 
     # 보안 유형 finding(AUTHORSHIP_METADATA_LEAK)과 인젝션 finding은 제외됨
     expect(findings_container).not_to_contain_text("작성자 메타데이터 노출")

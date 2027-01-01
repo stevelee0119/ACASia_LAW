@@ -22,6 +22,7 @@ MAX_DF_RATIO = 0.5          # a term in more than half of the chunks is boilerpl
 RATIO_MIN_CHUNKS = 20       # below this corpus size a document-frequency ratio is not informative
 MIN_MATCHED_TERMS = 4       # distinct key terms a chunk must share
 MIN_CHUNK_COVERAGE = 0.14   # floor: share of the document's key-term weight in one chunk (a name alone never qualifies)
+STRONG_CHUNK_COVERAGE = 0.20  # a chunk holding this much of the key-term weight needs no further corroboration
 META_WEIGHT = 0.5           # folder/file-name coverage bonus, applied only to text-matching files
 MIN_FILE_SCORE = 0.25       # best chunk coverage + META_WEIGHT x name coverage
 PER_FILE_EXCERPTS = 3

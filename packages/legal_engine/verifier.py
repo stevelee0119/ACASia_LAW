@@ -283,6 +283,9 @@ class LegalVerifier:
         for verdict in verdicts:
             if verdict.lookup.get("retryable"):
                 verdict.notes.append(
+                    "이 문서에 정한 외부 조회 시간 한도를 다 써서 묻지 못한 요청이 남아 있다. 출처 장애가 아니다. "
+                    "인용이 많은 서면은 나누어 검증하거나 관리자가 조회 시간 한도를 늘려야 한다."
+                    if verdict.lookup.get("budget_exhausted") else
                     f"외부 출처 자동 재조회 후에도 확인하지 못한 요청이 남아 있다 "
                     f"(HTTP 시도 {verdict.lookup['http_attempts']}회). 출처 연결 회복 후 재검증이 필요하다.")
                 if verdict.status == VerificationStatus.NOT_FOUND:

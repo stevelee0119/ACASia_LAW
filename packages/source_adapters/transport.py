@@ -35,21 +35,23 @@ def _mask_secret_text(value: Optional[str], limit: int = 200) -> str:
 
 
 class SourceRequestStopped(httpx.RequestError):
-    def __init__(self, message, status=AdapterStatus.TIMEOUT, *, retryable=None, diagnostics=None):
+    def __init__(self, message, status=AdapterStatus.TIMEOUT, *, retryable=None, diagnostics=None,
+                 budget_exhausted=False):
         super().__init__(message)
         self.status = status
         self.retryable = status == AdapterStatus.TIMEOUT if retryable is None else retryable
         self.diagnostics = dict(diagnostics or {})
+        self.budget_exhausted = budget_exhausted
 
 
 @dataclass
 class LookupTrace:
     requests: dict = field(default_factory=dict)
 
-    def record(self, key, adapter, attempts, status, retryable, cache_hit=False):
+    def record(self, key, adapter, attempts, status, retryable, cache_hit=False, budget_exhausted=False):
         prior = self.requests.get(key, {})
         self.requests[key] = {"adapter": adapter, "attempts": attempts + prior.get("attempts", 0),
-                              "status": str(status), "retryable": retryable,
+                              "status": str(status), "retryable": retryable, "budget_exhausted": budget_exhausted,
                               "cache_hit": int(cache_hit) + prior.get("cache_hit", 0)}
 
     @property
@@ -60,6 +62,8 @@ class LookupTrace:
         return {"http_attempts": sum(r["attempts"] for r in self.requests.values()),
                 "cache_hits": sum(r["cache_hit"] for r in self.requests.values()),
                 "retryable": self.retryable,
+                # 못 물은 요청이 모두 출처 장애가 아니라 문서에 정한 조회 시간을 다 쓴 탓인지
+                "budget_exhausted": self.retryable and all(r["budget_exhausted"] for r in self.requests.values() if r["retryable"]),
                 "requests": list(self.requests.values())}
 
 
@@ -181,7 +185,7 @@ def _wait(session, seconds):
         session.check_active()
         return
     if seconds >= session.remaining():
-        raise SourceRequestStopped("재조회 대기 시간이 남은 조회 한도를 초과했습니다", retryable=True)
+        raise SourceRequestStopped("재조회 대기 시간이 남은 조회 한도를 초과했습니다", retryable=True, budget_exhausted=True)
     started = time.monotonic()
     next_notice = started + 5
     try:
@@ -275,7 +279,7 @@ def source_get(adapter, url, *, params=None, headers=None, timeout=12):
     timeout = max(0.01, float(session.request_timeout if session.request_timeout is not None else timeout))
     attempts = 0
     status = AdapterStatus.ERROR
-    retryable = False
+    retryable = spent = False
     cached = False
     try:
         session.check_active()
@@ -322,7 +326,7 @@ def source_get(adapter, url, *, params=None, headers=None, timeout=12):
             session.check_active()
             remaining = session.remaining()
             if remaining <= 0:
-                raise SourceRequestStopped("이 문서의 외부 출처 조회 시간 한도를 소진했습니다",
+                raise SourceRequestStopped("이 문서의 외부 출처 조회 시간 한도를 소진했습니다", budget_exhausted=True,
                                            diagnostics={"failure_classification": "TIMEOUT", "attempts": attempt_details})
             _pace(session, adapter)
             attempts += 1
@@ -397,7 +401,7 @@ def source_get(adapter, url, *, params=None, headers=None, timeout=12):
             },
         )
     except SourceRequestStopped as exc:
-        status, retryable = exc.status, exc.retryable
+        status, retryable, spent = exc.status, exc.retryable, exc.budget_exhausted and not attempts
         if retryable and attempts:
             session.failures[adapter] = session.failures.get(adapter, 0) + 1
             if session.failures[adapter] >= FAILURE_THRESHOLD or status == AdapterStatus.RATE_LIMITED:
@@ -407,4 +411,4 @@ def source_get(adapter, url, *, params=None, headers=None, timeout=12):
         raise
     finally:
         if trace:
-            trace.record(key, adapter, attempts, status, retryable, cached)
+            trace.record(key, adapter, attempts, status, retryable, cached, spent)

@@ -1550,7 +1550,8 @@ function renderSummary() {
   // 완료가 아닐 때만 실행 상태를 한 줄로 알린다(V1.0.0 D2). 진행 중은 진행 막대가 따로 보인다.
   if (state.run && ["PARTIAL_COMPLETED", "FAILED", "CANCELLED"].includes(state.run.state)) {
     const line = node("p", null, "run-status-line");
-    const unverifiedItemsCount = (state.run.unverified_items || []).filter(item => !isPartialItem(item)).length;
+    // TK-264: 아래 '확인하지 못한 범위' 카드와 같은 기준으로 센다(적용성 판단만 남은 인용은 세지 않는다).
+    const unverifiedItemsCount = (state.run.unverified_items || []).filter(item => !isApplicabilityOnly(item)).length;
     line.append(node("strong", `${label(state.run.state)}: `),
       document.createTextNode(state.run.state === "PARTIAL_COMPLETED" ? `${unverifiedItemsCount}건을 확인하지 못했습니다. ` : "검증이 끝나지 않았습니다. "));
     line.append(button("사유 보기", action(explainRunStatus), "link-button small"));
@@ -1578,7 +1579,8 @@ function renderTemplateAOverview(stats) {
       tab: "review",
     });
   }
-  const unverifiedCount = state.run ? (state.run.unverified_items || []).length : 0;
+  // TK-264: 적용성 판단만 남은 인용은 '자동 확인을 끝내지 못한 항목'으로 세지 않는다.
+  const unverifiedCount = state.run ? (state.run.unverified_items || []).filter(item => !isApplicabilityOnly(item)).length : 0;
   if (unverifiedCount > 0) {
     reasons.push({
       title: `자동 확인을 끝내지 못한 항목 ${unverifiedCount}건`,
@@ -1703,7 +1705,8 @@ function humanizeModelFailureReason(why) {
 // 교차검증에 참여한 모델마다 결론·점수·설명을 모두 보인다. 응답하지 못한 모델은 사유와 함께 둔다.
 function modelOpinions(opinions, failures, failureModels = {}) {
   const box = node("div", null, "model-opinions");
-  box.append(node("h4", `모델별 판정 (${opinions.length}개 응답${failures.length ? ` · ${failures.length}개 불참` : ""})`));
+  // TK-264: 응답 수는 아래 블록 수로 보인다. 불참이 있을 때만 적는다.
+  box.append(node("h4", `모델별 판정${failures.length ? ` · ${failures.length}개 불참` : ""}`));
   // 넓은 화면에서는 모델 블록을 가로로 나란히 둔다.
   const grid = node("div", null, "model-opinions-list");
   box.append(grid);
@@ -1712,7 +1715,8 @@ function modelOpinions(opinions, failures, failureModels = {}) {
     const block = node("div", null, "model-opinion");
     const head = node("div", null, "model-opinion-head");
     head.append(node("strong", modelTitle(o.provider, o.model)), node("span", verdictLabel, badgeClass),
-                node("small", `점수 ${Math.round((o.score || 0) * 100)}%${o.model ? ` · ${o.model}` : ""}`, "muted"));
+                // TK-264: 모델명은 제목에 이미 있으므로 점수만 적는다.
+                node("small", `${Math.round((o.score || 0) * 100)}%`, "muted model-score"));
     block.append(head);
     if (o.admissibility_note || o.verdict === "HUMAN_AUTHORED_LIKELY") {
       block.append(node("p", o.admissibility_note || "문체와 AI 흔적 부재만으로 사람 작성이라고 확인할 수 없습니다. 아래는 모델의 원래 설명입니다.", "muted"));
@@ -1727,7 +1731,7 @@ function modelOpinions(opinions, failures, failureModels = {}) {
   const asked = new Set([...opinions.map(o => o.provider), ...failures.map(([p]) => p)]);
   if (opinions.length >= 2 && !asked.has("gemini")) {
     const agreed = new Set(opinions.map(o => o.verdict)).size === 1;
-    box.append(node("p", agreed ? "Gemini: 두 모델 판정이 일치해 세 번째 의견은 묻지 않았습니다." : "Gemini: 이번 실행에서는 호출하지 않았습니다.", "muted model-skip-note"));
+    box.append(node("p", agreed ? "두 모델의 판정이 같아 세 번째 모델(Gemini)에는 묻지 않았습니다." : "세 번째 모델(Gemini)은 이번 실행에서 호출하지 않았습니다.", "muted model-skip-note"));
   }
   for (const [provider, why] of failures) {
     const block = node("div", null, "model-opinion model-opinion-failed");
@@ -1759,8 +1763,12 @@ function injectionCard(docs, hasQuarantine, findings) {
   }
   card.append(hasQuarantine
     ? node("p", "프롬프트 인젝션 속임수 검증: AI 판단 왜곡 지시문이 탐지되어 지시문 구간만 AI 입력·참고자료 자동 등록에서 격리하고, 나머지 본문 내용 검토는 정상 수행했습니다.", "danger-text")
-    : node("p", "정상: 문서를 왜곡하려는 악의적 프롬프트 인젝션이 발견되지 않았습니다.", "safe-text"));
-  const basis = node("div", null, "injection-basis");
+    : node("p", "정상 · AI의 판단을 바꾸려는 숨은 지시문이 없습니다.", "safe-text"));
+  // TK-264: 판정 근거는 접어 두고, 탐지·격리가 있을 때만 펼쳐 보인다.
+  const anyFound = hasQuarantine || docs.some(d => (d.findings || []).some(f => f.engine === "adversarial_engine"));
+  const basis = node("details", null, "injection-basis more");
+  basis.open = anyFound;
+  basis.append(node("summary", "무엇을 검사했나요"));
   basis.append(node("h4", "판정 근거"));
   basis.append(node("p", `검사 항목: ${INJECTION_CHECKS.join(" · ")}. 격리 기준: 기계 지시문 중 심각도 높음 이상이 1건이라도 있으면 지시문 구간을 격리하고 나머지 본문만 검토합니다.`, "muted"));
   for (const d of docs) {
@@ -1820,16 +1828,16 @@ function renderHallucinationSummary(rows) {
     ["사실관계 및 적용 차이", count("DISTINGUISHABLE")],
     ["인용 내용 불일치", count("CONTENT_MISMATCH")],
     ["공식 DB 미확인", count("UNCONFIRMED")],
-    ["공식 DB 확인 완료 (사건 적용성 검토 필요)", count("OFFICIAL_CONFIRMED")]
+    ["공식 DB 확인 완료", count("OFFICIAL_CONFIRMED")]
   ].filter(([, n]) => n).map(([name, n]) => `${name} ${n}건`);
   const problemCount = rows.filter(r => r.basis !== "OFFICIAL_CONFIRMED").length;
   if (problemCount > 0) {
-    summary.textContent = `판례 인용 및 법률 주장 검토 항목이 총 ${rows.length}건입니다(${parts.join(", ")}). ` +
-      "공식 DB 미확인은 부존재를 뜻하지 않으며, 원문 일치 판례는 구체적 사건 적용성을 직접 검토하시기 바랍니다.";
+    summary.textContent = `검토할 인용·주장은 총 ${rows.length}건입니다(${parts.join(", ")}).` +
+      (count("UNCONFIRMED") ? " 공식 DB 미확인은 없는 판례·결정이라는 뜻이 아니므로 원문으로 확인해 주세요." : "");
     summary.className = "warning-text";
 
   } else {
-    summary.textContent = `소장 인용 판례가 공식 DB와 일치 확인되었습니다(${parts.join(", ")}). 판례의 구체적 사건 적용성은 직접 검토하시기 바랍니다.`;
+    summary.textContent = `인용한 판례·근거가 공식 DB와 일치합니다(${parts.join(", ")}).`;
     summary.className = "safe-text";
   }
 }
@@ -1841,7 +1849,7 @@ function referenceSection(docs) {
   if (library.status === "DISABLED") {
     if (!library.health) return null;
     const keys = library.health.credentials_configured || {};
-    section.append(node("h3", "주요 참고문헌 검토 결과(RAG)"), node("p", `비활성 · 폴더 설정 없음(${library.health.disabled_reason || "설정 없음"}) · 인증 설정 ${keys.api_key ? "API 키 있음" : keys.service_account_file ? "서비스 계정 있음" : "없음"}`, "muted"));
+    section.append(node("h3", "주요 참고문헌 검토 결과"), node("p", `비활성 · 폴더 설정 없음(${library.health.disabled_reason || "설정 없음"}) · 인증 설정 ${keys.api_key ? "API 키 있음" : keys.service_account_file ? "서비스 계정 있음" : "없음"}`, "muted"));
     return section;
   }
   const statuses = {READY: "동기화 완료", PARTIAL: "부분 처리·제한 있음", UNAVAILABLE: "연결·조회 실패",
@@ -1851,26 +1859,30 @@ function referenceSection(docs) {
     INCOMPLETE_COVERAGE: "관련 자료 검토 범위 미완결",
     RETRIEVED_ONLY: "검색 완료 · AI 대조 미실행", UNVERIFIED: "대조 미완료", SKIPPED: "대조 제외"};
   const completenessLabel = library.read_completeness === "READY_WITH_UNREADABLE" ? " (읽을 수 있는 쪽 완독 · 확인된 미독 있음)" : "";
-  section.append(node("h3", "주요 참고문헌 검토 결과(RAG)"), node("p", `${statuses[library.status] || library.status}${completenessLabel} · 색인 ${library.files_indexed || 0}/${library.files_seen || 0}건 · 조회 ${koreanTime(library.checked_at)}`));
-  section.append(node("p", "색인은 검색 가능한 텍스트 범위이며 책 전체에 대한 AI 검토를 뜻하지 않습니다. 실제 대조에 사용한 발췌문은 문서별 결과에 표시합니다.", "muted"));
+  // TK-264: 색인 수·동기화 상태를 한 문장으로 적는다. 정상(READY)이면 상태 낱말은 생략한다.
+  const seen = library.files_seen || 0, indexed = library.files_indexed || 0;
+  const readText = seen && indexed >= seen ? `${seen}건을 모두 읽었습니다` : `${seen}건 중 ${indexed}건을 읽었습니다`;
+  const statusText = library.status === "READY" ? "" : `${statuses[library.status] || library.status} · `;
+  section.append(node("h3", "주요 참고문헌 검토 결과"), node("p", `${statusText}${readText} · ${koreanTime(library.checked_at)} 기준`, "reference-read-line"));
   const unreadable = library.unreadable_summary;
   if (unreadable && unreadable.pages > 0) {
     const causeLabels = {
-      OCR_UNAVAILABLE: "OCR 미가용",
-      OCR_LOW_QUALITY: "OCR 저품질",
-      BUDGET_EXHAUSTED: "예산 소진",
+      OCR_UNAVAILABLE: "글자 인식 불가",
+      OCR_LOW_QUALITY: "스캔 품질 낮음",
+      BUDGET_EXHAUSTED: "처리 한도 초과",
       READ_TIMEOUT: "읽기 시간 초과",
-      PARSE_FAILED: "파서 오류",
-      CONTENT_NO_TEXT: "텍스트 없음",
+      PARSE_FAILED: "파일 해석 실패",
+      CONTENT_NO_TEXT: "글자 없는 쪽",
     };
     const parts = Object.entries(unreadable.by_cause || {})
       .filter(([, cnt]) => cnt > 0)
       .map(([k, cnt]) => `${causeLabels[k] || k} ${cnt}쪽`);
     const causeText = parts.length ? ` (${parts.join(", ")})` : "";
-    section.append(node("p", `자료 ${unreadable.files}건의 ${unreadable.pages}쪽은 읽을 수 없습니다${causeText}`, "warning-text"));
+    section.append(node("p", `${unreadable.files}건의 ${unreadable.pages}쪽은 읽지 못했습니다${causeText}`, "warning-text"));
   }
   const health = library.health;
-  if (health) {
+  // TK-264: 연결 기록은 문제가 있을 때만 보인다(정상일 때는 화면에 쓸모가 없다).
+  if (health && (library.status !== "READY" || !health.listing_succeeded || health.http_errors > 0)) {
     section.append(node("p", `연결 점검 · 인증 ${CREDENTIAL_MODES[health.credential_mode] || health.credential_mode || "없음"} · 목록 조회 ${health.listing_succeeded ? "성공" : "실패"} · API 호출 ${health.http_calls}건(오류 ${health.http_errors}건) · 동기화 ${Math.round((health.sync_ms || 0) / 100) / 10}초`, "muted"));
   }
   if (library.duplicates?.length) {
@@ -1900,17 +1912,47 @@ function referenceSection(docs) {
     section.append(details);
   }
   if (library.inventory?.length) {
+    // TK-264: 읽지 못한 쪽·제한이 있는 자료만 먼저 보이고, 문제없이 읽은 자료는 이름만 접어 둔다. 내부 상태 코드는 적지 않는다.
+    const pageSummary = pages => pages.length > 4 ? `${pages.slice(0, 3).join(", ")}쪽 외 ${pages.length - 3}쪽` : `${pages.join(", ")}쪽`;
+    const rows = library.inventory.slice(0, 100).map(item => {
+      const reasons = [...new Set([item.reason, ...(library.issues || []).filter(i => i.file_id === item.file_id).map(i => i.reason)].filter(Boolean))]
+        .map(friendlyText).filter(r => r && !/^[A-Z][A-Z0-9_]+$/.test(r));
+      const missing = item.no_text_pages || [], excluded = item.excluded_pages || [];
+      const limited = missing.length > 0 || excluded.length > 0 || (item.status && item.status !== "READY")
+        || (item.pages && (item.read_pages || 0) + missing.length + excluded.length < item.pages);
+      return {item, reasons, missing, excluded, limited, name: [item.folder_path, item.name].filter(Boolean).join("/")};
+    });
+    const limitedRows = rows.filter(r => r.limited), cleanRows = rows.filter(r => !r.limited);
     const details = bindReferenceDetails(node("details"), "inventory");
-    details.append(node("summary", `자료별 처리 기록 ${library.inventory.length}건`));
-    for (const item of library.inventory.slice(0, 100)) {
-      const reasons = [...new Set([item.reason, ...(library.issues || []).filter(i => i.file_id === item.file_id).map(i => i.reason)].filter(Boolean))];
-      const coverage = item.pages ? ` · 텍스트 색인 ${item.read_pages || 0}/${item.pages}쪽` : "";
-      const missing = item.no_text_pages?.length ? ` · 텍스트 미추출 쪽: ${item.no_text_pages.join(", ")}` : "";
-      const excluded = item.excluded_pages?.length ? ` · 보안 제외 쪽: ${item.excluded_pages.join(", ")}` : "";
-      details.append(node("p", `${[item.folder_path, item.name].filter(Boolean).join("/")} · ${refWord(item.status)} · ${reasons.map(friendlyText).join(" · ")}${coverage}${missing}${excluded}${item.coverage_note ? " · " + item.coverage_note : ""}`, "muted"));
+    details.append(node("summary", limitedRows.length ? `읽지 못한 쪽이 있는 자료 ${limitedRows.length}건` : `읽은 자료 ${cleanRows.length}건`));
+    if (limitedRows.length) {
+      const list = node("ul", null, "ref-list");
+      for (const r of limitedRows) {
+        const li = node("li");
+        const count = r.missing.length ? `${r.item.pages || "?"}쪽 중 ${r.missing.length}쪽` : (r.item.status && r.item.status !== "READY" ? refWord(r.item.status) : "일부 제한");
+        li.append(node("span", r.name, "ref-name"), node("span", count, "ref-count"));
+        const notes = [];
+        if (r.missing.length) notes.push(`읽지 못한 쪽: ${pageSummary(r.missing)}`);
+        if (r.excluded.length) notes.push(`보안 제외 쪽: ${pageSummary(r.excluded)}`);
+        if (r.reasons.length) notes.push(r.reasons.join(" · "));
+        if (r.item.coverage_note) notes.push(r.item.coverage_note);
+        if (notes.length) li.append(node("span", notes.join(" · "), "ref-pages"));
+        // 쪽 번호 전체는 마우스를 올리면 보인다(결과 JSON에도 있다).
+        if (r.missing.length || r.excluded.length) li.title = [r.missing.length ? `읽지 못한 쪽: ${r.missing.join(", ")}` : "", r.excluded.length ? `보안 제외 쪽: ${r.excluded.join(", ")}` : ""].filter(Boolean).join(" / ");
+        list.append(li);
+      }
+      details.append(list);
     }
-    if (library.inventory.length > 100) details.append(node("p", "전체 자료별 처리 기록은 결과 JSON에 보존되어 있습니다.", "muted"));
     section.append(details);
+    if (cleanRows.length) {
+      const names = node("p", cleanRows.map(r => r.name).join(" · "), "muted ref-clean");
+      if (limitedRows.length) {
+        const clean = bindReferenceDetails(node("details", null, "more"), "inventory-clean");
+        clean.append(node("summary", `문제없이 읽은 자료 ${cleanRows.length}건`), names);
+        section.append(clean);
+      } else details.append(names);
+    }
+    if (library.inventory.length > 100) section.append(node("p", "100건을 넘는 자료의 기록은 결과 JSON에 있습니다.", "muted"));
   }
   for (let docIdx = 0; docIdx < docs.length; docIdx++) {
     const doc = docs[docIdx];
@@ -2042,6 +2084,7 @@ function showPendingFindings(view) {
 const UNVERIFIED_CAUSES = [
   ["page", "스캔 쪽의 글자를 읽지 못함(OCR)", "원본 화질을 높이거나 글자가 들어 있는 PDF·DOCX로 다시 올리세요. 관리자는 진단 화면에서 OCR 준비 상태를 확인하세요."],
   ["body", "문서 본문을 추출하지 못함", "암호·손상 여부를 확인하고 PDF·DOCX·HWPX 등 다른 형식으로 다시 올리세요."],
+  ["budget", "문서의 외부 조회 시간 한도 소진", "출처 장애가 아닙니다. 인용이 많은 서면은 나누어 검증하세요. 반복되면 관리자가 LV_SOURCE_LOOKUP_MAX_DOCUMENT_SECONDS를 늘려야 합니다."],
   ["connection", "외부 출처 연결 장애·시간 초과", "자동 재조회까지 실패한 항목입니다. 잠시 뒤 ‘다시 검증’을 누르세요. 반복되면 관리자가 /api/diagnostics/sources와 LV_HTTP_TIMEOUT을 확인해야 합니다."],
   ["key", "출처 접속 키 미설정·권한 없음", "관리자가 해당 출처의 키(예: LV_LAW_GO_KR_OC)를 서버 환경변수에 설정해야 합니다."],
   ["notfound", "공식 DB에서 같은 기록을 찾지 못함", "공식 DB는 모든 재판을 수록하지 않습니다. 판결문 사본이나 대법원 종합법률정보 등 다른 공식 경로로 직접 확인하세요. 부존재를 뜻하지 않습니다."],
@@ -2056,6 +2099,7 @@ function unverifiedCause(item) {
   if (item.kind === "document" || item.kind === "document_body") return "body";
   if (item.status === "SKIPPED" || /지원하지 않습니다/.test(reason)) return "unsupported";
   if (/OC가 없거나|키|권한|401|403/.test(reason)) return "key";
+  if (item.source_lookup?.budget_exhausted) return "budget";
   if (item.source_lookup?.retryable || /재조회|시간 한도|시간 초과|보류|연결|응답을 확보하지 못|TIMEOUT|RATE_LIMITED/.test(reason)) return "connection";
   if (/기준일이 입력되지 않았다/.test(reason)) return "date";
   if (/찾지 못|확인되지 않|일치하는 기록|미수록|NOT_FOUND|확인 불가/.test(reason)) return "notfound";
@@ -2064,18 +2108,22 @@ function unverifiedCause(item) {
 
 // 예전 결과에는 scope가 없다. 공식 원문으로 존재를 확인했다는 문구가 있으면 PARTIAL로 본다.
 function isPartialItem(item) {
-  if (item.scope) return item.scope === "PARTIAL";
+  // TK-264: scope는 검토 기준일 묶음 표시(incident·issue)로 덮어써져 올 수 있으므로 확인 상태(status)를 먼저 본다.
+  if (item.kind === "applicability" || item.status === "PARTIALLY_VERIFIED" || item.status === "VERIFIED") return true;
+  if (item.scope === "PARTIAL") return true;
+  if (item.scope === "UNVERIFIED") return false;
   const reason = String(item.reason || "");
   return /판례 존재·메타데이터 확인과 취지|조문 내용의 적용 여부는 별도 검토/.test(reason) &&
-    unverifiedCause(item) !== "connection" && unverifiedCause(item) !== "key";
+    !["connection", "budget"].includes(unverifiedCause(item)) && unverifiedCause(item) !== "key";
 }
 
 function explainRunStatus() {
   const run = state.run;
   const items = run?.unverified_items || [];
   const names = Object.fromEntries((state.result?.documents || []).map(d => [d.document_id, d.filename]));
-  const missing = items.filter(item => !isPartialItem(item));
-  const partial = items.filter(isPartialItem);
+  // TK-264: 상단 안내·'확인하지 못한 범위' 카드와 같은 기준으로 나눈다.
+  const missing = items.filter(item => !isApplicabilityOnly(item));
+  const partial = items.filter(isApplicabilityOnly);
   const children = [
     node("p", run.state === "PARTIAL_COMPLETED"
       ? "‘일부 미확인’은 검증 작업은 끝까지 진행되었지만, 일부 항목을 공식 원문으로 확인하지 못했다는 뜻입니다. " +
@@ -2623,7 +2671,7 @@ function securityCard(docs, findings) {
     }
     card.append(list);
   } else {
-    card.append(node("p", "문서 메타데이터 유출, 은닉 텍스트, 포렌식 위변조 등의 보안 특이사항이 발견되지 않았습니다.", "muted"));
+    card.append(node("p", "정상 · 숨은 글자, 문서 속성 유출, 위·변조 흔적이 없습니다.", "safe-text"));
   }
   return card;
 }
@@ -2903,9 +2951,14 @@ function referenceStatusLine(docs, unmatchedCount, withDetails = true) {
   const library = state.result?.run_manifest?.reference_library;
   if (!library) return null;
   const linked = docs.reduce((n, d) => n + (d.engine_data?.rag?.observations || []).length, 0) - unmatchedCount;
-  const text = library.status === "DISABLED" ? "주요 참고문헌 대조: 사용 안 함(폴더 설정 없음) · 표의 행은 공식 DB 기준으로만 작성"
-    : `주요 참고문헌 대조: 색인 ${library.files_indexed || 0}/${library.files_seen || 0}건 · 표의 행에 반영한 의견 ${linked}건` + (unmatchedCount ? ` · 행과 연결되지 않아 별도 행으로 추가 ${unmatchedCount}건` : "");
-  if (!withDetails) return node("p", `${text} · 처리 기록은 '출처가 확인되지 않는 항목' 탭에서 펼쳐 봅니다.`, "muted reference-status-brief");
+  const text = library.status === "DISABLED" ? "주요 참고문헌: 사용 안 함 · 표는 공식 DB 기준으로만 작성"
+    : `주요 참고문헌 ${library.files_seen || 0}건 대조`
+      + ((library.files_indexed || 0) < (library.files_seen || 0) ? ` · ${(library.files_seen || 0) - (library.files_indexed || 0)}건은 읽지 못함` : "")
+      + (library.unreadable_summary?.pages > 0 ? ` · ${library.unreadable_summary.files}건의 ${library.unreadable_summary.pages}쪽은 읽지 못함` : "")
+      + (linked > 0 ? ` · 표의 행에 반영한 의견 ${linked}건` : "")
+      + (unmatchedCount ? ` · 별도 행으로 추가 ${unmatchedCount}건` : "");
+  // TK-264: 같은 요약을 두 탭에 되풀이하지 않는다. 처리 기록은 '출처가 확인되지 않는 항목' 탭의 줄에서 펼친다.
+  if (!withDetails) return null;
   const details = bindReferenceDetails(node("details", null, "reference-status-line"), "outer");
   details.append(node("summary", text));
   const full = referenceSection(docs);
@@ -3053,6 +3106,32 @@ function sourceComparisonBlock(comparison) {
   return box;
 }
 
+// TK-264: 판정 배지에는 결론만 적는다. 끝의 괄호 속 당부(원문 확인 필요·직접 검토 등)는 풍선말로 옮긴다.
+function verdictBadge(text, cls) {
+  const short = String(text).replace(/\s*\([^()]*\)\s*$/, "").trim() || String(text);
+  const badge = node("span", short, cls);
+  if (short !== text) badge.title = text;
+  return badge;
+}
+
+// TK-264: 4열의 정형 문장만 짧게 적는다. 다른 사유는 그대로 두고, 줄인 문장의 전문은 풍선말에 남긴다.
+function shortReason(text, confirmed) {
+  const t = friendlyText(text);
+  if (confirmed) return t.replace(/\s*\([^()]*직접 검토[^()]*\)\s*$/, "").trim() || t;
+  if (/^공식 DB에서 찾지 못한 [^.]{1,40}근거로 삼고 있어, 원문을 확인하기 전까지 그 주장의 근거가 확정되지 않습니다\. [^.]{1,40}실재하지 않는다는 (의미|뜻)[은는] 아닙니다\.$/.test(t))
+    return "공식 DB에서 찾지 못했습니다. 원문으로 확인해 주세요.";
+  return t;
+}
+
+// TK-264: 공식 원문으로 존재·일치를 확인했고 남은 것이 취지·사건 적용 판단뿐이면 '확인하지 못한 범위'가 아니다.
+// 개별 사건에의 적용 여부는 모든 사안에서 사람이 정하는 전제다(2027-01-01 사용자 지시).
+function isApplicabilityOnly(item) {
+  if (item.kind === "applicability") return true;
+  if (!isPartialItem(item)) return false;
+  const notes = String(item.reason || "").split(/;\s*/).filter(Boolean);
+  return notes.length > 0 && notes.every(n => /사건 적용|적용성/.test(n));
+}
+
 function renderReviewRow(item, tier, findingsMap) {
   const tr = node("tr");
   if (item.item_id) tr.id = `row_${item.item_id}`;
@@ -3064,11 +3143,13 @@ function renderReviewRow(item, tier, findingsMap) {
   if (locText) {
     tdLoc.append(node("p", locText, "muted small"));
   }
+  // TK-264: 쪽 보기 버튼과 배지는 한 묶음으로 두어 줄이 어긋나지 않게 한다.
+  const locChips = node("div", null, "loc-chips");
   if (item.location?.page) {
-    tdLoc.append(button(`${item.location.page}쪽 보기`, () => viewDocument(item.document_id, item.location.page), "link-button small"));
+    locChips.append(button(`${item.location.page}쪽 보기`, () => viewDocument(item.document_id, item.location.page), "link-button small"));
   }
   if (item.kind) {
-    tdLoc.append(node("span", label(item.kind), "badge info small"));
+    locChips.append(node("span", label(item.kind), "badge info small"));
   }
   // RAG / 참고문헌 표시 조건 (구속력 없음 / 대조 안 함 분별)
   const isRef = item.reference_library || (item.rule_id || "").includes("REFERENCE") || (item.finding_ids || []).some(fid => {
@@ -3076,12 +3157,13 @@ function renderReviewRow(item, tier, findingsMap) {
     return f && ((f.confidence_features || {}).rule_id || "").includes("REFERENCE");
   });
   if (isRef) {
-    tdLoc.append(node("span", "참고문헌", "badge warning small"));
+    locChips.append(node("span", "참고문헌", "badge warning small"));
   }
   if (item.reference_status === "NOT_CHECKED" || item.reference_status === "UNVERIFIED" || item.reference_status === "SKIPPED") {
-    tdLoc.append(node("span", "대조 안 함", "badge muted small"));
+    locChips.append(node("span", "대조 안 함", "badge muted small"));
   }
-  if (item.reference_status === "PENDING_REVIEW") tdLoc.append(node("span", "참고자료 지지 미확정", "badge muted small"));
+  if (item.reference_status === "PENDING_REVIEW") locChips.append(node("span", "참고자료 지지 미확정", "badge muted small"));
+  if (locChips.childElementCount) tdLoc.append(locChips);
 
   // 2열: 문서 주장 및 인용 내용
   const tdClaim = node("td");
@@ -3094,7 +3176,11 @@ function renderReviewRow(item, tier, findingsMap) {
   if (item.finding_ids && item.finding_ids.length > 0 && findingsMap) {
     const firstFinding = findingsMap.get(item.finding_ids[0]);
     if (firstFinding) {
-      tdClaim.append(button(`상세 보기: ${friendlyText(firstFinding.title)}`, () => openFinding(firstFinding), "link-button small"));
+      // TK-264: 제목은 같은 칸 위에 이미 있으므로 버튼에는 '상세 보기'만 적는다(전체 이름은 접근성 이름·풍선말).
+      const detailBtn = button("상세 보기", () => openFinding(firstFinding), "link-button small");
+      detailBtn.setAttribute("aria-label", `상세 보기: ${friendlyText(firstFinding.title)}`);
+      detailBtn.title = friendlyText(firstFinding.title);
+      tdClaim.append(detailBtn);
       const ruleId = (firstFinding.confidence_features || {}).rule_id;
       if (ruleId === "RAG.REFERENCE_CONTRADICTION") {
         const refDetails = node("details", null, "reference-contradiction-details");
@@ -3162,7 +3248,7 @@ function renderReviewRow(item, tier, findingsMap) {
   const badges = node("div", null, "review-verdict-badges");
   badges.append(
     node("span", label(item.severity), `badge ${item.severity}`),
-    node("span", friendlyText(item.verdict_label) || "확인 필요", `${verdictCls} validity-verdict`)
+    verdictBadge(friendlyText(item.verdict_label) || "확인 필요", `${verdictCls} validity-verdict`)
   );
   const claimBadge = claimVerdictBadge(item.claim_verdict);
   if (claimBadge) badges.append(claimBadge);
@@ -3223,7 +3309,10 @@ function renderReviewRow(item, tier, findingsMap) {
 
   // 1) 대상
   const targetText = item.cited_authority || (item.claim_text ? friendlyText(item.claim_text) : "") || (leadF ? friendlyText(leadF.title) : "");
-  if (targetText) {
+  // TK-264: 사유·확인 사항이 따로 있으면, 2열에 이미 적힌 글과 같은 '확인 대상'은 되풀이하지 않는다.
+  const hasOtherLine = !!((tier === 3 && item.counteraction) || item.reasoning_sections?.review || item.legal_reasoning || item.ai_generation_basis || leadF?.detail || item.verdict_label);
+  const claimHead = item.cited_authority || (item.claim_text ? friendlyText(item.claim_text) : "");
+  if (targetText && !(hasOtherLine && claimHead && targetText === claimHead)) {
     const targetLine = node("p", null, "summary-line summary-target clamp");
     targetLine.append(node("strong", "확인 대상: "), document.createTextNode(targetText));
     summaryBox.append(targetLine);
@@ -3246,10 +3335,15 @@ function renderReviewRow(item, tier, findingsMap) {
       const targetLine = summaryBox.querySelector(".summary-target");
       if (targetLine) targetLine.lastChild.textContent = friendlyText(rawReason);
     }
-    if (rawReason && !sameAsTarget) {
+    // TK-264: '확인 대상' 줄을 생략한 행은 사유가 대상 글과 겹쳐도 사유를 반드시 적는다.
+    if (rawReason && (!sameAsTarget || !summaryBox.querySelector(".summary-target"))) {
       // V1.0.0 7-5: 문장을 자르지 않는다. 길면 4줄까지 보이고 '더보기'로 펼친다.
       const reasonLine = node("p", null, "summary-line summary-reason clamp");
-      reasonLine.append(node("strong", "의심 사유: "), document.createTextNode(friendlyText(rawReason)));
+      // TK-264: 공식 기록과 일치한 행에는 '의심 사유'가 아니라 '확인 결과'라고 적는다.
+      const confirmed = verdictCls === "badge SUCCESS";
+      const reasonText = shortReason(rawReason, confirmed);
+      reasonLine.append(node("strong", confirmed ? "확인 결과: " : "의심 사유: "), document.createTextNode(reasonText));
+      if (reasonText !== friendlyText(rawReason)) reasonLine.title = friendlyText(rawReason);
       summaryBox.append(reasonLine);
     }
   }
@@ -3622,15 +3716,17 @@ function renderFindings() {
   const unverifiedContainer = $("unverifiedScopeContainer");
   if (unverifiedContainer) {
     unverifiedContainer.replaceChildren();
-    if (state.run?.unverified_items?.length) {
+    // TK-264: 적용성 판단만 남은 항목은 뺀다. 남는 것이 없으면 카드를 만들지 않는다.
+    const unverifiedShown = (state.run?.unverified_items || []).filter(it => !isApplicabilityOnly(it));
+    if (unverifiedShown.length) {
       // V1.0.0 6-6: 경고색 카드에 종류별 건수를 먼저 보이고, 펼치면 목록.
-      const items = state.run.unverified_items;
+      const items = unverifiedShown;
       const kinds = {citation: "인용", reference_library: "참고자료"};
       const counts = {};
       for (const it of items) { const k = kinds[it.kind] || "기타"; counts[k] = (counts[k] || 0) + 1; }
       const card = node("details", null, "unverified-card");
       const head = node("summary");
-      head.append(node("strong", `미확인 범위 ${items.length}건`), node("span", ` · ${Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(" · ")}`, "unverified-counts"));
+      head.append(node("strong", `확인하지 못한 범위 ${items.length}건`), node("span", ` · ${Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(" · ")}`, "unverified-counts"));
       card.append(head);
       const list = node("ol", null, "unverified-list");
       for (const item of items) {
@@ -3736,15 +3832,18 @@ function renderAIVerification() {
     for (const res of detectorResults) {
       const [verdictLabel, badgeClass] = authorshipVerdict(res.verdict);
       const item = node("div", null, "card-item");
-      item.append(
-        node("div", `${res.filename}: `),
-        node("span", verdictLabel, badgeClass),
-        node("small", ` (AI 작성 가능성 추정치 ${(res.score || 0).toFixed(2)})`, "muted")
-      );
+      // TK-264: 파일명과 판정을 한 줄에 두고, 점수 정의·분포·검토 범위는 '점수와 검토 범위'에 접어 둔다.
+      const head = node("div", null, "item-head");
+      head.append(node("span", res.filename || "문서", "item-name"), node("span", verdictLabel, badgeClass));
+      item.append(head);
+      const more = node("details", null, "more score-details");
+      more.append(node("summary", "점수와 검토 범위"));
+      more.append(node("p", `AI 작성 가능성 추정치 ${(res.score || 0).toFixed(2)}`, "muted"));
       const dist = Object.entries(res.signals?.verdict_distribution || {}).filter(([, n]) => n);
-      if (dist.length) item.append(node("p", `모델별 판단 분포: ${dist.map(([v, n]) => `${authorshipVerdict(v)[0]} ${n}`).join(", ")}`, "muted"));
-      if (res.signals?.score_definition) item.append(node("p", friendlyText(`추정치: ${res.signals.score_definition} 신뢰도: ${res.signals.confidence_definition}`), "muted metric-definition"));
+      if (dist.length) more.append(node("p", `모델별 판단 분포: ${dist.map(([v, n]) => `${authorshipVerdict(v)[0]} ${n}`).join(", ")}`, "muted"));
+      if (res.signals?.score_definition) more.append(node("p", friendlyText(`추정치: ${res.signals.score_definition} 신뢰도: ${res.signals.confidence_definition}`), "muted metric-definition"));
       const coverage = res.signals?.coverage;
+      let scopeLimited = null;
       if (coverage) {
         const total = coverage.total_chars || 0;
         const inspected = coverage.inspected_chars || 0;
@@ -3763,17 +3862,21 @@ function renderAIVerification() {
           const ruleNote = ruleChars != null ? ` (규칙 기반 ${ruleChars}자 전수 검사 완료)` : "";
           scopeText = `작성 주체 검토 범위: 외부 AI 모델 표본 ${inspected}/${total}자 · 일부 표본${ruleNote}. 직접 인용·문서 속 지시문은 작성 주체 근거에서 제외합니다.`;
         }
-        item.append(node("p", scopeText, "muted"));
+        // 본문 전체를 모델이 검토한 정상 경우만 접는다. 미실행·실패·표본 검토는 결과를 읽는 데 필요한 제한이므로 바로 보인다.
+        if (coverage.model_executed && coverage.is_full_coverage) more.append(node("p", scopeText, "muted"));
+        else scopeLimited = node("p", scopeText, "muted scope-limited");
       }
       const opinions = res.signals?.llm_opinions || res.model_opinions || res.opinions || [];
       const failures = Object.entries(res.signals?.llm_failures || {});
       const summary = (res.reasons || []).filter(r => !opinions.length || !/^\[[a-z]+\] /.test(r));
       if (summary.length) {
         const reasonList = node("ul", null, "reason-list");
-        for (const r of summary) reasonList.append(node("li", friendlyText(r)));
+        for (const r of summary) reasonList.append(node("li", friendlyText(r).replace(/^객관적 작성 흔적을 찾지 못해 판단을 유보함(\(흔적이 없다는 것이 사람 작성의 근거는 아님\))?$/, "AI가 썼다고 볼 객관적 흔적을 찾지 못했습니다. 사람이 썼다는 뜻은 아닙니다.")));
         item.append(reasonList);
       }
+      if (scopeLimited) item.append(scopeLimited);
       if (opinions.length || failures.length) item.append(modelOpinions(opinions, failures, res.signals?.llm_failure_models || {}));
+      item.append(more);
       card1.append(item);
     }
   } else {

@@ -5,6 +5,7 @@ Original → Rule-based PII + NER Detection → Context Validation
 """
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -12,11 +13,18 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from packages.common.enums import ExternalAIPolicy
 from packages.common.schemas import NormalizedDocument
 
-from .detector import PIIMatch, detect, is_lawyer_court_address_context
+from .detector import DOUBLE_SURNAMES, JOSA, LABEL_PATTERN_STR, REGION_NAMES, PIIMatch, detect, is_lawyer_court_address_context
+from .name_stopwords import PERSON_CATEGORY_STOPWORDS
 from .pseudonym import PseudonymStore, canonical_pseudonym_token
 
 MIN_CONFIDENCE = 0.6
 MAX_MASK_PASSES = 5
+# 두 글자 낱말, 소송상 지위·지역 이름, 조사로 끝나는 말은 사람 이름이 아닐 때가 많아
+# 당사자 표시가 없는 자리까지 넓혀 가리지 않는다(첫 자리는 지금처럼 가린다).
+_REPEATABLE_NAME = re.compile(rf"(?!(?:{LABEL_PATTERN_STR}|{REGION_NAMES}[도시])$)"
+                              rf"(?:[가-힣]{{2}}|(?:{'|'.join(sorted(DOUBLE_SURNAMES))})[가-힣])(?![의는을를])[가-힣]")
+_JOSA_END = re.compile(JOSA + "$")
+_NAME_TAIL = rf"(?=(?:{JOSA}|이?(?:다|며|고|므로|라는|란|었다)|입니다|인|씨|님|측|부터|까지|보다)?(?![가-힣]))"
 
 
 @dataclass
@@ -29,6 +37,25 @@ class MaskResult:
     @property
     def count(self) -> int:
         return len(self.matches)
+
+
+def _names(matches: Sequence[PIIMatch]) -> set:
+    # '전원이'처럼 일반 낱말에 조사가 붙은 꼴은 첫 자리에서만 가린다(이름과 구별되지 않는다).
+    return {m.text for m in matches if m.kind == "PERSON" and _REPEATABLE_NAME.fullmatch(m.text)
+            and not {m.text, _JOSA_END.sub("", m.text)} & PERSON_CATEGORY_STOPWORDS}
+
+
+def _with_repeats(text: str, matches: List[PIIMatch], names: set) -> List[PIIMatch]:
+    """당사자 표시와 함께 확인된 이름이 표시 없이 다시 나온 자리를 더한다."""
+    if not names:
+        return matches
+    pattern = "|".join(sorted(map(re.escape, names), key=lambda n: (-len(n), n)))
+    repeats = []
+    for m in re.finditer(rf"(?<![가-힣])(?:{pattern}){_NAME_TAIL}", str(text)):
+        if not any(o.start < m.end() and m.start() < o.end for o in matches):
+            repeats.append(PIIMatch("PERSON", m.group(), m.start(), m.end(), matches[0].block_id if matches else None,
+                                    matches[0].page if matches else None, 0.85, "앞에서 확인된 이름의 재등장"))
+    return matches + repeats
 
 
 def slice_token_spans(
@@ -153,9 +180,12 @@ def _advance_token_spans(
 class PIIEngine:
     def __init__(self, store: PseudonymStore) -> None:
         self.store = store
+        # mask_document가 채운다. 모델 호출보다 먼저 실행되어 이후 같은 글은 늘 같게 가려진다.
+        self._known_names: set = set()
 
     def mask_text(self, text: str, *, block_id: Optional[str] = None, page: Optional[int] = None, _trace=None) -> MaskResult:
         matches = [m for m in _detect_matches(text, block_id=block_id, page=page) if m.confidence >= MIN_CONFIDENCE]
+        matches = _with_repeats(text, matches, self._known_names | _names(matches))
         first = self._mask_matches(text, matches) if _trace is None else self._mask_matches(text, matches, _trace=_trace)
         if (_trace is not None and type(text) is not str) or len(first.matches) >= len(matches) or first.masked_text == text:
             return first
@@ -281,6 +311,7 @@ class PIIEngine:
         # assembled text, then map contained matches back to unchanged block spans.
         assembled_text = "\n".join(b.text for b in blocks)
         contextual = [m for m in detect(assembled_text) if m.confidence >= MIN_CONFIDENCE]
+        self._known_names |= _names(contextual)
         offset = 0
         for block in blocks:
             raw_matches = [m for m in detect(block.text, block_id=block.block_id, page=block.page)
@@ -309,7 +340,7 @@ class PIIEngine:
                     # 블록 안의 부분 탐지(지역명 없는 면허번호 등)보다 경계를 넘는 전체 값의 가명을 쓴다.
                     matches = [piece if (m.start, m.end) == span else m for m in matches]
             offset += len(block.text) + 1
-            result = self._mask_matches(block.text, matches)
+            result = self._mask_matches(block.text, _with_repeats(block.text, matches, self._known_names | _names(matches)))
             masked.blocks.append(
                 {"block_id": block.block_id, "page": block.page, "text": result.masked_text,
                  "layer": block.source_layer}

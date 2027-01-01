@@ -40,6 +40,22 @@ def implementation_identity():
             "analysis_text_contract": "analysis-text-v1"}
 
 
+def fingerprint(root: Path) -> str:
+    """결과를 만드는 코드와 규칙의 해시. 문서만 바뀐 배포에서는 그대로다."""
+    digest = hashlib.sha256()
+    for folder in ("packages", "config"):
+        for path in sorted((root / folder).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                digest.update(str(path.relative_to(root)).encode())
+                digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+@lru_cache(maxsize=1)
+def source_fingerprint() -> str:
+    return fingerprint(Path(__file__).resolve().parents[2])
+
+
 class StageHandle:
     """한 번의 단계 실행. 본문에서 입력 건수·건너뛴 사유·오류를 채운다."""
 
@@ -50,6 +66,18 @@ class StageHandle:
         self.error: Optional[str] = None
         self.findings: Optional[int] = None  # 결과 목록 길이로 셀 수 없는 단계가 직접 적는다
         self.note: Optional[str] = None
+
+
+STAGE_LABELS = {
+    "redaction_check": "가림 처리", "temporal_review": "법령 적용 시점", "semantic_review": "판례 의미·적용",
+    "arithmetic": "금액 계산", "period_recalculation": "기간 계산", "timeline": "사건 순서", "legal_rules": "법리 규칙",
+    "evidence_consistency": "증거 정합성", "claim_review": "법리 주장", "argument_validity": "법률 주장 타당성",
+    "authorship": "작성 이력", "ai_residue": "AI 작성 잔재", "ai_detection": "AI 작성 판별",
+    "assertions_omissions": "표현·검토 누락", "calendar_dates": "날짜 형식", "provision_form": "조문 표기",
+    "claim_contradiction": "주장 사이 모순", "cross_document_events": "문서 사이 사건", "internal_citation": "내부 인용",
+    "cross_document_copies": "문서 사이 중복", "fact_store": "문서 사이 사실", "cross_document_entities": "문서 사이 당사자",
+    "fact_triples": "문서 사이 사실관계",
+}
 
 
 class RunManifest:
@@ -69,7 +97,8 @@ class RunManifest:
 
     @contextmanager
     def stage(self, name: str, findings: List[Any], *, inputs: Optional[int] = None, unit: Optional[str] = None,
-              document_id: Optional[str] = None) -> Iterator[StageHandle]:
+              document_id: Optional[str] = None, optional: bool = False) -> Iterator[StageHandle]:
+        """optional: 이 단계가 고장 나도 문서의 나머지 결과를 남긴다. 고장은 broken()으로 드러난다."""
         record = self._record(name)
         handle = StageHandle(inputs, unit)
         before = len(findings)
@@ -78,7 +107,8 @@ class RunManifest:
             yield handle
         except Exception as exc:
             handle.error = f"{type(exc).__name__}"
-            raise
+            if not optional:
+                raise
         finally:
             elapsed = time.perf_counter() - started
             added = handle.findings if handle.findings is not None else max(0, len(findings) - before)
@@ -108,6 +138,13 @@ class RunManifest:
             record["findings"] += added
             record["seconds"] += elapsed
             record["documents"].append(entry)
+
+    def broken(self) -> List[Dict[str, Any]]:
+        """고장으로 결과를 내지 못한 단계. 스스로 미확인 항목을 남기는 단계(STAGE_LABELS에 없음)는 뺀다."""
+        return [{"kind": "engine", "document_id": entry["document_id"], "stage": name,
+                 "reason": f"'{STAGE_LABELS[name]}' 검사가 오류로 끝나 결과가 없다. '이상 없음'이 아니다."}
+                for name in self.order if name in STAGE_LABELS
+                for entry in self.engines[name]["documents"] if entry.get("error")]
 
     def skip(self, name: str, reason: str, *, document_id: Optional[str] = None) -> None:
         with self.stage(name, [], inputs=0, document_id=document_id) as handle:

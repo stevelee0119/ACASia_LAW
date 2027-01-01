@@ -3036,3 +3036,56 @@ dialog.admin-detail[open] {display:flex; flex-direction:column;}
   .review-items-table td[data-label]::before, .tier3-table td[data-label]::before, .timeline-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--color-text-muted, #64748b); }
   .table-wrap:has(.review-items-table), .table-wrap:has(.tier3-table), .table-wrap:has(.timeline-table) { overflow-x: visible; }
 }
+
+/* ── TK-264 (2027-01-01 사용자 선택 '시안 3 · 조밀'): 화면 구조는 그대로, 줄바꿈·배지 정렬·밀도만 다듬는다 ── */
+/* 낱말 중간에서 줄이 넘어가지 않게 한다. 띄어쓰기 없는 긴 문자열만 넘칠 때 끊는다. */
+body { word-break: keep-all; overflow-wrap: break-word; }
+#reviewTable td, .review-items-table td, .tier3-table td { overflow-wrap: break-word; }
+/* 배지: 글자를 가운데에 두고 한 줄로 유지한다. 긴 판정 배지만 낱말 단위로 줄을 바꾼다. */
+.badge { justify-content: center; text-align: center; white-space: nowrap; line-height: 1.25; box-sizing: border-box; }
+.review-items-table td .badge, .tier3-table td .badge, #reviewTable td .badge { white-space: nowrap; overflow-wrap: normal; max-width: 100%; }
+#reviewTable td .validity-verdict, .tier3-table td .validity-verdict, .review-items-table td .validity-verdict { display: inline-flex; white-space: normal; }
+.link-button.small { white-space: nowrap; }
+.loc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.loc-chips > * { margin: 0; }
+.review-verdict-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.review-verdict-badges > * { margin: 0; }
+/* 접어 둔 설명 */
+.item-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-weight: 600; }
+details.more { margin-top: 6px; }
+details.more > summary { cursor: pointer; color: var(--color-navy); font-weight: 600; font-size: 13px; }
+details.more > p { margin: 6px 0 0; font-size: 13px; line-height: 1.65; }
+details.more > h4 { margin: 8px 0 4px; font-size: 13px; }
+.scope-limited { margin: 6px 0 0; }
+/* 참고문헌 자료 목록 */
+.reference-section > p { margin: 6px 0; }
+.ref-list { list-style: none; margin: 8px 0 4px; padding: 0; font-size: 13px; }
+.ref-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; row-gap: 2px; padding: 8px 0; border-top: 1px solid var(--line); }
+.ref-name { font-weight: 500; color: var(--color-text-primary, #0f172a); }
+.ref-count { color: #92400e; font-weight: 600; white-space: nowrap; }
+.ref-pages { grid-column: 1 / -1; color: var(--color-text-muted, #64748b); font-size: 12px; }
+.ref-clean { font-size: 12px; }
+.summary-line { margin: 0; }
+.model-opinions-list { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px; }
+/* 조밀한 카드 */
+section[data-panel] { font-size: 13px; padding: 14px 18px; border-radius: 8px; box-shadow: none; }
+section[data-panel] .toolbar h2 { font-size: 16px; }
+.summary-cards { gap: 10px; margin-bottom: 8px; }
+.summary-card { background: #fff; border-radius: 6px; padding: 12px 14px; box-shadow: none; }
+.summary-card h3 { font-size: 14px; margin-bottom: 6px; }
+.summary-card .safe-text { font-size: 13px; margin-top: 4px; }
+.model-opinions { margin-top: 8px; padding-top: 8px; }
+.model-opinion { border-radius: 6px; padding: 8px 12px; margin-bottom: 0; border-left-width: 3px; }
+section[data-panel] .badge { min-height: 20px; font-size: 11px; padding: 1px 8px; border-radius: 5px; }
+#reviewTable td .validity-verdict, .tier3-table td .validity-verdict { border-radius: 5px; padding: 2px 8px; }
+.workspace-tabs button { border-radius: 6px; }
+section[data-panel] .table-wrap { border-radius: 6px; }
+section[data-panel] .link-button.small { padding: 3px 8px; min-height: 0; border-radius: 5px; }
+.reference-status-line > summary { padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+.unverified-card { padding: 8px 12px; border-radius: 6px; }
+/* 조밀한 표: 남색 머리, 줄무늬 행(좁은 화면의 카드형 표에는 적용하지 않는다) */
+@media (min-width: 701px) {
+  section[data-panel] table th { padding: 8px 12px; font-size: 12px; background: var(--color-navy); color: #fff; }
+  section[data-panel] table td { padding: 10px 12px; line-height: 1.55; font-size: 13px; }
+  section[data-panel] table tbody tr:nth-child(even) td { background: #f8fafc; }
+}

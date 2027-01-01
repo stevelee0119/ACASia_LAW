@@ -96,7 +96,7 @@ from .finalize import finalize_document_findings
 from packages.document_engine.reading_text import SPACE_MAP, build_reading_text
 from packages.verification_engine.sanitized_input import injection_parts, strip_injections
 from .authorship import analyze_authorship, authorship_findings
-from .manifest import RunManifest
+from .manifest import RunManifest, source_fingerprint
 from .scoring import aggregate_scores
 
 ENGINE_NAME = "verification_engine"
@@ -192,7 +192,8 @@ def verification_key(
     context_snapshot: Optional[Dict[str, Any]] = None,
 ) -> str:
     """제18.3장 Idempotency."""
-    payload = "|".join(sorted(document_hashes)) + f"|{profile}|{rule_version}|{prompt_version}|{model_config_version}"
+    payload = "|".join([*sorted(document_hashes), str(profile), rule_version, prompt_version, model_config_version,
+                        source_fingerprint()])
     if context_snapshot is not None:
         payload += "|" + json.dumps(context_snapshot, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -784,7 +785,11 @@ class VerificationPipeline:
         for d in result.documents:
             d.review_items = build_document_review_items(d, d.normalized, context)
         result.unavailable_sources = annotate_unavailable_sources(self.registry.unavailable(), result.documents)
+        broken = manifest.broken()
+        for d in result.documents:
+            d.unverified_items.extend(item for item in broken if item["document_id"] == d.document_id)
         result.unverified_items = [item for d in result.documents for item in d.unverified_items]
+        result.unverified_items.extend(item for item in broken if item["document_id"] is None)
         if self.settings.rag_drive_folder_id and references.summary["status"] != "READY":
             result.unverified_items.append({"kind": "reference_library", "reason": "Drive 참고자료 중 미확인·미처리 자료가 있음",
                                             "status": references.summary["status"]})
@@ -1066,7 +1071,7 @@ class VerificationPipeline:
         from packages.forensic_engine.redaction import scan_redaction
 
         with manifest.stage("redaction_check", result.findings, inputs=len(doc.blocks), unit="블록(숨김 포함)",
-                            document_id=document.document_id):
+                            document_id=document.document_id, optional=True):
             result.findings.extend(scan_redaction(doc))
 
         # 6) VERIFYING — 인용 검증(결정론 우선)
@@ -1133,7 +1138,8 @@ class VerificationPipeline:
                     stage.error = type(exc).__name__
                     result.unverified_items.append({"kind": "precedent_change", "reason": "판례 변경 역조회 미완료"})
         # 법령 적용 시점(행위시법): 시행 버전이 둘 이상인 조문에 대한 주장을 버전별로 대조한다(v4 P3)
-        with manifest.stage("temporal_review", result.findings, inputs=0, unit="검토한 조문 주장", document_id=document.document_id) as stage:
+        found = {"findings": []}
+        with manifest.stage("temporal_review", result.findings, inputs=0, unit="검토한 조문 주장", document_id=document.document_id, optional=True) as stage:
             found = self._temporal_reviews(doc, citations, context)
             # 서면이 스스로 적은 개정 이력(공포번호·시행일)이 행위일 뒤인데 그 조항을 행위에 적용하라는 주장
             declared = self._declared_amendment_reviews(doc, context)
@@ -1150,7 +1156,7 @@ class VerificationPipeline:
         if not context.case_date:
             self._promote_inferred_current_statutes(result, citations, found["findings"])
         emit(JobState.VERIFYING, f"{document.filename} 판례 의미·적용 검토", base + span * 0.75)
-        with manifest.stage("semantic_review", result.findings, inputs=0, unit="검토한 인용", document_id=document.document_id) as stage:
+        with manifest.stage("semantic_review", result.findings, inputs=0, unit="검토한 인용", document_id=document.document_id, optional=True) as stage:
             self._semantic_review(result, citations, context, pii, progress=lambda done, total: emit(
                 JobState.VERIFYING, f"{document.filename} 판례 의미·적용 검토 {done}/{total}건",
                 base + span * (0.75 + 0.05 * done / max(1, total))))
@@ -1202,7 +1208,7 @@ class VerificationPipeline:
         result.entities = [e.to_dict() for e in entities]
         result.events = [e.to_dict() for e in events]
         with manifest.stage("arithmetic", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록(표 포함)",
-                            document_id=document.document_id):
+                            document_id=document.document_id, optional=True):
             result.findings.extend(self.calculation.verify_document(doc))
             # 한글·숫자 병기 금액 대조(v4 P4)
             result.findings.extend(words_digits_mismatches(doc))
@@ -1214,7 +1220,7 @@ class VerificationPipeline:
             except Exception as exc:  # pragma: no cover - 방어
                 stage.error = type(exc).__name__
                 result.warnings.append(f"기간 재계산 경고: {exc}")
-        with manifest.stage("timeline", result.findings, inputs=len(events), unit="사건(날짜)", document_id=document.document_id):
+        with manifest.stage("timeline", result.findings, inputs=len(events), unit="사건(날짜)", document_id=document.document_id, optional=True):
             result.findings.extend(analyze_timeline(events))
             result.findings.extend(verify_dates_in_document(doc))
             result.findings.extend(verify_vote_counts(doc))
@@ -1302,7 +1308,8 @@ class VerificationPipeline:
 
         # 9) 작성자 분석 및 AI 문서 전체 생성 여부 심층 판별
         emit(JobState.VERIFYING, f"{document.filename} 작성 이력 분석", base + span * 0.9)
-        with manifest.stage("authorship", result.findings, inputs=1, unit="문서", document_id=document.document_id):
+        assessment = None
+        with manifest.stage("authorship", result.findings, inputs=1, unit="문서", document_id=document.document_id, optional=True):
             assessment = analyze_authorship(doc)
             result.authorship = assessment.to_dict()
             result.findings.extend(authorship_findings(doc, assessment))
@@ -1310,12 +1317,12 @@ class VerificationPipeline:
         # 메타데이터 AI 힌트는 생성 도구 이름(ChatGPT 등)만 쓴다. C2PA 존재 자체는 AI 사용 증거가 아니다.
         # '생성·저장 도구가 다름',
         # 양식 필드·첨부 같은 일반 메타데이터 이상은 AI 관여의 근거가 아니다(v4 P6: 모든 문서에 0.35가 붙던 원인).
-        metadata_hint = bool(assessment.signals.get("provenance_metadata"))
+        metadata_hint = bool(assessment and assessment.signals.get("provenance_metadata"))
         emit(JobState.VERIFYING, f"{document.filename} AI 작성 정황 분석", base + span * 0.92)
         # 문서 속 지시문은 공격 탐지의 근거일 뿐 작성 주체의 근거가 아니다.
         injection_texts = instruction_texts
         with manifest.stage("ai_residue", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
+                            document_id=document.document_id, optional=True) as stage:
             residues = scan_residue(build_reading_text(doc).text)
             stage.note = f"잔재 후보 {len(residues)}건" if residues else None
             result.findings.extend(residue_findings(doc, residues, exclude_texts=injection_texts))
@@ -2196,28 +2203,28 @@ class VerificationPipeline:
         manifest = manifest or RunManifest()
         readable = [d.normalized for d in result.documents if not d.quarantined and d.normalized is not None]
         candidates: List[Finding] = []
-        with manifest.stage("claim_contradiction", candidates, inputs=len(claims), unit="주장"):
+        with manifest.stage("claim_contradiction", candidates, inputs=len(claims), unit="주장", optional=True):
             candidates.extend(claim_contradictions(claims, project_id=result.project_id))
         with manifest.stage("cross_document_events", candidates, unit="사건(날짜)",
-                            inputs=sum(len(v) for v in events_by_document.values())) as stage:
+                            inputs=sum(len(v) for v in events_by_document.values()), optional=True) as stage:
             if len(events_by_document) < 2:
                 stage.skip_reason = "사건(날짜)을 추출한 문서가 2건 미만"
             candidates.extend(cross_document_contradictions(events_by_document))
-        with manifest.stage("internal_citation", candidates, inputs=len(readable), unit="문서"):
+        with manifest.stage("internal_citation", candidates, inputs=len(readable), unit="문서", optional=True):
             candidates.extend(self._internal_citation_check(result))
-        with manifest.stage("cross_document_copies", candidates, inputs=len(readable), unit="문서") as stage:
+        with manifest.stage("cross_document_copies", candidates, inputs=len(readable), unit="문서", optional=True) as stage:
             if len(readable) < 2:
                 stage.skip_reason = "읽을 수 있는 문서가 2건 미만"
             candidates.extend(cross_document_copies(readable))
         # 사건 단위 사실 저장소: 문서 간·문서 안 섹션 간 사실 불일치(추가지시 G5, v4 P1)
-        with manifest.stage("fact_store", candidates, inputs=len(readable), unit="문서") as stage:
+        with manifest.stage("fact_store", candidates, inputs=len(readable), unit="문서", optional=True) as stage:
             candidates.extend(cross_document_facts(readable))
         # 서면 간 엔티티 교차 일치성 검증 (v0.9.0 과제 3: XDOC)
-        with manifest.stage("cross_document_entities", candidates, inputs=len(readable), unit="문서") as stage:
+        with manifest.stage("cross_document_entities", candidates, inputs=len(readable), unit="문서", optional=True) as stage:
             if len(readable) < 2:
                 stage.skip_reason = "읽을 수 있는 문서가 2건 미만"
             candidates.extend(verify_cross_document_entities(readable))
-        with manifest.stage("fact_triples", candidates, inputs=len(readable), unit="문서") as stage:
+        with manifest.stage("fact_triples", candidates, inputs=len(readable), unit="문서", optional=True) as stage:
             if len(readable) < 2:
                 stage.skip_reason = "읽을 수 있는 문서가 2건 미만"
             else:

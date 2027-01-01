@@ -266,6 +266,17 @@ def _claim_salient_words(text: str, limit: int = 10) -> list[str]:
     return words
 
 
+def _related_case_row(library, claims: list[dict]) -> bool:
+    """주장의 핵심어 절반 이상(3개 이상)이 든 판례표 행이 있는지. 판례표 검색은 한 낱말만 같아도 행을 돌려준다."""
+    for claim in claims:
+        words = set(_claim_salient_words(claim.get("text", "")))
+        need = max(3, (len(words) + 1) // 2)
+        if any(sum(word in row.get("text", "") for word in words) >= need
+               for row in library.search_case_table(claim.get("text", ""), limit=5)):
+            return True
+    return False
+
+
 def select_claims_for_review(eligible_claims: list[dict]) -> tuple[list[dict], str]:
     """TK-63(나): 대상 주장을 결정적 선별 규칙(5단계 우선순위)으로 정렬합니다. (한국어 주석)
 
@@ -667,14 +678,16 @@ def review_document(result, library, router, context, pii):
                 review["structured_case_search"] = {"enabled": True, "corpus": "ELIGIBLE_CASE_TABLE_ROWS",
                                                      "holding_first": True}
         review["reference_case_matches"] = reference_case_matches
-        if selection["decision"] == "INCOMPLETE_COVERAGE":
+        # 인용·주장 검색이나 판례표에서 찾은 자료가 있으면 대조한다. 못 읽은 자료가 있다는 사실은 coverage에 남는다.
+        found = bool(sources) or (has_tables and _related_case_row(library, eligible[:max_claims]))
+        if not found and selection["decision"] == "INCOMPLETE_COVERAGE":
             review.update(status="INCOMPLETE_COVERAGE", reason="RELEVANT_REFERENCES_NOT_FULLY_READ")
             return review
-        if selection["reason"] == "NO_ELIGIBLE_REFERENCE":
+        if not found and selection["reason"] == "NO_ELIGIBLE_REFERENCE":
             # Nothing could be read from Drive: that is an unfinished check, not "no relevant material".
             review["reason"] = "NO_READABLE_DRIVE_REFERENCE"
             return review
-        if not sources:
+        if not found:
             # No relevant Drive material: the library is not used for this document (not proof of absence).
             review.update(status="NOT_RELEVANT", reason="NO_RELEVANT_DRIVE_REFERENCE:" + selection["reason"])
             return review

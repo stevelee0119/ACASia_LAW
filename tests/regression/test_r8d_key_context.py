@@ -97,7 +97,7 @@ def test_uncertain_non_korean_or_non_string_name_field_values_are_blocked(key, v
 
 def test_english_structured_key_labels_do_not_change_plain_text_label_regex():
     assert hashlib.sha256(detector.LABELLED_PARTY_PERSON_RE.pattern.encode()).hexdigest() == (
-        "1f705e3aaae0a06eefa1695b2a2a9130c524eb1bb3930627781890876411a59b"
+        "0d62a9f5e8f6fa640854f61577df6075a24853211d07b2864f2118077e5709b6"
     )
     assert detector.STRUCTURED_PERSON_KEY_LABELS
     assert not any(label.isascii() for label in detector.PARTY_AND_TITLE_LABELS)

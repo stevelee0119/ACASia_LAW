@@ -85,7 +85,7 @@ def test_findings_from_one_citation_are_grouped(tmp_path):
             # 2026-10-25(평가 측 개정): 참고문헌 처리 기록은 표 위 상태 줄을 펼쳐 본다.
             page.locator("#referenceStatus summary").first.click()
             references = page.locator(".reference-section")
-            expect(references.locator("h3")).to_have_text("주요 참고문헌 검토 결과(RAG)")
+            expect(references.locator("h3")).to_have_text("주요 참고문헌 검토 결과")
             expect(references).to_contain_text("부분 처리·제한 있음")
             expect(references).to_contain_text("공통·기타 제한 1건")
             expect(references.locator("img")).to_have_count(0)

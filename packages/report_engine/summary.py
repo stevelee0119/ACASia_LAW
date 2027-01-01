@@ -55,7 +55,7 @@ def evidence_summary(run_result: Any) -> Dict[str, Any]:
         for page in engine_data.get("page_coverage", []) or []:
             status = str((page or {}).get("status", "unknown")) if isinstance(page, dict) else str(page)
             coverage[status] += 1
-            if status.lower() not in ("ok", "verified", "text", "complete", "visible_text"):
+            if status.lower() not in ("ok", "verified", "text", "complete", "visible_text", "extracted", "ocr_extracted"):
                 coverage_problems.append(f"{document.filename} {page.get('page', '?') if isinstance(page, dict) else ''}쪽: {status}")
         for record in getattr(document, "source_records", []) or []:
             source = record.to_dict() if hasattr(record, "to_dict") else dict(record)
