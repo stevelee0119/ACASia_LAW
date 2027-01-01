@@ -1265,16 +1265,34 @@
       "deployed_sha": "74450f6cb95216187874344dd132a6e7e6429c43"
     },
     "TK-275": {
-      "status": "in_review",
+      "status": "deployed",
       "priority": "P2",
       "kind": "defect",
-      "note": "AI 작성 진단의 판정과 사유가 어긋나던 표시 오류. 판정·점수는 그대로. #522."
+      "note": "AI 작성 진단의 판정과 사유가 어긋나던 표시 오류. 판정·점수는 그대로. #522. 0.35.1 운영 배포(322a8fc)."
     },
     "TK-276": {
-      "status": "in_review",
+      "status": "deployed",
       "priority": "P2",
       "kind": "defect",
-      "note": "문제없는 인용의 빨간 '검토 완료' 배지, '불일치'의 초록 배지. #522."
+      "note": "문제없는 인용의 빨간 '검토 완료' 배지, '불일치'의 초록 배지. #522. 0.35.1 운영 배포(322a8fc)."
+    },
+    "TK-277": {
+      "status": "in_review",
+      "priority": "P2",
+      "kind": "feature",
+      "note": "제출 서면에 남은 AI 답변·작성 지시 문구 보강과 각괄호 오탐 수정."
+    },
+    "TK-278": {
+      "status": "in_review",
+      "priority": "P2",
+      "kind": "evaluation",
+      "note": "공식 DB만 켠 정기 채점. 오프라인 점수와 합산하지 않는다."
+    },
+    "TK-279": {
+      "status": "in_review",
+      "priority": "P3",
+      "kind": "evaluation",
+      "note": "채점기의 보이지 않는 글자 처리 정정. 성능 향상이 아니다."
     }
   },
   "updated_on": "2027-01-01"

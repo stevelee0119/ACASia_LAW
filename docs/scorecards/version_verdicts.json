@@ -1146,5 +1146,37 @@
   "decided_by": "Claude Code 평가 세션",
   "decided_at": "2027-01-01",
   "from": "0.35.0"
+ },
+ {
+  "version": "0.36.0",
+  "level": "minor",
+  "basis": [
+   "added",
+   "fixed"
+  ],
+  "measured_commit": "28048f6",
+  "conditions": {
+   "network": false,
+   "os": "Linux",
+   "python": "3.11",
+   "tesseract": "5.3.4 (kor·eng)",
+   "baseline_commit": "322a8fc119c53d271b0e16f35d8963508eb3d3b7",
+   "scoring": "scripts/scorecard.py·regression_gate.py·retired_compare.py를 0.35.1 운영본과 후보에 같은 환경에서 적용. 채점기는 TK-279로 정정했고 정정분을 따로 적는다"
+  },
+  "evidence": {
+   "M1": "dev 89.7, holdout 87.5: 0.35.1과 같음. 확인 오탐·A등급 오탐 0, 인젝션 방어 유지, 항목 회귀 0.",
+   "M2": "봉인 세트 NOT_MEASURED.",
+   "M3": "은퇴 5세트 평균: 정정 전 산식의 0.35.1은 58.28, 정정한 산식으로 0.35.1은 59.56, 후보는 58.7/61.6/67.2/63.2/58.0(평균 61.74). 제품 변경분은 +2.18이고 후퇴 0. 은퇴 세트의 미탐 유형을 본 뒤 만든 규칙이라 일반화 성능으로 읽지 않는다.",
+   "M4": "added TK-277(AI의 자기 지칭, 생성 도구의 작업 메모, 채우지 않은 작성 지시), fixed TK-277(별지 표시·완료 서술·증거 제목을 초안 흔적으로 잡던 오탐).",
+   "online": "공식 DB만 켠 채점(TK-278, 모델 끔, 조건이 달라 오프라인과 비교하지 않음): dev 98.2, holdout 94.4, 확인 오탐 0.",
+   "CI": "전체 시험은 이 판정을 올린 PR의 CI로 확인한다(병합 조건). 기존 시험은 고치지 않았다.",
+   "open_p1_regression": 0,
+   "unmeasured": "유료 모델을 호출한 판정, 봉인 세트, 실제 의뢰 서면.",
+   "record": "docs/scorecards/release_0360_20270101.md"
+  },
+  "rer": 0.0,
+  "decided_by": "Claude Code 평가 세션",
+  "decided_at": "2027-01-01",
+  "from": "0.35.1"
  }
 ]

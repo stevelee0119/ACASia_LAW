@@ -1,0 +1,33 @@
+{
+ "note": "공식 DB만 켜고 AI 모델은 끈 채점(TK-278)의 세트별 하한. 오프라인 기준선과 조건이 달라 비교하지 않는다. 낮추려면 사용자 승인이 필요하다.",
+ "measured_commit": "69e9e58",
+ "measured_on": "2027-01-01",
+ "run": "GitHub Actions 53134419965",
+ "sets": {
+  "dev": {
+   "overall": 98.2,
+   "false_positives": 0,
+   "a_grade_fp": 0
+  },
+  "holdout": {
+   "overall": 94.4,
+   "false_positives": 0,
+   "a_grade_fp": 0
+  },
+  "sealed_20261008": {
+   "overall": 59.2,
+   "false_positives": 0,
+   "a_grade_fp": 0
+  },
+  "sealed_20261009": {
+   "overall": 70.7,
+   "false_positives": 0,
+   "a_grade_fp": 0
+  },
+  "sealed_20261010": {
+   "overall": 65.1,
+   "false_positives": 0,
+   "a_grade_fp": 0
+  }
+ }
+}
