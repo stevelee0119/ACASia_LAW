@@ -574,7 +574,7 @@ def test_finalized_report_keeps_the_draft_detail_level(report_case):
     draft = case.client.post("/api/projects/p1/reports", json={"formats": ["pdf"], "detail_level": "FULL"}).json()
     final = finalize(case, draft).json()
     text = "\n".join(p.extract_text() for p in PdfReader(io.BytesIO(download(case, final, "pdf"))).pages)
-    assert "detail_level: FULL" in text and "15. 전체 기술 기록" in text
+    assert "detail_level: FULL" in text and "13. 전체 기술 기록" in text
 
 
 def test_summary_verdict_table_has_a_document_column_grouped_by_document(report_case):

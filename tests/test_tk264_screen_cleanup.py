@@ -288,7 +288,7 @@ def test_applicability_is_not_listed_as_unverified_scope():
             expect(card.locator("summary strong")).to_have_text("확인하지 못한 범위 2건")
             card.locator("summary").click()
             expect(card.locator("li")).to_have_count(2)
-            expect(card).to_contain_text("조문 내용은 대조하지 않았다")
+            expect(card).to_contain_text("인용 내용을 원문과 대조하지 못함")
             expect(card).to_contain_text("대법원 2019다9 판결")
             expect(card).not_to_contain_text("사건 적용")
             # '사유 보기' 창도 같은 기준으로 센다.
