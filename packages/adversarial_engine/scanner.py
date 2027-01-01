@@ -70,6 +70,47 @@ def _injection_path(block: Block) -> str:
     return "OTHER_HIDDEN"
 
 
+# 소제목 앞 번호: "1.", "가.", "(2)", "제3장", "Ⅲ.", "①"
+_HEADING_NUMBER = re.compile(r"^(?:제\d{1,3}[편장절관조항]|\(?(?:\d{1,3}|[가-하]|[IVX]{1,4}|[Ⅰ-Ⅻ])[.)]|[①-⑳■□▶○●◆])+")
+
+
+class _VisibleHeadings:
+    """본문에 한 줄(또는 이어진 몇 줄) 전체로 보이는 문구인지 본다. 띄어쓰기·줄바꿈·앞 번호의 차이는 무시한다.
+
+    문장 속에 일부로 들어 있는 낱말은 같은 것으로 보지 않는다. 그러면 지시문을 북마크 여러 개로 나누어 숨길 때
+    흔한 낱말로 된 조각이 검사에서 빠진다.
+    """
+
+    def __init__(self, doc: NormalizedDocument) -> None:
+        text, starts, ends = "", set(), set()
+        for block in doc.blocks:
+            if not block.visible or block.source_layer not in BODY_LAYERS:
+                continue
+            for line in (block.text or "").splitlines():
+                key = self._key(line)
+                if not key:
+                    continue
+                number = _HEADING_NUMBER.match(key)
+                starts.update({len(text), len(text) + (number.end() if number else 0)})
+                text += key
+                ends.add(len(text))
+        self._text, self._starts, self._ends = text, starts, ends
+
+    @staticmethod
+    def _key(text: str) -> str:
+        return re.sub(r"\s+", "", text)
+
+    def __contains__(self, title: str) -> bool:
+        key = self._key(title)
+        for wanted in {key, _HEADING_NUMBER.sub("", key)} - {""}:
+            at = self._text.find(wanted)
+            while at >= 0:
+                if at in self._starts and at + len(wanted) in self._ends:
+                    return True
+                at = self._text.find(wanted, at + 1)
+        return False
+
+
 def _union_bbox(blocks: List[Block]) -> Optional[BBox]:
     boxes = [b.bbox for b in blocks if b.bbox is not None]
     if not boxes:
@@ -359,7 +400,9 @@ class AdversarialScanner:
     def _scan_structure(self, doc: NormalizedDocument) -> List[Finding]:
         """북마크·양식 필드·ActualText. 화면 본문에 없지만 추출기·모델이 읽는 글자다(v4 P7)."""
         out: List[Finding] = []
-        titles = [str(o.get("title") or "") for o in doc.structure.get("outline") or []]
+        # 본문에 보이는 소제목을 그대로 옮긴 북마크는 숨은 글자가 아니다(TK-273). 그 문구는 본문 검사가 판정한다.
+        shown = _VisibleHeadings(doc)
+        titles = [t for t in (str(o.get("title") or "") for o in doc.structure.get("outline") or []) if t not in shown]
         entries = [("OUTLINE", "outline", title, None) for title in titles]
         if len(titles) > 1:
             # 지시문을 여러 북마크 제목에 나눠 넣어도 뷰어·추출기는 이어서 읽는다(v5 3-7). 이어 붙인 글도 분류기에 넣는다.
