@@ -1,5 +1,5 @@
 # 코어
-fastapi>=0.115,<0.168.5   # 0.168.5부터 라우터 내부 구조가 바뀌어 접근 제어(apps/api/access.py)가 깨진다 — TK-284에서 고친 뒤 상한을 푼다
+fastapi>=0.115
 uvicorn[standard]>=0.30
 pydantic>=2.7
 pydantic-settings>=2.3
