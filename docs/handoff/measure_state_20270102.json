@@ -1,0 +1,11 @@
+{
+ "_note": "scripts/online_measure_driver.py의 상태 파일 견본(2027-01-02 07:20 한국 시각 기준). 이전 세션의 운전이 더 진행했을 수 있으므로 쓰기 전에 Actions 실행 목록과 맞춘다. 끝난 조건에는 \"result\": \"ok\"를 적고, 만들어진 실행은 \"run_id\"를 적는다.",
+ "items": [
+  {"label": "후보 ④끔 1", "inputs": {"only": "sealed_20270102", "overclaim": "off"}, "run_id": 53206355358},
+  {"label": "후보 ④켬 1", "inputs": {"only": "sealed_20270102", "overclaim": "on"}},
+  {"label": "운영본 0.36.0", "inputs": {"only": "sealed_20270102", "overclaim": "off", "product_ref": "ba0f867"}},
+  {"label": "후보 ④끔 2", "inputs": {"only": "sealed_20270102", "overclaim": "off"}},
+  {"label": "후보 ④켬 2", "inputs": {"only": "sealed_20270102", "overclaim": "on"}},
+  {"label": "7세트 재측정(닿지 않은 dev·sealed_20261008·20261009·20261010 재실행)", "inputs": {}, "run_id": 53201223971}
+ ]
+}
