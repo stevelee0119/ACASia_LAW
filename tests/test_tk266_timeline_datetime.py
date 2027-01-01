@@ -328,11 +328,75 @@ def test_rows_that_may_differ_are_not_merged(other):
     assert len(build_timeline([_call("one"), _call("two", block_id="c", **other)])) == 2
 
 
-def test_day_level_fact_is_merged_only_between_chronology_table_and_prose():
+def test_day_level_fact_told_twice_is_one_row():
     prose = dict(minutes=None, label="", precision="", text="갑 법원은 을 소장에 대한 구속영장을 기각하였다")
     table = dict(prose, text="갑 법원 — 을 소장 구속영장 기각", source_kind="TABLE", block_id="t")
     assert len(build_timeline([_call("prose", **prose), _call("table", **table)])) == 1
-    assert len(build_timeline([_call("one", **prose), _call("other", block_id="c", **prose)])) == 2
+    assert len(build_timeline([_call("one", **prose), _call("other", block_id="c", **prose)])) == 1
+
+
+def test_one_act_told_with_different_precision_becomes_one_row():
+    """같은 행위를 시각 없이, '오전'으로, 시각을 밝혀 거듭 적으면 가장 자세한 줄 하나로 모은다."""
+    rows = _rows(
+        ("제1장 사실관계", "병 본사 점검반장은 2024년 3월 5일 오전 10시 30분경부터 소방서에 창고 사건 점검기록 일체를 정식으로 제출하였다(이견 있음)."),
+        [["일자", "장소", "핵심 사실"], ["2024. 3. 5.", "소방서", "오전 본사 점검반 사건기록 제출"]],
+        ("제2장 쟁점", "본사 점검반은 2024년 3월 5일 실제로 사건을 제출하였으므로, 제출이 방해되었다고 보기 어렵고 책임이 성립하지 않는다.",
+         "검사는 병 반장이 2024년 3월 5일 을 소장의 보류 지시에 따르지 않고 소방서에 사건을 제출하였다는 지시위반 혐의로 기소하였다."))
+    same = [r for r in rows if "제출" in r["formatted_content"]]
+    assert [r["formatted_time"] for r in same] == ["10:30경부터"]
+    assert same[0]["formatted_content"].startswith("병 본사 점검반장은 소방서에")
+    assert len(same[0]["same_time_statements"]) == 3
+    assert {x["section"] for x in same[0]["same_time_statements"]} >= {"제2장"}
+
+
+def test_mention_of_the_thing_acted_on_joins_the_act():
+    rows = _rows("소방서가 2024년 3월 5일 창고에서 가져간 점검기록은 본사에 전달되었다.",
+                 "2024년 3월 5일 오후 7시 20분경 소방서는 창고에서 점검기록 전량을 가져갔다.")
+    assert _stamps(rows) == [("2024-03-05", "19:20경")]
+
+
+def test_the_same_incident_named_twice_is_one_row():
+    rows = _rows("2024. 3. 5. 창고에서 발생한 정 주임 부상 사고는 소송으로 이어졌다.", "2024. 3. 5. 창고에서 발생한 직원의 부상 사고는 큰 분쟁으로 발전하였다.")
+    assert len(rows) == 1 and len(rows[0]["same_time_statements"]) == 1
+
+
+@pytest.mark.parametrize("first, second", [
+    # 행위·대상·상대방·주체·금액·장소·긍정부정·되풀이 표시가 다르면 다른 사실이다.
+    ("원고는 2024. 3. 5. 피고에게 대금을 지급하였다.", "원고는 2024. 3. 5. 피고에게 임금을 지급하였다."),
+    ("원고는 2024. 3. 5. 피고에게 대금을 지급하였다.", "원고는 2024. 3. 5. 병 과장에게 대금을 지급하였다."),
+    ("원고는 2024. 3. 5. 대금을 지급하였다.", "피고는 2024. 3. 5. 대금을 지급하였다."),
+    ("원고는 2024. 3. 5. 대금 1억 원을 지급하였다.", "원고는 2024. 3. 5. 대금 2억 원을 지급하였다."),
+    ("2024. 3. 5. 창고에서 발생한 화재 사고는 분쟁으로 이어졌다.", "2024. 3. 5. 본사에서 발생한 화재 사고는 분쟁으로 이어졌다."),
+    ("원고는 2024. 3. 5. 대금을 지급하였다.", "원고는 2024. 3. 5. 대금을 지급하지 않았다."),
+    ("원고는 2024. 3. 5. 대금을 지급하였다.", "원고는 2024. 3. 5. 대금을 다시 지급하였다."),
+    ("원고는 2024. 3. 5. 대금을 지급하였다.", "원고가 2024. 3. 5. 대금을 지급하였다는 주장은 사실이 아니다."),
+    ("원고는 2024. 3. 5. 대금을 지급하였다.", "피고는 원고가 2024. 3. 5. 대금을 지급한 사실을 부인하였다."),
+    ("원고는 2024. 3. 5. 계약서를 작성하였다.", "원고는 2024. 3. 5. 계약서를 전달하였다."),
+    ("원고는 2024. 3. 5. 오전 피고에게 대금을 지급하였다.", "원고는 2024. 3. 5. 오후 3시경 피고에게 대금을 지급하였다."),
+])
+def test_acts_that_differ_in_any_stated_element_stay_apart(first, second):
+    assert len(_rows(first, second)) == 2
+
+
+@pytest.mark.parametrize("difference", [
+    {"event_identity": "b"}, {"action": "CANCELLED"}, {"speaker_id": "b"}, {"stance": "DENIED"}, {"negated": True},
+    {"block_id": None, "span": None},
+])
+def test_rows_the_extractor_already_told_apart_stay_apart(difference):
+    shared = dict(minutes=None, label="", precision="", text="원고는 대금을 지급하였다", event_identity="a", action="PAID",
+                  speaker_id="a", stance="ASSERTED")
+    assert len(build_timeline([_call("one", **shared), _call("two", **{**shared, "block_id": "c", **difference})])) == 2
+
+
+def test_untimed_act_is_not_assigned_to_one_of_several_times():
+    rows = _rows("원고는 2024. 3. 5. 오전 9시경 피고에게 대금을 지급하였다.", "원고는 2024. 3. 5. 오후 3시경 피고에게 대금을 지급하였다.",
+                 "원고는 2024. 3. 5. 피고에게 대금을 지급하였다.")
+    assert len(rows) == 3
+
+
+def test_row_with_another_act_is_not_swallowed():
+    rows = _rows("원고는 2024. 3. 5. 창고 폐쇄 및 점검기록 제출을 하였다.", "원고는 2024. 3. 5. 오전 9시경 점검기록을 제출하였다.")
+    assert len(rows) == 2
 
 
 def _order_findings(contract_date, payment_date, **payment):
@@ -527,7 +591,8 @@ def timeline_page():
     from frontend_helpers import select_first_project
 
     timeline = _rows("제1장. 사실관계", "원고는 2024. 3. 6. 창고를 점검하였다(갑 제2호증). 같은 날 오후 3시 18분경 을 소장은 회의를 소집하였다.",
-                     "2024년 3월 5일 오전 9시 53분경 갑 과장과 을 소장이 통화하였다.", CALLS)
+                     "2024년 3월 5일 오전 9시 53분경 갑 과장과 을 소장이 통화하였다.", CALLS,
+                     "제2장. 쟁점", "을 소장은 2024. 3. 6. 실제로 회의를 소집하였다.")
     for row in timeline:
         row["document_id"] = "d1"
     docs = [{"id": "d1", "filename": "창고사건_준비서면.hwpx", "included_in_verification": True}]
@@ -593,6 +658,14 @@ def test_screen_shows_summary_with_the_original_one_click_away(timeline_page):
     assert row.locator(".timeline-content").inner_text() == "을 소장은 회의 소집"
     row.locator("summary").click()
     assert "같은 날 오후 3시 18분경 을 소장은 회의를 소집하였다" in row.locator("li").first.inner_text()
+
+
+def test_screen_shows_every_place_of_a_merged_row(timeline_page):
+    row = timeline_page.locator("#timelineRows tr").filter(has_text="15:18경")
+    assert row.count() == 1
+    assert row.locator(".timeline-source-link").inner_text() == "창고사건_준비서면.hwpx 제1장, 제2장"
+    row.locator("summary").click()
+    assert [t[-5:] for t in row.locator("li").all_inner_texts()] == ["(제1장)", "(제2장)"]
 
 
 def test_screen_folds_originals_and_fits_a_phone(timeline_page):

@@ -12,6 +12,7 @@ from typing import Any
 
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Claim, Evidence, Event, Finding
+from .fact_merge import find_repeats
 from .structure import structure_claim_text
 
 ENGINE_NAME = "claim_engine.contradiction"
@@ -72,11 +73,14 @@ def _evidence(event: Event) -> Evidence:
                            page=event.page, span=event.span, excerpt=event.description)
 
 
+_LOCATION_FIELDS = (
+    "event_id", "document_id", "block_id", "page", "span", "project_id",
+    "source_run_id", "source_document_sha256", "event_identity", "transaction_id",
+)
+
+
 def _location(event: Event) -> dict[str, Any]:
-    return {name: getattr(event, name) for name in (
-        "event_id", "document_id", "block_id", "page", "span", "project_id",
-        "source_run_id", "source_document_sha256", "event_identity", "transaction_id",
-    )}
+    return {name: getattr(event, name) for name in _LOCATION_FIELDS}
 
 
 def _inferred_year_review(first: Event, second: Event) -> tuple[str, str] | None:
@@ -354,6 +358,31 @@ def _restates(row: dict[str, Any], event: Event, desc: str) -> bool:
         row["description"], desc, 0.5)
 
 
+_DISPUTED = "(다툼 있음)"
+
+
+def _merge_evidence(row: dict[str, Any], summary: str) -> None:
+    if summary != NO_EVIDENCE:
+        merged = [] if row["evidence_summary"] == NO_EVIDENCE else row["evidence_summary"].split(", ")
+        row["evidence_summary"] = ", ".join(dict.fromkeys(merged + summary.split(", ")))
+
+
+def _fold_repeats(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """같은 날의 같은 행위를 적은 줄을 가장 자세한 줄로 모은다. 모인 서술·근거·위치는 그 줄에 남긴다."""
+    folded = find_repeats(rows)
+    for index, hub_index in folded:
+        row, hub = rows[index], rows[hub_index]
+        hub["same_time_statements"].append({
+            "description": row["description"], "time_text": row["time_text"], "section": row["section"],
+            **{name: row[name] for name in _LOCATION_FIELDS}})
+        hub["same_time_statements"].extend(row["same_time_statements"])
+        _merge_evidence(hub, row["evidence_summary"])
+        if _DISPUTED in row["formatted_content"] and _DISPUTED not in hub["formatted_content"]:
+            hub["formatted_content"] += f" {_DISPUTED}"
+    gone = {index for index, _ in folded}
+    return [row for index, row in enumerate(rows) if index not in gone]
+
+
 def build_timeline(events: list[Event]) -> list[dict[str, Any]]:
     """날짜 → 시각 순서의 사실 줄. 같은 사실을 거듭 적은 서술은 지우지 않고 대표 줄 아래에 모은다."""
     out: list[dict[str, Any]] = []
@@ -375,10 +404,9 @@ def build_timeline(events: list[Event]) -> list[dict[str, Any]]:
             if _restates(candidate, event, desc):
                 row = candidate
         if row is not None:
-            row["same_time_statements"].append({"description": desc, "time_text": event.time_text, **_location(event)})
-            if ev_summary != NO_EVIDENCE:
-                merged = [] if row["evidence_summary"] == NO_EVIDENCE else row["evidence_summary"].split(", ")
-                row["evidence_summary"] = ", ".join(dict.fromkeys(merged + ev_summary.split(", ")))
+            row["same_time_statements"].append({"description": desc, "time_text": event.time_text,
+                                                "section": event.section, **_location(event)})
+            _merge_evidence(row, ev_summary)
             continue
         item = event.to_dict()
         item["formatted_date"] = _display_date(event)
@@ -387,4 +415,4 @@ def build_timeline(events: list[Event]) -> list[dict[str, Any]]:
         item["evidence_summary"] = ev_summary
         item["same_time_statements"] = []
         out.append(item)
-    return out
+    return _fold_repeats(out)

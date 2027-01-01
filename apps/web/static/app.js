@@ -3960,10 +3960,15 @@ function timelineSortKey(item) {
 }
 
 // 쪽이 정해져 있는 파일은 PDF뿐이다. 한글·워드 파일은 모두 1쪽으로 읽히므로 장·절로 위치를 적는다.
+function timelinePlace(doc, item) {
+  const paged = item.page && (!doc || /\.pdf$/i.test(doc.filename || ""));
+  return paged ? `${item.page}쪽` : String(item.section || "").replace(/ /g, "\u00a0");
+}
+
+// 같은 사실을 여러 곳에 적었으면 위치를 모두 적는다.
 function timelineSourceLabel(doc, item) {
-  const name = doc?.filename || "서면";
-  const paged = item.page && (!doc || /\.pdf$/i.test(name));
-  return [name, paged ? `${item.page}쪽` : String(item.section || "").replace(/ /g, "\u00a0")].filter(Boolean).join(" ");
+  const places = [item, ...(item.same_time_statements || [])].map(i => timelinePlace(doc, i)).filter(Boolean);
+  return [doc?.filename || "서면", [...new Set(places)].join(", ")].filter(Boolean).join(" ");
 }
 
 function formatTimelineEvidence(item) {
@@ -4011,11 +4016,17 @@ function renderTimeline() {
     contentTd.append(node("div", String(e.formatted_content || e.description || e.text || "").trim() || "-", "timeline-content"));
     // 내용은 핵심 사실 요약이다. 요약이 뜻을 바꾸지 않았는지 볼 수 있게 원문을 함께 둔다.
     const restated = Array.isArray(e.same_time_statements) ? e.same_time_statements : [];
-    const originals = [e.description, ...restated.map(r => r.description)].filter(Boolean);
-    if (originals.length > 1 || (originals[0] && originals[0] !== e.formatted_content)) {
+    const originals = [e, ...restated].filter(r => r.description);
+    const srcDoc = state.documents.find(d => d.id === e.document_id);
+    if (originals.length > 1 || (originals[0] && originals[0].description !== e.formatted_content)) {
       const more = node("details", "", "timeline-original");
       const list = node("ul");
-      for (const text of originals) list.append(node("li", text));
+      for (const r of originals) {
+        const item = node("li", r.description);
+        const place = originals.length > 1 ? timelinePlace(srcDoc, r) : "";
+        if (place) item.append(node("span", ` (${place})`, "timeline-place"));
+        list.append(item);
+      }
       more.append(node("summary", originals.length > 1 ? `원문 ${originals.length}건` : "원문"), list);
       contentTd.append(more);
     }
@@ -4027,7 +4038,6 @@ function renderTimeline() {
     if (evidenceText === "[근거 미작성]") evidence.append(node("span", "[근거 미작성]", "badge evidence-missing"));
     else evidence.textContent = evidenceText;
     evTd.append(evidence);
-    const srcDoc = state.documents.find(d => d.id === e.document_id);
     if (srcDoc || e.page) {
       const source = node("div", "", "timeline-source");
       const locBtn = node("button", timelineSourceLabel(srcDoc, e), "timeline-source-link");

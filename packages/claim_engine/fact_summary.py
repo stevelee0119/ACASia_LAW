@@ -134,7 +134,7 @@ def _marks_subject(word: str) -> bool:
     return ((ord(before) - 0xAC00) % 28 != 0) == (particle in "은이")
 
 
-def _subject(text: str) -> str:
+def leading_subject(text: str) -> str:
     """절 첫머리의 주어 구. 꾸미는 말('…를 받은')은 주어로 보지 않는다."""
     end = 0
     for index, token in enumerate(re.finditer(r"\S+", text)):
@@ -216,7 +216,7 @@ def states_no_fact(sentence: str, date_end: int) -> bool:
     if _has_past_tail(tail[-1:] or " ") or _KEEP_PRESENT_RE.search(sentence) or len(_clauses(sentence)) > 1:
         return False
     return _modifies_noun(after) and (
-        bool(_COPULA_RE.search(sentence)) or not _subject(_strip_lead(sentence[:date_end])))
+        bool(_COPULA_RE.search(sentence)) or not leading_subject(_strip_lead(sentence[:date_end])))
 
 
 def _charged_act(text: str) -> Tuple[str, str]:
@@ -254,16 +254,16 @@ def summarize_fact(sentence: str, raw_date: str = "", time_label: str = "") -> s
 
     earlier = [before[a:b] for a, b in _clauses(before)] if before else []
     near = _strip_lead(earlier[-1]) if earlier and not _CLOSED_CLAUSE_RE.search(earlier[-1]) else ""
-    subject = _subject(near)
+    subject = leading_subject(near)
     rest = near[len(subject):].strip()
     alleged = _ALLEGED_RE.search(after)
-    nested = bool(_FULL_DATE_RE.search(rest) and _subject(_FULL_DATE_RE.sub("", rest).strip())
+    nested = bool(_FULL_DATE_RE.search(rest) and leading_subject(_FULL_DATE_RE.sub("", rest).strip())
                   and not _ALLEGED_RE.search(rest))         # '…하였다는 이유로'까지 닫혔으면 바깥 주어의 일이다
     if not alleged and before.strip() and (nested or not _FINISHED_RE.search(after)):
         return original.rstrip(".")             # 누가 한 일인지 단정할 수 없으면 줄이지 않는다
     if alleged:
-        inner = _subject(_FULL_DATE_RE.sub("", rest).strip())
-        if inner or not _subject(after[:alleged.start()]):          # 날짜가 혐의·사유로 적힌 행위의 날이다
+        inner = leading_subject(_FULL_DATE_RE.sub("", rest).strip())
+        if inner or not leading_subject(after[:alleged.start()]):          # 날짜가 혐의·사유로 적힌 행위의 날이다
             subject, rest = (inner, "") if inner else (subject, rest)
             after = after[:alleged.start()] + "다"
             label = "사유로 기재" if alleged["ground"] else alleged["kind"]
@@ -281,8 +281,8 @@ def summarize_fact(sentence: str, raw_date: str = "", time_label: str = "") -> s
     if len(rest) > 30 or "," in rest or _FULL_DATE_RE.search(rest) or (
             re.search(r"[가-힣]인$", rest) and not _NOT_APPOSITIVE_RE.search(rest)):      # '다음 날인'
         rest = ""
-    if not subject and not _subject(action) and earlier:
-        subject = _subject(_strip_lead(earlier[0]))
+    if not subject and not leading_subject(action) and earlier:
+        subject = leading_subject(_strip_lead(earlier[0]))
     parts = [subject.replace(",", ""), marker, rest, _noun_ending(action.strip())]
     result = " ".join(" ".join(p for p in parts if p).split())
     if len(re.findall(r"[가-힣]", result)) < 6:
@@ -315,4 +315,4 @@ def is_plain_past_statement(sentence: str, date_end: int) -> bool:
     return tail != sentence and _has_past_tail(tail[-1:]) and not _modifies_noun(sentence[date_end:])
 
 
-__all__ = ["is_plain_past_statement", "states_no_fact", "summarize_cell", "summarize_fact"]
+__all__ = ["leading_subject", "is_plain_past_statement", "states_no_fact", "summarize_cell", "summarize_fact"]
