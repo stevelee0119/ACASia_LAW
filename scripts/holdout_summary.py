@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 AGGREGATE_KEYS = ("overall", "weighted_recall", "defect_items", "fp_trap_false_positives", "control_false_positives",
@@ -29,11 +31,20 @@ def summarize(folder: Path) -> dict | None:
     return summary
 
 
+def results_folder(raw: str) -> Path:
+    """결과 폴더 경로를 풀어 현재 폴더나 임시 폴더 안인지 확인한다. 밖이면 아무것도 지우지 않고 끝낸다."""
+    full = os.path.realpath(raw)
+    for root in (os.getcwd(), tempfile.gettempdir()):
+        if full.startswith(os.path.join(os.path.realpath(root), "")):
+            return Path(full)
+    raise SystemExit("결과 폴더는 현재 폴더나 임시 폴더 안의 경로여야 한다")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print(__doc__)
         return 2
-    summary = summarize(Path(argv[1]))
+    summary = summarize(results_folder(argv[1]))
     print("홀드아웃 집계:", json.dumps(summary, ensure_ascii=False) if summary else "결과 없음")
     return 0
 

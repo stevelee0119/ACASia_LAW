@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from scripts import holdout_summary
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,3 +53,28 @@ def test_workflow_strips_holdout_detail_before_any_publishing_step():
 def test_no_holdout_detail_is_committed_in_the_results_folder():
     names = [p.name for p in (ROOT / "docs/eval_ci").iterdir()]
     assert not [n for n in names if "holdout" in n and n != "holdout_summary.json"], names
+
+
+def test_folder_outside_the_working_and_temp_folders_is_refused(monkeypatch, tmp_path):
+    """결과 폴더 인자는 현재 폴더나 임시 폴더 안이어야 한다(다른 곳의 파일을 지우지 않게)."""
+    work = tmp_path / "work"
+    outside = tmp_path / "outside"
+    work.mkdir()
+    outside.mkdir()
+    (outside / "result_holdout.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(holdout_summary.tempfile, "gettempdir", lambda: str(work))
+    with pytest.raises(SystemExit):
+        holdout_summary.main(["holdout_summary.py", str(outside)])
+    with pytest.raises(SystemExit):
+        holdout_summary.main(["holdout_summary.py", "../outside"])
+    assert (outside / "result_holdout.json").exists()
+
+
+def test_folder_inside_the_working_folder_is_accepted(monkeypatch, tmp_path):
+    (tmp_path / "reports-ci").mkdir()
+    (tmp_path / "reports-ci" / "result_holdout.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert holdout_summary.main(["holdout_summary.py", "reports-ci"]) == 0
+    assert list((tmp_path / "reports-ci").iterdir()) == []
+
