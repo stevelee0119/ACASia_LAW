@@ -6,10 +6,11 @@ LLM 교차검토로 추정한다. 인용 오류는 작성 주체의 근거로 �
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from packages.common.confidence import score as confidence_score
 from packages.common.config import get_settings
@@ -328,73 +329,45 @@ async def detect_ai_document(
     from .ai_residue import _mask_direct_quotes
     excluded = 0
     dropped = set(exclude_block_ids or [])
-    text = build_reading_text(doc, blocks=[b for b in doc.body_blocks() if b.block_id not in dropped]).text
+    reading = build_reading_text(doc, blocks=[b for b in doc.body_blocks() if b.block_id not in dropped])
+    text, page_starts = reading.text, [(s.start, s.block.page) for s in reading.segments]
     excluded += sum(b.block_id in dropped for b in doc.body_blocks())
     for fragment in sorted({t.strip() for t in (exclude_texts or []) if t and len(t.strip()) >= 8}, key=len, reverse=True):
         if fragment in text:
-            text = text.replace(fragment, "[문서 내 지시문 — 작성 주체 판단에서 제외]")
+            text, page_starts = _replace_tracking_pages(text, fragment, EXCLUDED_INSTRUCTION_MARK, page_starts)
             excluded += 1
     rule_res.signals["excluded_instruction_segments"] = excluded
     unmasked_text = text
     text = _mask_direct_quotes(text)
     quote_masked_chars = sum(a != b for a, b in zip(unmasked_text, text))
 
-    # Ordinary briefs fit in one call; very long inputs retain an explicit bounded sample.
+    # 한 번에 보낼 수 있는 분량을 넘는 서면은 나누어 본문 전체를 검토한다(TK-272). 앞·중간·뒤만 뽑으면 빠진 곳에 있는
+    # AI 작성 문단을 어느 모델도 보지 못한다.
     char_limit = get_settings().authorship_max_chars
     total_chars = len(text)
-    if total_chars > char_limit:
-        head = char_limit * 5 // 12
-        middle = char_limit // 3
-        tail = char_limit - head - middle
-        mid_start = max(head, (total_chars // 2) - middle // 2)
-        mid_end = min(total_chars - tail, mid_start + middle)
-        sample_text = (
-            text[:head]
-            + f"\n\n[... 중간 본문 생략: 약 {max(0, mid_start - head)}자 ...]\n\n"
-            + text[mid_start:mid_end]
-            + f"\n\n[... 후반 본문 생략: 약 {max(0, total_chars - tail - mid_end)}자 ...]\n\n"
-            + text[-tail:]
-        )
-        sampling_info = {
-            "total_chars": total_chars,
-            "inspected_chars": head + (mid_end - mid_start) + tail,
-            "sampling_mode": "head_middle_tail",
-            "is_full_coverage": False,
-            "omitted_chars": max(0, total_chars - (head + (mid_end - mid_start) + tail)),
-        }
-    else:
-        sample_text = text
-        sampling_info = {
-            "total_chars": total_chars,
-            "inspected_chars": total_chars,
-            "sampling_mode": "full_text",
-            "is_full_coverage": True,
-            "omitted_chars": 0,
-        }
+    sampling_info = {
+        "total_chars": total_chars, "inspected_chars": total_chars, "sampling_mode": "full_text",
+        "is_full_coverage": True, "omitted_chars": 0, "char_limit": char_limit,
+        "quote_masked_chars": quote_masked_chars, "scope": "BODY_WITH_QUOTES_AND_INSTRUCTIONS_EXCLUDED",
+        "requested_chars": total_chars, "model_executed": False,
+    }
     rule_res.signals["coverage"] = sampling_info
-    sampling_info.update(char_limit=char_limit, quote_masked_chars=quote_masked_chars,
-                         scope="BODY_WITH_QUOTES_AND_INSTRUCTIONS_EXCLUDED")
-    sampling_info["requested_chars"] = sampling_info["inspected_chars"]
-    sampling_info["model_executed"] = False
-
-    system_prompt = AI_DETECTOR_SYSTEM_PROMPT
 
     from packages.common.source_trace import _ModelInputRenderer
     from packages.llm_router.token_attestation import bind_masked_tokens
+    from packages.pii_engine.engine import slice_token_spans
     from packages.pii_engine.pseudonym import PseudonymSequenceLimitError
 
     use_renderer = type(hide) is _ModelInputRenderer
-    provenance = {}
+    sample_spans: Tuple[Tuple[int, int, str], ...] = ()
+    filename_spans: Tuple[Tuple[int, int, str], ...] = ()
     try:
+        # 가명 처리는 자르기 전에 본문 전체에 한다. 먼저 자르면 이름표와 이름이 갈라져 가리지 못할 수 있다.
         if use_renderer:
-            sample, sample_spans = hide.mask_attested(sample_text)
+            sample, sample_spans = hide.mask_attested(text)
             masked_filename, filename_spans = hide.mask_attested(doc.filename)
-            provenance = {
-                "user.document_filename": (masked_filename, filename_spans),
-                "user.document_sample_text": (sample, sample_spans),
-            }
         else:
-            sample = hide(sample_text)
+            sample = hide(text)
             masked_filename = hide(doc.filename)
     except PseudonymSequenceLimitError:
         sampling_info.update(inspected_chars=0, omitted_chars=total_chars, is_full_coverage=False)
@@ -402,39 +375,171 @@ async def detect_ai_document(
         rule_res.reasons.append("가명 생성 상한(종류별 999건)을 초과하여 AI 교차검토를 중단함")
         return rule_res
 
-    user_payload = {
-        "document_filename": masked_filename,
-        "metadata_ai_hint": metadata_indications,
-        "document_sample_text": sample,
-        "document_coverage": sampling_info,
-    }
-    req = LLMRequest(
-        system=system_prompt,
-        user=json.dumps(user_payload, ensure_ascii=False),
-        temperature=0.1,
-        # 한국어 JSON에서 Anthropic은 OpenAI보다 몇 배 많은 토큰을 쓴다. 1500이면 짧은
-        # 서면에서도 한도의 90%를 넘겨 잘리곤 했다. 과금은 실제 생성량 기준이다.
-        max_tokens=4096,
-        schema=_DETECTOR_SCHEMA,
-        input_contract="ai_document_v1",
-    )
+    bounds = _segment_bounds(sample, char_limit, sample_spans)
+    segmented = len(bounds) > 1
+
+    def build_request(index: int, start: int, end: int) -> LLMRequest:
+        coverage = dict(sampling_info)
+        if segmented:
+            coverage.update(total_chars=end - start, inspected_chars=end - start, requested_chars=end - start,
+                            sampling_mode="segment", segment_index=index + 1, segment_count=len(bounds))
+        req = LLMRequest(
+            system=AI_DETECTOR_SYSTEM_PROMPT,
+            user=json.dumps({
+                "document_filename": masked_filename,
+                "metadata_ai_hint": metadata_indications,
+                "document_sample_text": sample[start:end],
+                "document_coverage": coverage,
+            }, ensure_ascii=False),
+            temperature=0.1,
+            # 한국어 JSON에서 Anthropic은 OpenAI보다 몇 배 많은 토큰을 쓴다. 1500이면 짧은
+            # 서면에서도 한도의 90%를 넘겨 잘리곤 했다. 과금은 실제 생성량 기준이다.
+            max_tokens=4096,
+            schema=_DETECTOR_SCHEMA,
+            input_contract="ai_document_v1",
+        )
+        if use_renderer and not hide._is_original() and hide._uses_real_store():
+            req = bind_masked_tokens(req, {
+                "user.document_filename": (masked_filename, filename_spans),
+                "user.document_sample_text": (sample[start:end], slice_token_spans(sample_spans, start, end)),
+            })
+        return req
+
+    gate = asyncio.Semaphore(MAX_PARALLEL_SEGMENTS)
+
+    async def consult(index: int, start: int, end: int) -> Any:
+        async with gate:
+            try:
+                return await router.consult_all(LLMRole.PRIMARY_REASONER, build_request(index, start, end),
+                                                policy=external_ai_policy, expected_task="AI 작성 여부 판별")
+            except Exception as exc:  # 한 구간의 실패가 나머지 구간의 검토를 버리지 않게 한다
+                return exc
+
+    replies = await asyncio.gather(*(consult(i, start, end) for i, (start, end) in enumerate(bounds)))
     # ai_document_v1 폐쇄 스키마 검증을 유지하기 위해 규칙 검사 글자 수는 payload 직렬화 이후에 기록한다.
     sampling_info["rule_inspected_chars"] = int(rule_res.signals.get("rule_inspected_chars") or total_chars)
-    if use_renderer and not hide._is_original() and hide._uses_real_store():
-        req = bind_masked_tokens(req, provenance)
-    try:
-        answers = await router.consult_all(LLMRole.PRIMARY_REASONER, req, policy=external_ai_policy,
-                                           expected_task="AI 작성 여부 판별")
-    except Exception as exc:
+    errors = [r for r in replies if isinstance(r, Exception)]
+    if errors:
+        rule_res.signals["llm_error"] = type(errors[0]).__name__
+    if len(errors) == len(replies):
         sampling_info.update(inspected_chars=0, omitted_chars=total_chars, is_full_coverage=False)
-        rule_res.signals["llm_error"] = type(exc).__name__
         rule_res.reasons.append("AI 교차검토 호출 실패로 규칙 기반 결과만 사용함")
         return rule_res  # LLM 호출 실패 시 규칙 기반 결과
-    combined = _combine_model_verdicts(rule_res, answers, sample)
-    sampling_info["model_executed"] = combined.used_llm
-    if not combined.used_llm:
-        sampling_info.update(inspected_chars=0, omitted_chars=total_chars, is_full_coverage=False)
+
+    if not segmented:
+        combined = _combine_model_verdicts(rule_res, replies[0], sample)
+        inspected = total_chars if combined.used_llm else 0
+    else:
+        at = _offset_mapper(sample, text)
+        reviews = []
+        paged = len({page for _, page in page_starts}) > 1  # DOCX 등 쪽 정보가 없는 서면은 모두 1쪽으로 읽힌다
+        for (start, end), reply in zip(bounds, replies):
+            first, last = at(start), at(end)
+            reviews.append(_SegmentReview(
+                index=len(reviews) + 1, answers=[] if isinstance(reply, Exception) else list(reply), chars=last - first,
+                pages=_pages_between(page_starts, first, last) if paged else None))
+        combined = _combine_segment_verdicts(rule_res, reviews, sample)
+        reviewed = [r for r in reviews if r.opinions]
+        inspected = sum(r.chars for r in reviewed)
+        sampling_info.update(sampling_mode="segmented", segment_count=len(reviews), reviewed_segments=len(reviewed))
+    sampling_info.update(model_executed=combined.used_llm, inspected_chars=inspected,
+                         omitted_chars=total_chars - inspected,
+                         is_full_coverage=combined.used_llm and inspected == total_chars)
     return combined
+
+
+# 문서 속 지시문을 가린 자리 표시(작성 주체의 근거가 아니다).
+EXCLUDED_INSTRUCTION_MARK = "[문서 내 지시문 — 작성 주체 판단에서 제외]"
+# 동시에 검토하는 구간 수. 구간마다 예산을 먼저 잡아 두므로 한꺼번에 모두 보내지 않는다.
+MAX_PARALLEL_SEGMENTS = 3
+# 모델 한 곳의 근거를 화면에 싣는 최대 개수(구간이 많아도 앞 구간만 남지 않게 구간마다 하나씩 돌아가며 고른다).
+MAX_REASONS_PER_MODEL = 8
+_SENTENCE_END = re.compile(r"[.!?][\"”’)]*\s")
+_MASK_TOKEN = re.compile(r"\[[^\[\]\n]{1,60}\]")
+
+
+@dataclass
+class _SegmentReview:
+    """긴 서면을 나눈 한 구간의 모델 답과 위치."""
+
+    index: int
+    answers: List[Any]
+    chars: int
+    pages: Optional[Tuple[int, int]] = None
+    opinions: List[Dict[str, Any]] = field(default_factory=list)
+    verdict: str = "UNCERTAIN"
+
+    @property
+    def place(self) -> str:
+        if not self.pages:
+            return f"{self.index}번째 구간"
+        first, last = self.pages
+        return f"{first}쪽" if first == last else f"{first}~{last}쪽"
+
+
+def _replace_tracking_pages(text: str, old: str, new: str,
+                            page_starts: List[Tuple[int, int]]) -> Tuple[str, List[Tuple[int, int]]]:
+    """text에서 old를 new로 바꾸고, (시작 위치, 쪽) 목록의 위치도 바뀐 본문에 맞춘다."""
+    hits = [m.start() for m in re.finditer(re.escape(old), text)]
+    moved = []
+    for position, page in page_starts:
+        before = [h for h in hits if h < position]
+        shift = len(before) * (len(new) - len(old))
+        if before and position < before[-1] + len(old):  # 바꾼 문구 안에서 시작하던 블록
+            moved.append((before[-1] + shift + len(old), page))
+        else:
+            moved.append((position + shift, page))
+    return text.replace(old, new), moved
+
+
+def _pages_between(page_starts: Sequence[Tuple[int, int]], start: int, end: int) -> Optional[Tuple[int, int]]:
+    inside = [page for (position, page), following in zip(page_starts, [p for p, _ in page_starts[1:]] + [end + 1])
+              if position < end and following > start]
+    return (min(inside), max(inside)) if inside else None
+
+
+def _offset_mapper(masked: str, original: str) -> Callable[[int], int]:
+    """가명 처리한 본문의 위치를 원래 본문의 위치로 바꾼다. 줄 수가 같으면 줄 단위로, 아니면 비율로 잡는다."""
+    if masked == original:
+        return lambda index: index
+    left, right = masked.split("\n"), original.split("\n")
+    if len(left) != len(right):
+        return lambda index: round(len(original) * index / max(1, len(masked)))
+
+    def convert(index: int) -> int:
+        line = masked.count("\n", 0, index)
+        column = index - (masked.rfind("\n", 0, index) + 1)
+        start = sum(len(row) + 1 for row in right[:line])
+        return start + (len(right[line]) if column >= len(left[line]) else min(column, len(right[line])))
+
+    return convert
+
+
+def _segment_bounds(text: str, limit: int, token_spans: Sequence[Tuple[int, int, str]] = ()) -> List[Tuple[int, int]]:
+    """본문을 limit자 이하의 비슷한 크기로 빈틈없이 나눈다. 줄 끝 → 문장 끝 → 빈칸 순으로 끊을 곳을 찾는다.
+
+    가명 표시(예: [성명_001])의 가운데는 끊지 않는다.
+    """
+    total = len(text)
+    if total <= limit:
+        return [(0, total)]
+    tokens = sorted({(a, b) for a, b, _ in token_spans} | {m.span() for m in _MASK_TOKEN.finditer(text)})
+    bounds, start = [], 0
+    while total - start > limit:
+        rest = total - start
+        target = -(-rest // -(-rest // limit))  # 남은 본문을 고르게 나눈 크기
+        low, high = start + max(1, target // 2), start + min(limit, target + target // 10)
+        cut = text.rfind("\n", low, high) + 1
+        if not cut:
+            ends = [m.end() for m in _SENTENCE_END.finditer(text, low, high)]
+            cut = ends[-1] if ends else text.rfind(" ", low, high) + 1
+        cut = cut or high
+        inside = next(((a, b) for a, b in tokens if a < cut < b), None)
+        if inside and inside[0] > start:
+            cut = inside[0]
+        bounds.append((start, cut))
+        start = cut
+    return bounds + [(start, total)]
 
 
 REASON_KINDS = ("style", "contradiction", "confirmation")
@@ -474,6 +579,9 @@ AI_DETECTOR_SYSTEM_PROMPT = (
     "확신할 근거가 부족하면 UNCERTAIN으로 답하십시오. suspicious_excerpts의 snippet은 본문에 있는 "
     "문장을 그대로 옮기십시오.\n"
     "document_coverage.is_full_coverage가 false이면 문서 전체 작성 여부를 판정하지 마십시오.\n"
+    "document_coverage.sampling_mode가 segment이면 본문은 긴 서면을 순서대로 나눈 한 구간입니다. 이 구간만 두고 "
+    "판정하십시오(구간 전체가 AI 작성으로 보이면 AI_FULL_GENERATION_LIKELY, 일부면 AI_PARTIAL_GENERATION). "
+    "구간의 처음과 끝이 이어지지 않는 것은 작성 주체의 근거가 아닙니다.\n"
     "reasons의 kind: style은 작성 흔적(문체·응답 잔재 등) 근거, contradiction은 문서 안의 날짜·금액·기간 모순 "
     "지적, confirmation은 모순이 없음을 확인한 내용입니다. 모순 지적과 확인은 작성 주체의 근거로 쓰지 마십시오.\n"
     "분량: reasons는 최대 4개(각 150자 이내), suspicious_excerpts는 최대 4개(snippet 120자·reason 100자 "
@@ -527,23 +635,12 @@ def _evidence_strength(
     return "NONE"
 
 
-def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], sample: str) -> AIDetectorResult:
-    """모델 판정을 교차검증해 합친다.
+_AI_VERDICTS = ("AI_FULL_GENERATION_LIKELY", "AI_PARTIAL_GENERATION")
 
-    과반이 지지하는 가장 무거운 판정을 택한다. 모델 둘이면 둘 다 동의해야
-    올라가고, 셋이면 가운데 판정이 된다. 한 모델만 'AI 작성'이라 해도 그대로
-    채택하던 것을 막는다. 의심 문단은 본문에 실제로 있는 것만 남긴다.
-    """
-    import statistics
 
+def _model_opinions(answers: List[Any], default_score: float) -> List[Dict[str, Any]]:
+    """응답한 모델의 답을 같은 모양의 의견으로 맞춘다."""
     from packages.llm_router.providers import _extract_json
-    from packages.llm_router.router import failure_summary
-
-    failures = failure_summary(answers)
-    # 응답하지 못한 모델도 어떤 모델이었는지 남긴다.
-    failure_models = {e.provider: getattr(e, "model", "") for a in answers if not getattr(a, "used", False)
-                      for e in getattr(a, "executions", [])[-1:] if getattr(e, "provider", "")}
-    failed_text = ", ".join(f"{name}({why})" for name, why in sorted(failures.items()))
 
     opinions = []
     for answer in answers:
@@ -555,9 +652,9 @@ def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], samp
         if verdict not in _VERDICT_RANK:
             continue
         try:
-            score = min(1.0, max(0.0, float(parsed.get("ai_score", rule_res.score))))
+            score = min(1.0, max(0.0, float(parsed.get("ai_score", default_score))))
         except (TypeError, ValueError):
-            score = rule_res.score
+            score = default_score
         opinions.append({"provider": getattr(execution, "provider", "unknown"),
                          "model": getattr(execution, "model", ""), "verdict": verdict, "score": score,
                          "structured_reasons": _structured_reasons(parsed.get("reasons")),
@@ -567,87 +664,201 @@ def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], samp
             o["raw_verdict"] = o["verdict"]
             o["verdict"] = "UNCERTAIN"
             o["admissibility_note"] = "사람 작성 이력 없이 문체나 AI 흔적 부재로 사람 작성을 단정하지 않으므로 인간 작성 의견은 채택하지 않음"
+    return opinions
+
+
+@dataclass
+class _Decision:
+    verdict: str
+    agreement: str
+    rule: str
+    lead: str = ""                    # AI 판정일 때 맨 앞에 싣는 근거
+    held: str = ""                    # 판단을 유보한 사유
+    single_downgraded: bool = False
+
+
+def _basis_note(rule_res: AIDetectorResult) -> str:
+    return "" if rule_res.signals.get("objective_traces") else " (객관적 생성 흔적 미확인 — 문체·모델 추정 기반)"
+
+
+def _decide(opinions: List[Dict[str, Any]], rule_res: AIDetectorResult) -> _Decision:
+    """같은 본문을 본 모델들의 의견을 한 판정으로 모은다(TK-11 다수결). 의견이 하나면 규칙 판정을 넘지 못한다."""
+    import statistics
+
+    signals = rule_res.signals
+    if len(opinions) == 1:
+        verdict, downgraded = opinions[0]["verdict"], False
+        if _VERDICT_RANK[verdict] > _VERDICT_RANK.get(rule_res.verdict, _VERDICT_RANK["UNCERTAIN"]):
+            corroborated = bool(signals.get("objective_traces") or signals.get("synthetic_citation_cluster")
+                                or (signals.get("stylometry") or {}).get("stylometry_alert"))
+            if not (corroborated and opinions[0]["score"] >= 0.80):
+                verdict, downgraded = rule_res.verdict, True
+        return _Decision(verdict, "SINGLE", "SINGLE_MODEL_CAPPED_BY_RULES" if downgraded else "SINGLE_MODEL_CONFIRMED",
+                         single_downgraded=downgraded)
+    n = len(opinions)
+    votes = [o for o in opinions if o["verdict"] in _AI_VERDICTS]
+    same = len({o["verdict"] for o in opinions}) == 1
+    if len(votes) > n / 2:
+        full = sum(o["verdict"] == "AI_FULL_GENERATION_LIKELY" for o in votes)
+        verdict = "AI_FULL_GENERATION_LIKELY" if full > n / 2 else "AI_PARTIAL_GENERATION"
+        median = float(statistics.median(o["score"] for o in opinions))
+        return _Decision(verdict, "AGREE" if same else "MAJORITY_AI_AGREE", "MAJORITY_AI_CONSENSUS", lead=(
+            f"AI 교차검토 다수 모델({len(votes)}/{n}개)이 AI 작성을 지목(점수 중앙값 {round(median*100, 1)}%)하여 "
+            f"{verdict}로 최종 확정함(다수결){_basis_note(rule_res)}"))
+    return _Decision("UNCERTAIN", "AGREE" if same else "DISAGREE", "AGREED_UNCERTAIN" if same else "HELD_DISAGREEMENT")
+
+
+def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], sample: str) -> AIDetectorResult:
+    """본문 전체를 한 번에 본 모델들의 판정을 교차검증해 합친다.
+
+    과반이 지지하는 가장 무거운 판정을 택한다. 모델 둘이면 둘 다 동의해야
+    올라가고, 셋이면 가운데 판정이 된다. 한 모델만 'AI 작성'이라 해도 그대로
+    채택하던 것을 막는다. 의심 문단은 본문에 실제로 있는 것만 남긴다.
+    """
+    opinions = _model_opinions(answers, rule_res.score)
+    if not opinions:
+        return _without_opinions(rule_res, answers)
+    return _assemble(rule_res, answers, opinions, _decide(opinions, rule_res), sample)
+
+
+def _combine_segment_verdicts(rule_res: AIDetectorResult, reviews: List[_SegmentReview], sample: str) -> AIDetectorResult:
+    """나누어 본 구간들의 판정을 한 문서의 판정으로 합친다(TK-272).
+
+    구간마다 먼저 다수결을 낸다. 서로 다른 구간을 지목한 두 모델은 같은 의견이 아니므로 합쳐 세지 않는다.
+    모든 구간이 전체 AI 작성일 때만 문서 전체로 보고, 일부 구간만 그러면 '일부'로 보고 그 쪽을 적는다.
+    """
+    answers = [a for r in reviews for a in r.answers]
+    for review in reviews:
+        review.opinions = _model_opinions(review.answers, rule_res.score)
+    reviewed = [r for r in reviews if r.opinions]
+    if not reviewed:
+        return _without_opinions(rule_res, answers)
+    decisions = [_decide(r.opinions, rule_res) for r in reviewed]
+    for review, decision in zip(reviewed, decisions):
+        review.verdict = decision.verdict
+    opinions = _merge_by_model(reviews)
+    flagged = [(r, d) for r, d in zip(reviewed, decisions) if d.verdict in _AI_VERDICTS]
+    same = len({o["verdict"] for o in opinions}) == 1
+    missing = len(reviews) - len(reviewed)
+    if flagged:
+        whole = not missing and all(d.verdict == "AI_FULL_GENERATION_LIKELY" for d in decisions)
+        places = ", ".join(dict.fromkeys(r.place for r, _ in flagged))
+        lead = (f"본문을 {len(reviews)}개 구간으로 나누어 모두 검토한 결과, " if not missing else
+                f"본문 {len(reviews)}개 구간 중 {len(reviewed)}개 구간을 검토한 결과, ")
+        lead += ("모든 구간이 AI 작성으로 판단됨" if whole else
+                 f"{len(flagged)}개 구간({places})이 AI 작성으로 판단됨")
+        supported = any(d.agreement != "SINGLE" for _, d in flagged)
+        decision = _Decision(
+            "AI_FULL_GENERATION_LIKELY" if whole else "AI_PARTIAL_GENERATION",
+            "SINGLE" if not supported else "AGREE" if same else "MAJORITY_AI_AGREE",
+            "SEGMENT_CONSENSUS", lead=lead + _basis_note(rule_res))
+    elif all(d.agreement == "SINGLE" for d in decisions):
+        decision = _Decision(rule_res.verdict if any(d.single_downgraded for d in decisions) else "UNCERTAIN", "SINGLE",
+                             "SINGLE_MODEL_CAPPED_BY_RULES" if any(d.single_downgraded for d in decisions)
+                             else "SINGLE_MODEL_CONFIRMED",
+                             single_downgraded=any(d.single_downgraded for d in decisions))
+    elif sum(o["verdict"] in _AI_VERDICTS for o in opinions) > len(opinions) / 2:
+        decision = _Decision("UNCERTAIN", "DISAGREE", "HELD_SEGMENT_DISAGREEMENT",
+                             held="모델마다 서로 다른 구간을 지목하여, 같은 곳을 함께 지목한 구간이 없으므로 판단을 유보함")
+    else:
+        decision = _Decision("UNCERTAIN", "AGREE" if same else "DISAGREE",
+                             "AGREED_UNCERTAIN" if same else "HELD_DISAGREEMENT")
+    combined = _assemble(rule_res, answers, opinions, decision, sample)
+    combined.signals["segments"] = [
+        {"index": r.index, "pages": list(r.pages) if r.pages else None, "chars": r.chars,
+         "verdict": r.verdict if r.opinions else "NOT_REVIEWED",
+         "opinions": [{"provider": o["provider"], "verdict": o["verdict"], "score": round(o["score"], 3),
+                       "reasons": [x["text"] for x in o["structured_reasons"]]} for o in r.opinions]}
+        for r in reviews]
+    if missing:
+        combined.reasons.append(f"본문 {len(reviews)}개 구간 가운데 {missing}개 구간은 모델의 답을 받지 못해 검토하지 못함")
+    return combined
+
+
+def _merge_by_model(reviews: List[_SegmentReview]) -> List[Dict[str, Any]]:
+    """모델마다 구간별 의견을 하나로 모은다. 점수는 그 판정을 뒷받침한 구간들의 글자 수 가중 평균이다."""
+    by_model: Dict[str, List[Tuple[_SegmentReview, Dict[str, Any]]]] = {}
+    for review in reviews:
+        for opinion in review.opinions:
+            by_model.setdefault(opinion["provider"], []).append((review, opinion))
+    merged = []
+    for provider, seen in by_model.items():
+        flagged = [(r, o) for r, o in seen if o["verdict"] in _AI_VERDICTS]
+        whole = (len(seen) == len(reviews)
+                 and all(o["verdict"] == "AI_FULL_GENERATION_LIKELY" for _, o in seen))
+        basis = flagged or seen
+        weight = sum(r.chars for r, _ in basis)
+        notes = [o for _, o in seen if o.get("raw_verdict")]
+        # 근거 끝에 어느 쪽인지 적는다. 사실 모순 지적은 작성 판정과 별개의 내용 검증 대상이므로 모든 구간에서 모은다.
+        placed = [[{**x, "text": x["text"] + f" ({r.place})"} for x in o["structured_reasons"]
+                   if x["kind"] == "style"] for r, o in basis]
+        style = [row[i] for i in range(4) for row in placed if i < len(row)][:MAX_REASONS_PER_MODEL]
+        other = [{**x, "text": x["text"] + f" ({r.place})"}
+                 for r, o in seen for x in o["structured_reasons"] if x["kind"] != "style"]
+        merged.append({
+            "provider": provider, "model": seen[0][1]["model"],
+            "verdict": "AI_FULL_GENERATION_LIKELY" if whole else "AI_PARTIAL_GENERATION" if flagged else "UNCERTAIN",
+            "score": (sum(o["score"] * r.chars for r, o in basis) / weight if weight
+                      else sum(o["score"] for _, o in basis) / len(basis)),
+            "structured_reasons": style + other,
+            "excerpts": [e for _, o in basis for e in o["excerpts"]],
+            "segments_reviewed": len(seen),
+            **({"raw_verdict": notes[0]["raw_verdict"], "admissibility_note": notes[0]["admissibility_note"]}
+               if notes and not flagged else {}),
+        })
+    return merged
+
+
+def _failures(answers: List[Any]) -> Tuple[Dict[str, str], Dict[str, str], str]:
+    """한 번도 답하지 못한 모델과 사유. 어떤 모델이었는지도 남긴다."""
+    from packages.llm_router.router import failure_summary
+
+    answered = {getattr(e, "provider", "") for a in answers if getattr(a, "used", False)
+                for e in list(getattr(a, "executions", []))[-1:]}
+    failures = {name: why for name, why in failure_summary(answers).items() if name not in answered}
+    models = {e.provider: getattr(e, "model", "") for a in answers if not getattr(a, "used", False)
+              for e in getattr(a, "executions", [])[-1:] if getattr(e, "provider", "") and e.provider not in answered}
+    return failures, models, ", ".join(f"{name}({why})" for name, why in sorted(failures.items()))
+
+
+def _without_opinions(rule_res: AIDetectorResult, answers: List[Any]) -> AIDetectorResult:
+    failures, models, text = _failures(answers)
+    if text:
+        rule_res.reasons.append(f"AI 교차검토를 수행하지 못해 규칙 기반 결과만 사용함 — 응답하지 못한 모델: {text}")
+        rule_res.signals["llm_failures"] = failures
+        rule_res.signals["llm_failure_models"] = models
+    return rule_res
+
+
+def _assemble(rule_res: AIDetectorResult, answers: List[Any], opinions: List[Dict[str, Any]],
+              decision: _Decision, sample: str) -> AIDetectorResult:
+    """정해진 판정에 근거·발췌·표시용 신호를 붙인다."""
+    import statistics
+
+    failures, failure_models, failed_text = _failures(answers)
+    for o in opinions:
         # 확인(모순 없음) 문장은 작성 주체의 근거도, 사실 모순 지적도 아니다. 참고로만 따로 둔다.
         o["reasons"] = [r["text"] for r in o["structured_reasons"] if r["kind"] != "confirmation"]
         o["confirmations"] = [r["text"] for r in o["structured_reasons"] if r["kind"] == "confirmation"]
         o["contradictions"] = [r["text"] for r in o["structured_reasons"] if r["kind"] == "contradiction"]
-    if not opinions:
-        if failed_text:
-            rule_res.reasons.append(f"AI 교차검토를 수행하지 못해 규칙 기반 결과만 사용함 — 응답하지 못한 모델: {failed_text}")
-            rule_res.signals["llm_failures"] = failures
-            rule_res.signals["llm_failure_models"] = failure_models
-        return rule_res
-
-    agreement = ("SINGLE" if len(opinions) == 1
-                 else "AGREE" if len({o["verdict"] for o in opinions}) == 1 else "DISAGREE")
-
-    n = len(opinions)
+    verdict, agreement = decision.verdict, decision.agreement
     objective = int(rule_res.signals.get("objective_traces") or 0)
-    has_stylometry = bool((rule_res.signals.get("stylometry") or {}).get("stylometry_alert", False))
-    has_synthetic_cluster = bool(rule_res.signals.get("synthetic_citation_cluster", False))
-    single_downgraded = False
-    held_reason = ""
-    reasons_prefix = ""
-    ai_opinions = [o for o in opinions if o["verdict"] in ("AI_FULL_GENERATION_LIKELY", "AI_PARTIAL_GENERATION")]
-    full_votes = sum(1 for o in ai_opinions if o["verdict"] == "AI_FULL_GENERATION_LIKELY")
     model_median = float(statistics.median(o["score"] for o in opinions))
-
     model_scope_opinions = {o["provider"]: _scope_for_verdict(o["verdict"]) for o in opinions}
-    ai_scopes = {
-        _scope_for_verdict(o["verdict"])
-        for o in ai_opinions
-        if _scope_for_verdict(o["verdict"]) in ("WHOLE_DOCUMENT", "PART_OF_DOCUMENT")
-    }
-    scope_disagreement = len(ai_scopes) > 1
-    evidence_strength = _evidence_strength(objective, has_stylometry, has_synthetic_cluster, used_llm=True)
-
-    # TK-11 다수결 판정 규칙
-    if n == 1:
-        verdict = opinions[0]["verdict"]
-        agreement = "SINGLE"
-        if _VERDICT_RANK[verdict] > _VERDICT_RANK.get(rule_res.verdict, _VERDICT_RANK["UNCERTAIN"]):
-            if (has_stylometry or has_synthetic_cluster or objective) and opinions[0]["score"] >= 0.80:
-                single_downgraded = False
-            else:
-                verdict, single_downgraded = rule_res.verdict, True
-        decision_rule = "SINGLE_MODEL_CAPPED_BY_RULES" if single_downgraded else "SINGLE_MODEL_CONFIRMED"
-    else:
-        # 복수 모델(n >= 2): AI 표(FULL + PARTIAL)가 과반(n/2 초과)이면 AI 판정
-        if len(ai_opinions) > n / 2:
-            verdict = "AI_FULL_GENERATION_LIKELY" if full_votes > n / 2 else "AI_PARTIAL_GENERATION"
-            agreement = "AGREE" if len({o["verdict"] for o in opinions}) == 1 else "MAJORITY_AI_AGREE"
-            decision_rule = "MAJORITY_AI_CONSENSUS"
-            basis_note = "" if objective > 0 else " (객관적 생성 흔적 미확인 — 문체·모델 추정 기반)"
-            reasons_prefix = (
-                f"AI 교차검토 다수 모델({len(ai_opinions)}/{n}개)이 AI 작성을 지목(점수 중앙값 {round(model_median*100, 1)}%)하여 "
-                f"{verdict}로 최종 확정함(다수결){basis_note}"
-            )
-        else:
-            verdict = "UNCERTAIN"
-            agreement = "AGREE" if len({o["verdict"] for o in opinions}) == 1 else "DISAGREE"
-            decision_rule = "AGREED_UNCERTAIN" if agreement == "AGREE" else "HELD_DISAGREEMENT"
-
-    if verdict == "HUMAN_AUTHORED_LIKELY":
-        verdict, held_reason = "UNCERTAIN", (
-            "모델이 사람 작성 쪽으로 판단했으나 AI 흔적이 없다는 사실만으로 사람 작성을 단정하지 않으므로 판단을 유보함")
-        decision_rule = "HELD_NO_OBJECTIVE_TRACE"
-    incomplete_coverage = verdict == "AI_FULL_GENERATION_LIKELY" and (rule_res.signals.get("coverage") or {}).get("is_full_coverage") is False
-    if incomplete_coverage:
-        verdict, held_reason = "UNCERTAIN", "문서 일부만 모델이 검토했으므로 전체 작성 범위의 판단을 유보함"
-        decision_rule = "HELD_INCOMPLETE_COVERAGE"
+    scope_disagreement = len({_scope_for_verdict(o["verdict"]) for o in opinions if o["verdict"] in _AI_VERDICTS}) > 1
 
     reasons = []
-    if reasons_prefix and verdict.startswith("AI_"):
-        reasons.append(reasons_prefix)
+    if decision.lead and verdict.startswith("AI_"):
+        reasons.append(decision.lead)
     if agreement == "DISAGREE":
         reasons.append("모델 간 판단 불일치: " + ", ".join(f"{o['provider']}={o['verdict']}" for o in opinions)
                        + ". 의견이 갈려 판단을 유보함(과반수 미달)")
-    if held_reason:
-        reasons.append(held_reason)
+    if decision.held:
+        reasons.append(decision.held)
     elif agreement == "SINGLE":
         reasons.append(f"1개 모델({opinions[0]['provider']})의 의견만 있어 교차검증되지 않음"
                        + (f" — 응답하지 못한 모델: {failed_text}" if failed_text else ""))
-        if single_downgraded:
+        if decision.single_downgraded:
             reasons.append(f"그 모델의 판단({opinions[0]['verdict']})은 참고로만 두고, "
                            f"규칙 기반 판정({rule_res.verdict})을 유지함")
     if failed_text and agreement != "SINGLE":
@@ -672,10 +883,9 @@ def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], samp
                 excerpts.append({"snippet": snippet, "reason": f"[{o['provider']}] {str(e.get('reason') or '')[:200]}"})
     excerpts += [e for e in rule_res.suspicious_excerpts if e.get("snippet") not in seen]
 
-    model_median = float(statistics.median(o["score"] for o in opinions))
     return AIDetectorResult(
         verdict=verdict,
-        score=(rule_res.score if single_downgraded else model_median),
+        score=(rule_res.score if decision.single_downgraded else model_median),
         reasons=reasons,
         suspicious_excerpts=excerpts,
         signals={**rule_res.signals,
@@ -684,6 +894,7 @@ def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], samp
                  "llm_opinions": [{"provider": o["provider"], "model": o["model"], "verdict": o["verdict"],
                                    **({"raw_verdict": o["raw_verdict"], "admissibility_note": o["admissibility_note"]}
                                       if o.get("raw_verdict") else {}),
+                                   **({"segments_reviewed": o["segments_reviewed"]} if "segments_reviewed" in o else {}),
                                    "score": round(o["score"], 3), "reasons": o["reasons"],
                                    "structured_reasons": o["structured_reasons"]} for o in opinions],
                  "model_confirmations": [f"[{o['provider']}] {c}" for o in opinions for c in o["confirmations"]],
@@ -694,10 +905,12 @@ def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], samp
                  "rule_score": rule_res.score,
                  "model_score_median": round(model_median, 3),
                  "verdict_distribution": {v: sum(o["verdict"] == v for o in opinions) for v in _VERDICT_RANK},
-                 "decision_rule": decision_rule,
+                 "decision_rule": decision.rule,
                  "involvement": "TRACES_FOUND" if objective else "NO_OBJECTIVE_TRACES",
                  "scope": _scope_for_verdict(verdict),
-                 "evidence_strength": evidence_strength,
+                 "evidence_strength": _evidence_strength(
+                     objective, bool((rule_res.signals.get("stylometry") or {}).get("stylometry_alert", False)),
+                     bool(rule_res.signals.get("synthetic_citation_cluster", False)), used_llm=True),
                  "scope_disagreement": scope_disagreement,
                  "model_scope_opinions": model_scope_opinions,
                  **SCORE_DEFINITIONS},
@@ -708,7 +921,8 @@ def _combine_model_verdicts(rule_res: AIDetectorResult, answers: List[Any], samp
 # 화면·보고서에 그대로 싣는 지표 정의. 점수와 신뢰도는 서로 다른 값이다.
 SCORE_DEFINITIONS = {
     "score_definition": ("AI 작성 가능성 추정치(0~1). 응답한 모델들이 낸 ai_score의 중앙값이며, "
-                         "모델 하나만 응답해 규칙 판정으로 낮춘 경우에는 규칙 점수다. 한국어 법률문서에서 교정된 "
+                         "모델 하나만 응답해 규칙 판정으로 낮춘 경우에는 규칙 점수다. 나누어 검토한 긴 서면은 모델마다 "
+                         "판정을 뒷받침한 구간들의 평균을 먼저 낸다. 한국어 법률문서에서 교정된 "
                          "확률이 아니며, 낮은 점수도 사람 작성의 증거가 아니다."),
     "confidence_definition": ("판정 근거의 신뢰도(0~1). 근거가 객관적 흔적인지, 여러 모델이 교차검증했는지로 "
                               "계산한 finding.confidence이다. 추정치가 높아도 근거가 문체뿐이면 낮다."),
