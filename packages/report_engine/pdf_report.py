@@ -359,7 +359,7 @@ def build_report_pdf(
     )
 
     # --- 8. 미검증 항목 / 사용하지 못한 Source -------------------------------
-    story.append(Paragraph(_escape("8. 확인하지 못한 항목 및 사용하지 못한 Source"), styles["h1"]))
+    story.append(Paragraph(_escape("8. 미확인 항목 및 사용하지 못한 Source"), styles["h1"]))
     rows = [["유형", "대상", "확인할 일"]] + unverified_rows(run_result.unverified_items, full=detail_level(run_result) != SUMMARY)
     for source in run_result.unavailable_sources:
         rows.append(["연결되지 않은 출처", source.get("name", "-"), f"{source.get('status', 'UNVERIFIED')} {source.get('note', '')}"])

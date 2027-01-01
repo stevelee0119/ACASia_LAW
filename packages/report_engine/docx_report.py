@@ -161,7 +161,7 @@ def build_report_docx(run_result, *, project=None, manifest=None, reveal_sealed=
     for finding in detailed:
         doc.add_heading(readable(xml_text(finding.title)), 2)
         paragraph(finding.detail)
-    doc.add_heading("확인하지 못한 항목과 사용 불가 자료", 1)
+    doc.add_heading("미확인 항목과 사용 불가 자료", 1)
     table(["유형", "대상", "확인할 일"],
           unverified_rows(run_result.unverified_items, full=not summary) +
           [["연결되지 않은 출처", s.get("name"), f"{s.get('status')} / {s.get('note', '')}"] for s in run_result.unavailable_sources],
