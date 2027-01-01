@@ -136,11 +136,13 @@ jobs:
           python scripts/check_protected_paths.py --base "$BASE" | tee -a artifacts-summary.txt
 
       # 버전은 커밋이 아니라 평가 측이 잰 성능으로만 올린다(docs/scorecards/VERSION_POLICY.md). 판정서 없는 상향은 실패.
+      # main으로 가는 PR(배포)은 제품 코드가 바뀌었으면 버전 판정(올림 또는 유지)도 있어야 한다(2027-01-01, #517·#518 누락).
       - name: 버전 정책 점검
         if: ${{ !cancelled() }}
         run: |
           BASE=$(python scripts/ci_base_ref.py --explain)
-          python scripts/check_version_policy.py --base "$BASE" | tee -a artifacts-summary.txt
+          FLAG=""; [ "$GITHUB_BASE_REF" = "main" ] && FLAG="--require-review"
+          python scripts/check_version_policy.py --base "$BASE" $FLAG | tee -a artifacts-summary.txt
 
       - name: 실패 시험 목록
         if: ${{ failure() }}

@@ -13,9 +13,13 @@
 5. `decided_at`이 2026-10-24 이후인 판정서는 `basis`가 있고, 그 가장 높은 분류의 자리가 `level`과 같다.
    `performance_minor`이면 `rer` 0.10 이상, `performance_patch`이면 0 초과 0.10 미만.
 버전이 바뀌지 않은 커밋은 통과다. 즉 **판정서 없는 상향(커밋마다 올리기)은 실패**한다.
+6. `--require-review`(배포 PR, 즉 main으로 가는 PR): 제품 코드가 바뀌었으면 이번 배포의 버전 판정이 있어야 한다.
+   올리는 판정은 version_verdicts.json, 유지하는 판정은 deploy_reviews.json(`decision: keep`)에 새로 적는다.
+   판정의 `measured_commit`과 배포본의 제품 코드가 같아야 한다(버전 줄은 뺀다). 문서·시험·잠금 파일만 바뀐 배포는 대상이 아니다.
 
     python scripts/check_version_policy.py --base HEAD~1        # 종료 코드: 0 통과, 1 위반, 2 측정 못 함
     python scripts/check_version_policy.py --base origin/main   # 범위 안 모든 커밋을 본다
+    python scripts/check_version_policy.py --base origin/main --require-review   # 배포 PR: 판정 누락도 본다
 """
 from __future__ import annotations
 
@@ -30,6 +34,9 @@ from typing import Dict, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = "packages/common/config.py"
 VERDICTS = ROOT / "docs" / "scorecards" / "version_verdicts.json"
+REVIEWS = "docs/scorecards/deploy_reviews.json"
+REVIEW_REQUIRED = ("version", "measured_commit", "reason", "decided_by", "decided_at")
+PRODUCT_PATHS = ("packages", "apps", "workers", "config", "migrations", "docker")
 VERSION_RE = re.compile(r'^\s*version:\s*str\s*=\s*"(\d+)\.(\d+)\.(\d+)"', re.M)
 LEVELS = ("major", "minor", "patch")
 REQUIRED = ("version", "from", "level", "measured_commit", "conditions", "evidence", "decided_by", "decided_at")
@@ -147,10 +154,60 @@ def parent_versions(sha: str) -> Optional[List[Optional[Tuple[int, int, int]]]]:
     return [version_at(parent) for parent in out.split()]
 
 
+def product_changes(old: str, new: str) -> Optional[List[str]]:
+    """두 커밋 사이에 바뀐 제품 파일. 설정 파일에서 버전 줄만 바뀐 것은 세지 않는다. 읽지 못하면 None."""
+    out = git("diff", "--name-only", "--no-renames", old, new, "--", *PRODUCT_PATHS)
+    if out is None:
+        return None
+    files = out.splitlines()
+    if CONFIG in files:
+        before, after = (re.sub(VERSION_RE.pattern + r".*$", "", git("show", f"{rev}:{CONFIG}") or "", flags=re.M)
+                         for rev in (old, new))
+        if before == after:
+            files.remove(CONFIG)
+    return files
+
+
+def check_deploy_review(base: str, head: str) -> List[str]:
+    """배포 PR이 바꾼 제품 코드에 이번 배포의 버전 판정이 있는지 본다. 위반 사유 목록."""
+    changed = product_changes(base, head)
+    if changed is None:
+        return ["제품 코드의 변경을 읽지 못했다"]
+    if not changed:
+        return []
+
+    def entries(rev: str) -> List[Dict]:
+        found: List[Dict] = []
+        for path in ("docs/scorecards/version_verdicts.json", REVIEWS):
+            found += json.loads(git("show", f"{rev}:{path}") or "[]")
+        return found
+
+    earlier, current = entries(base), fmt(version_at(head) or (0, 0, 0))
+    reasons: List[str] = []
+    for item in (entry for entry in entries(head) if entry not in earlier):
+        keep = item.get("decision") == "keep"
+        missing = [key for key in (REVIEW_REQUIRED if keep else REQUIRED) if not item.get(key)]
+        measured = str(item.get("measured_commit") or "")
+        if missing:
+            reasons.append(f"판정에 빠진 항목 {missing}")
+        elif item["version"] != current:
+            reasons.append(f"판정의 버전({item['version']})이 배포본 버전({current})과 다르다")
+        else:
+            later = product_changes(measured, head)
+            if later == []:
+                return []
+            reasons.append(f"판정한 커밋 {measured[:7]}을 읽지 못했다" if later is None
+                           else f"판정한 커밋 {measured[:7]} 뒤에 제품 코드가 바뀌었다: {', '.join(later[:3])}")
+    listed = ", ".join(changed[:3]) + (f" 외 {len(changed) - 3}개" if len(changed) > 3 else "")
+    return [f"제품 코드가 바뀌었는데 이번 배포의 버전 판정이 없다({listed}). "
+            f"올리면 version_verdicts.json, 유지하면 {REVIEWS}에 적는다", *reasons]
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="HEAD~1", help="이 커밋 이후(제외) HEAD까지의 모든 커밋을 본다")
     parser.add_argument("--head", default="HEAD")
+    parser.add_argument("--require-review", action="store_true", help="배포 PR: 제품 코드 변경에 버전 판정이 있는지도 본다")
     args = parser.parse_args(argv)
     commits_out = git("rev-list", "--reverse", f"{args.base}..{args.head}")
     previous = version_at(args.base)
@@ -179,6 +236,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             steps.append(f"{sha[:7]} {fmt(reference)} → {fmt(current)}")
         problems.extend(f"{sha[:7]} {p}" for p in found)
         previous = current
+    if args.require_review:
+        problems.extend(check_deploy_review(args.base, args.head))
     if problems:
         print("버전 정책 위반:")
         for p in problems:

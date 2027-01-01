@@ -1121,11 +1121,68 @@
       "note": "조문 관계 API 활용 4기능(적용 조문 대조·조문으로 판례 찾기·해석례 대조·AI 당시 조문). 2026-12-31 사용자 지시로 보류 3기능 추가. 실측 law_linkage_measurement_20261231."
     },
     "TK-260": {
-      "status": "open",
+      "status": "deployed",
       "priority": "P1",
       "kind": "user_request",
-      "note": "공적 근거 공식 확인: 재결례·해석례 조회 실패, 실재 판결·행정규칙·법령의 잘못된 지적, 조세심판 번호 오인 수정과 조세심판원·부처 해석·인권위 조회 확대. 실측 authority_coverage_20261231."
+      "note": "공적 근거 공식 확인: 재결례·해석례 조회 실패, 실재 판결·행정규칙·법령의 잘못된 지적, 조세심판 번호 오인 수정과 조세심판원·부처 해석·인권위 조회 확대. 실측 authority_coverage_20261231. #517로 배포. 운영 온라인 확인은 미측정.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "4b6445598f1d8e1b968064742e83f9f2ed64d124"
+    },
+    "TK-258": {
+      "status": "deployed",
+      "priority": "P2",
+      "kind": "measurement",
+      "note": "대조 모델 비교 측정 설정(미설정 시 동작 같음). #496.",
+      "merged_on": "2026-12-12",
+      "deployed_on": "2026-12-12",
+      "deployed_sha": "19a3bdd235fe8f10f2d0df48c1e40206352dfbb5"
+    },
+    "TK-261": {
+      "status": "deployed",
+      "priority": "P1",
+      "kind": "defect",
+      "note": "참고자료 검색의 외부 임베딩이 전송 정책·가림을 거치지 않던 결함. #517.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "4b6445598f1d8e1b968064742e83f9f2ed64d124"
+    },
+    "TK-262": {
+      "status": "deployed",
+      "priority": "P1",
+      "kind": "defect",
+      "note": "검사하지 못한 것이 '이상 없음'으로 보이던 6건. #518.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "9ff5d50830059297916be9358e2174b75b6ae3ae"
+    },
+    "TK-263": {
+      "status": "deployed",
+      "priority": "P1",
+      "kind": "defect",
+      "note": "사람 이름이 가려지지 않고 외부 모델로 나가던 3경로. #518. 봉인 시험 미실시.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "9ff5d50830059297916be9358e2174b75b6ae3ae"
+    },
+    "TK-264": {
+      "status": "deployed",
+      "priority": "P2",
+      "kind": "user_request",
+      "note": "검증 결과 화면의 문구·모양(시안 3). 사용자 화면 확정. #518.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "9ff5d50830059297916be9358e2174b75b6ae3ae"
+    },
+    "TK-265": {
+      "status": "deployed",
+      "priority": "P2",
+      "kind": "defect",
+      "note": "주장별 참고자료 검색 순위·문턱·속도. 공개 자료 실측. #518.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "9ff5d50830059297916be9358e2174b75b6ae3ae"
     }
   },
-  "updated_on": "2026-12-31"
+  "updated_on": "2027-01-01"
 }
