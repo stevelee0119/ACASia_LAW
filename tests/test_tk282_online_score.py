@@ -281,3 +281,15 @@ def test_privacy_blocks_are_counted_by_stage_and_safe_reason_without_any_sentenc
     assert card["privacy_blocks"] == {"claim_review_v1 [MASKING_PII_DETECTED:PII_INPUT_BLOCKED/PHONE]": 2, "primary [OTHER]": 1}
     text = scorer.render(card)
     assert "보내기 전 개인정보 검사에서 막힌 호출 3회" in text and "claim_review_v1" in text and "김민수" not in text
+
+
+def test_calls_cost_and_time_are_broken_down_by_purpose():
+    scorer = _load("score_online")
+    calls = [{**_call("openai"), "purpose": "overclaim_review_v1", "cost_usd": 0.03, "latency_ms": 4000},
+             {**_call("gemini"), "purpose": "overclaim_review_v1", "cost_usd": 0.01, "latency_ms": 2000},
+             {**_call("anthropic"), "purpose": "ai_document_v1", "cost_usd": 0.05, "latency_ms": 9000},
+             {**_call("anthropic", ok=False, error="x"), "purpose": "서면 문장이 섞인 용도", "cost_usd": 0.0}]
+    card = scorer.build_card("holdout", _result(calls), REPORT)
+    assert card["by_purpose"]["overclaim_review_v1"] == {"calls": 2, "failed": 0, "cost_usd": 0.04, "seconds": 6.0}
+    assert card["by_purpose"]["other"] == {"calls": 1, "failed": 1, "cost_usd": 0.0, "seconds": 0.0}
+    assert "overclaim_review_v1 2회 $0.04 6.0초" in scorer.render(card) and "서면 문장" not in scorer.render(card)

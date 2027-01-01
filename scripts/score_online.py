@@ -128,6 +128,20 @@ def lookup_summary(result: Dict[str, Any]) -> Dict[str, Any]:
     return {"requests": int(lookup.get("requests") or 0), "failed": sum(failed.values()), "by_status": failed}
 
 
+def purpose_summary(executions: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """용도(입력 계약 이름)별 호출 수·실패·비용·응답 시간 합. 기능 하나가 더 쓰는 비용을 가르는 데 쓴다."""
+    rows: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"calls": 0, "failed": 0, "cost_usd": 0.0, "seconds": 0.0})
+    for item in executions or []:
+        purpose = str(item.get("purpose") or "")
+        row = rows[purpose if re.fullmatch(r"[A-Za-z0-9_.:-]{1,48}", purpose) else "other"]
+        row["calls"] += 1
+        row["failed"] += 0 if item.get("ok") else 1
+        row["cost_usd"] += float(item.get("cost_usd") or 0.0)
+        row["seconds"] += float(item.get("latency_ms") or 0) / 1000
+    return {name: {**row, "cost_usd": round(row["cost_usd"], 4), "seconds": round(row["seconds"], 1)}
+            for name, row in sorted(rows.items())}
+
+
 _BLOCK = re.compile(r"^INPUT_PRIVACY_BLOCKED (\[[A-Za-z0-9_:/,.-]{1,120}\])?.*?stage=([A-Za-z0-9_.:-]{1,48})")
 
 
@@ -209,6 +223,7 @@ def build_card(name: str, result: Dict[str, Any], report: Dict[str, Any], *, sec
     card: Dict[str, Any] = {"set": name, "condition": "공식 DB 켬, AI 모델 3종 켬", "status": "MEASURED", "reason": None,
                             "product_ref": product_ref, "overall": None, "models": models, "lookup": lookup,
                             "privacy_blocks": privacy_blocks(result.get("model_executions") or []),
+                            "by_purpose": purpose_summary(result.get("model_executions") or []),
                             "reruns": result.get("lookup_reruns") or {"rounds": 0, "documents": 0},
                             "seconds": round(seconds)}
     problem = lookup_problem(lookup) or model_problem(models)
@@ -240,6 +255,10 @@ def render(card: Dict[str, Any]) -> str:
     again = f", 조회 실패 문서 다시 돌림 {reruns['documents']}건({reruns['rounds']}회)" if reruns.get("rounds") else ""
     tail = (f"  - 모델: {calls}\n  - 공식 DB 조회 {card['lookup']['requests']}건 중 실패 {card['lookup']['failed']}건{again}\n"
             f"  - 보고된 비용 합계 ${cost}, {card['seconds']}초, 제품 {card['product_ref'] or '현재 커밋'}")
+    if card.get("by_purpose"):
+        tail += "\n  - 용도별(공급자 합계): " + ", ".join(
+            f"{name} {row['calls']}회 ${row['cost_usd']} {row['seconds']}초" + (f"(실패 {row['failed']})" if row["failed"] else "")
+            for name, row in card["by_purpose"].items())
     blocks = card.get("privacy_blocks") or {}
     if blocks:
         tail += (f"\n  - 보내기 전 개인정보 검사에서 막힌 호출 {sum(blocks.values())}회(그 단계의 모델 검토는 하지 못함): "
