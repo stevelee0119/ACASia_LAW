@@ -55,6 +55,8 @@ jobs:
       LV_HTTP_TIMEOUT: "25"
       LV_PSEUDONYM_SECRET: measure-only
       HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+      # 일시 장애로 조회가 빠지지 않게 재시도를 넉넉히 둔다(운영 기본 3회). 판정 내용은 바꾸지 않는다.
+      LV_SOURCE_LOOKUP_ATTEMPTS: "5"
       INPUT_REF: ${{ github.event.inputs.product_ref }}
       INPUT_ONLY: ${{ github.event.inputs.only }}
       INPUT_OVERCLAIM: ${{ github.event.inputs.overclaim }}

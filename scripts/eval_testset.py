@@ -193,14 +193,19 @@ def doc_key(filename: str) -> str:
     return Path(filename).stem.split("_")[0]
 
 
-def run_pipeline(testset: Path) -> Dict[str, Any]:
+def selected_documents(documents: Dict[str, Any], only: Optional[set]) -> List[str]:
+    """돌릴 문서의 파일 이름. only를 주면 그 문서만(조회가 실패한 문서만 다시 돌릴 때 쓴다)."""
+    return [spec["file"] for key, spec in documents.items() if only is None or key in only]
+
+
+def run_pipeline(testset: Path, only: Optional[set] = None) -> Dict[str, Any]:
     from packages.audit_engine import AuditChain
     from packages.common.storage import sha256_file
     from packages.report_engine.exporters import to_payload
     from packages.verification_engine import DocumentInput, ProjectContext, VerificationPipeline
 
     gt = json.loads((testset / "ground_truth.json").read_text(encoding="utf-8"))
-    files = [testset / spec["file"] for spec in gt["documents"].values()]
+    files = [testset / name for name in selected_documents(gt["documents"], only)]
     documents = [DocumentInput(document_id=doc_key(p.name), path=str(p), filename=p.name, mime_type="application/pdf",
                                sha256=sha256_file(p)) for p in files]
     pipeline = VerificationPipeline(audit=AuditChain())

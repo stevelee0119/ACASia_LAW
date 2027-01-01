@@ -62,7 +62,7 @@ def test_a_few_failed_lookups_keep_the_score_and_say_how_many_failed():
     card = scorer.build_card("holdout", _result(ALL, requests=114, by_status={"READY": 110, "ERROR": 4}), REPORT)
     assert card["status"] == "MEASURED_WITH_GAPS" and card["overall"] == 77.7
     assert card["lookup"] == {"requests": 114, "failed": 4, "by_status": {"ERROR": 4}}
-    assert "114건 중 4건 실패" in scorer.render(card)
+    assert "참고값" in scorer.render(card) and "114건 중 실패 4건" in scorer.render(card)
 
 
 @pytest.mark.parametrize("error,code", [
@@ -174,3 +174,79 @@ def test_the_workflow_runs_only_named_sets_and_turns_the_review_on_only_when_ask
     assert "[only [a-z0-9_,]+\\]" in text and "SKIP=1" in text
     assert text.count("if: env.SKIP != '1'") >= 6                 # 대상이 아닌 세트는 설치·채점을 하지 않는다
     assert "case \"$mode\" in on|shadow)" in text                  # 그 밖의 값으로는 켜지지 않는다
+
+
+# --- 조회 실패가 남지 않게: 실패한 조회가 있는 문서만 다시 돌린다 --------------------------------------
+
+def _doc(key, statuses, marker="first"):
+    requests = [{"adapter": "law_go_kr", "status": f"AdapterStatus.{status}", "attempts": 1} for status in statuses]
+    return {"document_id": key, "filename": f"{key}.pdf", "findings": [{"title": marker}],
+            "engine_data": {"legal_verdicts": [{"source_lookup": {"requests": requests}}]}}
+
+
+def test_documents_with_a_failed_lookup_are_found_from_the_per_document_record():
+    scorer = _load("score_online")
+    result = {"documents": [_doc("D-1", ["READY", "ERROR"]), _doc("D-2", ["READY"]), _doc("D-3", ["TIMEOUT"])]}
+    assert scorer.failed_lookup_documents(result) == {"D-1", "D-3"}
+    assert scorer.lookup_summary(result) == {"requests": 4, "failed": 2, "by_status": {"ERROR": 1, "TIMEOUT": 1}}
+
+
+def test_only_the_failed_documents_are_run_again_and_their_results_replace_the_first_ones():
+    scorer = _load("score_online")
+    result = {"documents": [_doc("D-1", ["READY", "ERROR"]), _doc("D-2", ["READY"])], "model_executions": [_call("openai")]}
+    asked = []
+
+    def rerun(keys):
+        asked.append(set(keys))
+        return {"documents": [_doc("D-1", ["READY", "READY"], marker="second")], "model_executions": [_call("gemini")]}
+
+    done = scorer.complete_lookups(result, rerun)
+    assert asked == [{"D-1"}]                                              # 성공한 문서는 다시 돌리지 않는다
+    assert [d["findings"][0]["title"] for d in done["documents"]] == ["second", "first"]
+    assert scorer.lookup_summary(done)["failed"] == 0
+    assert len(done["model_executions"]) == 2                              # 다시 돌린 호출의 비용도 합산한다
+    assert done["lookup_reruns"] == {"rounds": 1, "documents": 1}
+
+
+def test_a_clean_first_run_is_not_run_again():
+    scorer = _load("score_online")
+    result = {"documents": [_doc("D-1", ["READY"])], "model_executions": []}
+    done = scorer.complete_lookups(result, lambda keys: pytest.fail("다시 돌리면 안 된다"))
+    assert done["lookup_reruns"] == {"rounds": 0, "documents": 0}
+
+
+def test_reruns_stop_after_the_limit_and_the_score_is_marked_as_a_reference_value():
+    scorer = _load("score_online")
+    result = {"documents": [_doc("D-1", ["ERROR"] + ["READY"] * 30)], "model_executions": ALL}
+    rounds = []
+
+    def rerun(keys):
+        rounds.append(1)
+        return {"documents": [_doc("D-1", ["ERROR"] + ["READY"] * 30)], "model_executions": []}
+
+    done = scorer.complete_lookups(result, rerun)
+    assert len(rounds) == scorer.RERUN_ROUNDS == 2
+    card = scorer.build_card("dev", done, REPORT)
+    assert card["status"] == "MEASURED_WITH_GAPS" and card["reruns"] == {"rounds": 2, "documents": 2}
+    text = scorer.render(card)
+    assert "참고값" in text and "31건 중 1건" in text                      # 전체 검사를 마친 점수가 아님을 밝힌다
+
+
+def test_a_failing_rerun_keeps_the_first_result():
+    scorer = _load("score_online")
+    result = {"documents": [_doc("D-1", ["ERROR"])], "model_executions": []}
+
+    def rerun(keys):
+        raise RuntimeError("서면 문장이 섞인 오류")
+
+    done = scorer.complete_lookups(result, rerun)
+    assert done["documents"][0]["findings"][0]["title"] == "first" and done["lookup_reruns"]["rounds"] == 1
+
+
+def test_the_set_runner_can_run_a_subset(tmp_path, monkeypatch):
+    import inspect
+
+    evaluator = _load("eval_testset")
+    assert "only" in inspect.signature(evaluator.run_pipeline).parameters
+    assert evaluator.selected_documents({"A-1": {"file": "a.pdf"}, "A-2": {"file": "b.pdf"}}, {"A-2"}) == ["b.pdf"]
+    assert evaluator.selected_documents({"A-1": {"file": "a.pdf"}, "A-2": {"file": "b.pdf"}}, None) == ["a.pdf", "b.pdf"]

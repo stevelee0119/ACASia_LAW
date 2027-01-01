@@ -4,9 +4,10 @@
 경로(인용 대조, 모델 판정)의 성능을 보는 지표다. 오프라인·공식 DB 점수와 조건이 다르므로 증감으로 비교하지 않는다.
 
 - 모델 응답은 실행마다 달라질 수 있다. 하한 게이트가 아니라 추이 지표로만 쓴다(한 번의 차이를 개선·회귀로 적지 않는다).
-- 모델 공급자 셋 중 성공한 호출이 없는 곳이 있거나 공식 DB 조회 실패가 5%를 넘으면 점수를 내지 않는다(NOT_MEASURED).
-  실패가 그 이하이면 점수와 함께 실패 건수를 적는다(MEASURED_WITH_GAPS). 모델을 켜면 조회가 백 건을 넘어 한두 건의
-  일시 장애가 흔하므로, 공식 DB만 켠 채점(TK-278)처럼 한 건의 실패로 전체를 버리지 않는다.
+- 공식 DB 조회가 실패한 문서가 있으면 그 문서만 다시 돌려 결과를 바꿔 넣는다(두 번까지). 실패는 대개 일시 장애다
+  (같은 세트를 다시 돌리면 0건). 전체 검사를 마쳐야 점수이므로, 다시 돌린 뒤에도 실패가 남으면 그 점수는
+  참고값으로만 적고(MEASURED_WITH_GAPS) 남은 실패가 5%를 넘으면 점수를 내지 않는다(NOT_MEASURED).
+- 모델 공급자 셋 중 성공한 호출이 없는 곳이 있으면 점수를 내지 않는다.
 - 과장·단정 모델 판정(TK-281)을 켠 실행이면 그 지적의 수, 정답과 맞은 수, 정답 밖의 수, 그 지적을 뺀 점수를 함께 적는다.
 - 개발 세트만 놓친 항목을 보인다. 홀드아웃·은퇴 세트는 총점·오탐만 낸다(EVALUATION_GOVERNANCE_TWO_TIER 2-A).
 - 서면 내용·모델 응답은 출력하지 않는다. 모델 이름, 호출 수, 실패 수, 비용 합계만 적는다.
@@ -31,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.score_official_db import SOURCE, set_path  # noqa: E402
 
 GAP_LIMIT = 0.05
+RERUN_ROUNDS = 2
 OVERCLAIM_RULE = "OVR.MODEL_CONSENSUS"
 REQUIRED = ("LV_LAW_GO_KR_OC", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
 PROVIDERS = ("openai", "anthropic", "gemini")
@@ -70,8 +72,56 @@ def error_code(error: Any) -> str:
     return found.group(0) if found else "OTHER"
 
 
+def _lookup_statuses(document: Dict[str, Any]) -> List[str]:
+    """한 문서의 공식 DB 조회 상태들(제품의 실행 집계와 같은 기록을 읽는다)."""
+    out = []
+    for verdict in (document.get("engine_data") or {}).get("legal_verdicts") or []:
+        for request in (verdict.get("source_lookup") or {}).get("requests") or []:
+            adapter = str(request.get("adapter") or "").split("/")[-1].split("?")[0].strip()
+            if adapter == SOURCE:
+                out.append(str(request.get("status") or "UNKNOWN").split(".")[-1])
+    return out
+
+
+def _document_key(document: Dict[str, Any]) -> str:
+    from scripts import eval_testset
+
+    return eval_testset.doc_key(document.get("filename") or document.get("document_id") or "")
+
+
+def failed_lookup_documents(result: Dict[str, Any]) -> set:
+    return {_document_key(d) for d in result.get("documents") or [] if any(s != "READY" for s in _lookup_statuses(d))}
+
+
+def complete_lookups(result: Dict[str, Any], rerun: Any) -> Dict[str, Any]:
+    """조회가 실패한 문서만 다시 돌려 결과를 바꿔 넣는다. 다시 돌린 모델 호출도 비용에 합산한다."""
+    info = {"rounds": 0, "documents": 0}
+    for _ in range(RERUN_ROUNDS):
+        failed = failed_lookup_documents(result)
+        if not failed:
+            break
+        info["rounds"] += 1
+        info["documents"] += len(failed)
+        try:
+            again = rerun(failed)
+        except Exception:  # 다시 돌리다 난 오류로 첫 결과까지 버리지 않는다
+            break
+        fresh = {_document_key(d): d for d in again.get("documents") or []}
+        result["documents"] = [fresh.get(_document_key(d), d) for d in result.get("documents") or []]
+        result["model_executions"] = (result.get("model_executions") or []) + (again.get("model_executions") or [])
+    result["lookup_reruns"] = info
+    return result
+
+
 def lookup_summary(result: Dict[str, Any]) -> Dict[str, Any]:
-    """공식 DB 조회 수와 실패 수(상태 이름별)."""
+    """공식 DB 조회 수와 실패 수(상태 이름별). 문서별 기록이 있으면 그것으로, 없으면 실행 집계로 센다."""
+    statuses = [s for d in result.get("documents") or [] for s in _lookup_statuses(d)]
+    if statuses:
+        failed: Dict[str, int] = {}
+        for status in statuses:
+            if status != "READY":
+                failed[status] = failed.get(status, 0) + 1
+        return {"requests": len(statuses), "failed": sum(failed.values()), "by_status": dict(sorted(failed.items()))}
     manifest = result.get("run_manifest") or {}
     lookup = ((manifest.get("source_lookup_summary") or {}).get("adapters") or {}).get(SOURCE) or {}
     failed = {k: v for k, v in (lookup.get("by_status") or {}).items() if k != "READY" and v}
@@ -135,13 +185,15 @@ def build_card(name: str, result: Dict[str, Any], report: Dict[str, Any], *, sec
     lookup = lookup_summary(result)
     card: Dict[str, Any] = {"set": name, "condition": "공식 DB 켬, AI 모델 3종 켬", "status": "MEASURED", "reason": None,
                             "product_ref": product_ref, "overall": None, "models": models, "lookup": lookup,
+                            "reruns": result.get("lookup_reruns") or {"rounds": 0, "documents": 0},
                             "seconds": round(seconds)}
     problem = lookup_problem(lookup) or model_problem(models)
     if problem:
         return {**card, "status": "NOT_MEASURED", "reason": problem}
     if lookup["failed"]:
         card["status"] = "MEASURED_WITH_GAPS"
-        card["reason"] = f"공식 DB 조회 {lookup['requests']}건 중 {lookup['failed']}건 실패(그 인용은 확인하지 못한 채 채점됨)"
+        card["reason"] = (f"참고값 — 공식 DB 조회 {lookup['requests']}건 중 {lookup['failed']}건이 다시 돌린 뒤에도 실패"
+                          "(그 인용은 검사하지 못했으므로 전체 검사를 마친 점수가 아니다)")
     if testset is not None:
         card["overclaim"] = overclaim_summary(result, report, testset)
     card.update(overall=report["overall"], defect_items=report["defect_items"],
@@ -160,7 +212,10 @@ def render(card: Dict[str, Any]) -> str:
     calls = ", ".join(f"{name} {row['calls']}회({failures(row)}) {'/'.join(row['models'])}"
                       for name, row in card["models"].items()) or "모델 호출 없음"
     cost = round(sum(row["cost_usd"] for row in card["models"].values()), 2)
-    tail = f"  - 모델: {calls}\n  - 보고된 비용 합계 ${cost}, {card['seconds']}초, 제품 {card['product_ref'] or '현재 커밋'}"
+    reruns = card.get("reruns") or {}
+    again = f", 조회 실패 문서 다시 돌림 {reruns['documents']}건({reruns['rounds']}회)" if reruns.get("rounds") else ""
+    tail = (f"  - 모델: {calls}\n  - 공식 DB 조회 {card['lookup']['requests']}건 중 실패 {card['lookup']['failed']}건{again}\n"
+            f"  - 보고된 비용 합계 ${cost}, {card['seconds']}초, 제품 {card['product_ref'] or '현재 커밋'}")
     if card["status"] == "NOT_MEASURED":
         return f"{card['set']}: {card['status']} — {card['reason']}\n{tail}"
     lines = [f"{card['set']}: {card['overall']} (결함 {card['defect_items']}건, 확인 오탐 {card['false_positives']}, "
@@ -194,7 +249,8 @@ def main() -> int:
 
     started = time.monotonic()
     try:
-        result = eval_testset.run_pipeline(testset)
+        result = complete_lookups(eval_testset.run_pipeline(testset),
+                                  lambda keys: eval_testset.run_pipeline(testset, only=set(keys)))
         report = eval_testset.score(result, testset, db_available=True)
     except Exception as exc:  # 공개 로그에 서면 내용이 섞이지 않게 종류만 적는다
         print(f"{args.set}: NOT_MEASURED — 실행 오류({type(exc).__name__})")
