@@ -47,17 +47,42 @@ def test_a_run_where_a_provider_never_answered_is_not_measured(executions):
     assert "모델 공급자" in card["reason"]
 
 
-def test_a_failed_official_lookup_is_not_measured_even_when_models_answered():
+def test_many_failed_official_lookups_are_not_measured_even_when_models_answered():
     card = _load("score_online").build_card("dev", _result(ALL, by_status={"READY": 9, "ERROR": 1}), REPORT)
-    assert card["status"] == "NOT_MEASURED" and "공식 DB" in card["reason"]
+    assert card["status"] == "NOT_MEASURED" and "공식 DB" in card["reason"] and card["overall"] is None
+
+
+def test_no_official_lookup_at_all_is_not_measured():
+    card = _load("score_online").build_card("dev", _result(ALL, requests=0, by_status={}), REPORT)
+    assert card["status"] == "NOT_MEASURED"
+
+
+def test_a_few_failed_lookups_keep_the_score_and_say_how_many_failed():
+    scorer = _load("score_online")
+    card = scorer.build_card("holdout", _result(ALL, requests=114, by_status={"READY": 110, "ERROR": 4}), REPORT)
+    assert card["status"] == "MEASURED_WITH_GAPS" and card["overall"] == 77.7
+    assert card["lookup"] == {"requests": 114, "failed": 4, "by_status": {"ERROR": 4}}
+    assert "114건 중 4건 실패" in scorer.render(card)
+
+
+@pytest.mark.parametrize("error,code", [
+    ("PII_INPUT_BLOCKED: 원고 김민수의 주소", "PII_INPUT_BLOCKED"), ("HTTP 429 too many", "HTTP 429"),
+    ("서면 문장이 섞인 오류", "OTHER"), (None, "OTHER"), ("timeout after 25s", "OTHER"),
+])
+def test_failure_reasons_are_reduced_to_codes(error, code):
+    scorer = _load("score_online")
+    assert scorer.error_code(error) == code
+    models = scorer.model_summary([_call("openai", ok=False, error=error)])
+    assert models["openai"]["errors"] == {code: 1}
 
 
 def test_a_provider_with_some_failures_still_counts_and_the_failures_are_reported():
     scorer = _load("score_online")
     card = scorer.build_card("dev", _result(ALL + [_call("gemini", ok=False)]), REPORT)
     assert card["status"] == "MEASURED"
-    assert card["models"]["gemini"] == {"calls": 2, "failed": 1, "reused": 0, "models": ["gemini-model"], "cost_usd": 0.02}
-    assert "gemini 2회(실패 1)" in scorer.render(card)
+    assert card["models"]["gemini"] == {"calls": 2, "failed": 1, "reused": 0, "models": ["gemini-model"], "cost_usd": 0.02,
+                                        "errors": {"OTHER": 1}}
+    assert "gemini 2회(실패 1: OTHER 1)" in scorer.render(card)
 
 
 @pytest.mark.parametrize("name,shown", [("dev", True), ("holdout", False), ("sealed_20261008", False)])
@@ -95,3 +120,57 @@ def test_the_workflow_never_runs_on_its_own_and_takes_only_a_hex_commit():
     assert re.search(r"grep -qE '\^\[0-9a-f\]\{7,40\}\$'", text)          # 커밋 값 검증
     assert "${{ github.event.head_commit.message }}" not in text.split("steps:")[1]  # 커밋 메시지를 명령에 직접 넣지 않는다
     assert "2>/dev/null" in text                                         # 제품 로그를 공개 기록에 남기지 않는다
+
+
+# --- 과장·단정 모델 판정의 기여 집계 -------------------------------------------------------------------
+
+def _finding(rule, title, **extra):
+    return {"type": "OVERCLAIM", "status": "SUSPICIOUS", "severity": "MEDIUM", "evidence_grade": "C", "title": title,
+            "detail": "", "confidence_features": {"rule_id": rule}, "evidence": [], **extra}
+
+
+def _overclaim_run(tmp_path, findings, review=True):
+    import json
+
+    (tmp_path / "ground_truth.json").write_text(json.dumps({"documents": {
+        "D-1": {"file": "D-1.pdf", "expected": "FAIL", "items": [
+            ["OVR", "2.", "납기 지연만으로 고의 단정", "", None], ["FP-TRAP", "1.", "윤년 날짜", "", None]]},
+        "D-2": {"file": "D-2.pdf", "expected": "PASS", "items": []}}}, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "match_spec.json").write_text(json.dumps({"tokens": {
+        "D-1": [[["납기 지연"], ["고의"]], [["윤년"]]], "D-2": []}}, ensure_ascii=False), encoding="utf-8")
+    engine = {"overclaim_review": {"status": "REVIEWED", "mode": "on", "sentences": 30, "single_votes": 2,
+                                   "duplicates": 1}} if review else {}
+    documents = [{"document_id": key, "filename": f"{key}.pdf", "findings": findings.get(key, []), "engine_data": dict(engine)}
+                 for key in ("D-1", "D-2")]
+    return {"documents": documents, "model_executions": ALL,
+            "run_manifest": _result(ALL)["run_manifest"]}
+
+
+def test_overclaim_findings_are_counted_and_their_share_of_the_score_is_separated(tmp_path):
+    scorer, evaluator = _load("score_online"), _load("eval_testset")
+    ours = "OVR.MODEL_CONSENSUS"
+    result = _overclaim_run(tmp_path, {
+        "D-1": [_finding(ours, "납기 지연만으로 고의를 단정"), _finding(ours, "정답에 없는 다른 문장"),
+                _finding(ours, "윤년 날짜를 문제 삼음"), _finding("GEN.OTHER", "규칙이 낸 지적")],
+        "D-2": [_finding(ours, "대조 문서의 문장")]})
+    report = evaluator.score(result, tmp_path, db_available=True)
+    card = scorer.build_card("dev", result, report, testset=tmp_path)
+    over = card["overclaim"]
+    assert (over["findings"], over["matched_answer"], over["beyond_answer"], over["matched_trap"]) == (4, 1, 2, 1)
+    assert over["on_control_docs"] == 1 and over["single_votes"] == 4 and over["duplicates"] == 2
+    assert over["overall_with"] == report["overall"] > over["overall_without"]    # 그 지적을 빼면 점수가 내려간다
+    assert "정답과 맞음 1" in scorer.render(card) and "이 지적을 뺀 점수" in scorer.render(card)
+
+
+def test_a_run_without_the_review_has_no_overclaim_section(tmp_path):
+    scorer, evaluator = _load("score_online"), _load("eval_testset")
+    result = _overclaim_run(tmp_path, {}, review=False)
+    card = scorer.build_card("dev", result, evaluator.score(result, tmp_path, db_available=True), testset=tmp_path)
+    assert card["overclaim"] is None and "과장·단정" not in scorer.render(card)
+
+
+def test_the_workflow_runs_only_named_sets_and_turns_the_review_on_only_when_asked():
+    text = (ROOT / ".github" / "workflows" / "online-score.yml").read_text(encoding="utf-8")
+    assert "[only [a-z0-9_,]+\\]" in text and "SKIP=1" in text
+    assert text.count("if: env.SKIP != '1'") >= 6                 # 대상이 아닌 세트는 설치·채점을 하지 않는다
+    assert "case \"$mode\" in on|shadow)" in text                  # 그 밖의 값으로는 켜지지 않는다

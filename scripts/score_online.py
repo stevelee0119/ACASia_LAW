@@ -4,7 +4,10 @@
 경로(인용 대조, 모델 판정)의 성능을 보는 지표다. 오프라인·공식 DB 점수와 조건이 다르므로 증감으로 비교하지 않는다.
 
 - 모델 응답은 실행마다 달라질 수 있다. 하한 게이트가 아니라 추이 지표로만 쓴다(한 번의 차이를 개선·회귀로 적지 않는다).
-- 공식 DB 조회가 실패했거나 모델 공급자 셋 중 성공한 호출이 없는 곳이 있으면 점수를 내지 않는다(NOT_MEASURED).
+- 모델 공급자 셋 중 성공한 호출이 없는 곳이 있거나 공식 DB 조회 실패가 5%를 넘으면 점수를 내지 않는다(NOT_MEASURED).
+  실패가 그 이하이면 점수와 함께 실패 건수를 적는다(MEASURED_WITH_GAPS). 모델을 켜면 조회가 백 건을 넘어 한두 건의
+  일시 장애가 흔하므로, 공식 DB만 켠 채점(TK-278)처럼 한 건의 실패로 전체를 버리지 않는다.
+- 과장·단정 모델 판정(TK-281)을 켠 실행이면 그 지적의 수, 정답과 맞은 수, 정답 밖의 수, 그 지적을 뺀 점수를 함께 적는다.
 - 개발 세트만 놓친 항목을 보인다. 홀드아웃·은퇴 세트는 총점·오탐만 낸다(EVALUATION_GOVERNANCE_TWO_TIER 2-A).
 - 서면 내용·모델 응답은 출력하지 않는다. 모델 이름, 호출 수, 실패 수, 비용 합계만 적는다.
 사용: python scripts/score_online.py --set dev --out online.json
@@ -15,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from collections import defaultdict
@@ -24,8 +28,10 @@ from typing import Any, Dict, List, Optional
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.score_official_db import set_path, source_problem  # noqa: E402
+from scripts.score_official_db import SOURCE, set_path  # noqa: E402
 
+GAP_LIMIT = 0.05
+OVERCLAIM_RULE = "OVR.MODEL_CONSENSUS"
 REQUIRED = ("LV_LAW_GO_KR_OC", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
 PROVIDERS = ("openai", "anthropic", "gemini")
 
@@ -41,7 +47,7 @@ def missing_conditions() -> List[str]:
 def model_summary(executions: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """공급자별 호출 수·실패 수·모델 이름·비용. 프롬프트와 응답은 담지 않는다."""
     rows: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"calls": 0, "failed": 0, "reused": 0, "models": set(),
-                                                           "cost_usd": 0.0})
+                                                           "cost_usd": 0.0, "errors": defaultdict(int)})
     for item in executions or []:
         row = rows[str(item.get("provider") or "-")]
         row["calls"] += 1
@@ -50,8 +56,71 @@ def model_summary(executions: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]
         if item.get("model"):
             row["models"].add(str(item["model"]))
         row["cost_usd"] += float(item.get("cost_usd") or 0.0)
-    return {name: {**row, "models": sorted(row["models"]), "cost_usd": round(row["cost_usd"], 4)}
+        if not item.get("ok"):
+            row["errors"][error_code(item.get("error"))] += 1
+    return {name: {**row, "models": sorted(row["models"]), "cost_usd": round(row["cost_usd"], 4),
+                   "errors": dict(sorted(row["errors"].items()))}
             for name, row in sorted(rows.items())}
+
+
+def error_code(error: Any) -> str:
+    """실패 사유에서 부호만 남긴다(대문자 부호나 HTTP 상태). 문장은 서면 내용이 섞일 수 있어 싣지 않는다."""
+    text = str(error or "")
+    found = re.search(r"\b[A-Z][A-Z0-9_]{4,40}\b", text) or re.search(r"\bHTTP \d{3}\b|\b[1-5]\d{2}\b", text)
+    return found.group(0) if found else "OTHER"
+
+
+def lookup_summary(result: Dict[str, Any]) -> Dict[str, Any]:
+    """공식 DB 조회 수와 실패 수(상태 이름별)."""
+    manifest = result.get("run_manifest") or {}
+    lookup = ((manifest.get("source_lookup_summary") or {}).get("adapters") or {}).get(SOURCE) or {}
+    failed = {k: v for k, v in (lookup.get("by_status") or {}).items() if k != "READY" and v}
+    return {"requests": int(lookup.get("requests") or 0), "failed": sum(failed.values()), "by_status": failed}
+
+
+def lookup_problem(lookup: Dict[str, Any]) -> Optional[str]:
+    if not lookup["requests"]:
+        return "공식 DB 조회 기록이 없다"
+    if lookup["failed"] > lookup["requests"] * GAP_LIMIT:
+        return f"공식 DB 조회 {lookup['requests']}건 중 {lookup['failed']}건 실패({lookup['by_status']})"
+    return None
+
+
+def overclaim_summary(result: Dict[str, Any], report: Dict[str, Any], testset: Path) -> Optional[Dict[str, Any]]:
+    """과장·단정 모델 판정을 돌린 실행이면 그 지적을 센다. 같은 실행에서 그 지적만 빼고 다시 채점해 기여를 가른다."""
+    from scripts import eval_testset
+
+    reviews = [(d.get("engine_data") or {}).get("overclaim_review") for d in result.get("documents") or []]
+    reviews = [r for r in reviews if isinstance(r, dict)]
+    if not reviews:
+        return None
+    gt = json.loads((testset / "ground_truth.json").read_text(encoding="utf-8"))["documents"]
+    spec = json.loads((testset / "match_spec.json").read_text(encoding="utf-8"))["tokens"]
+    is_ours = lambda f: (f.get("confidence_features") or {}).get("rule_id") == OVERCLAIM_RULE  # noqa: E731
+    counts = {"findings": 0, "on_control_docs": 0, "matched_answer": 0, "matched_trap": 0, "beyond_answer": 0}
+    for document in result.get("documents") or []:
+        key = eval_testset.doc_key(document.get("filename") or document.get("document_id"))
+        meta = gt.get(key)
+        for finding in [f for f in document.get("findings") or [] if is_ours(f)]:
+            counts["findings"] += 1
+            if meta is None:
+                continue
+            counts["on_control_docs"] += str(meta.get("expected") or "").upper() == "PASS"
+            text = eval_testset.finding_text(finding)
+            hits = [meta["items"][i][0] for i, groups in enumerate(spec[key])
+                    if groups and eval_testset.matches(text, groups) == len(groups)
+                    and eval_testset.type_allowed(meta["items"][i][0], finding)]
+            counts["matched_answer" if any(kind != "FP-TRAP" for kind in hits) else
+                   "matched_trap" if hits else "beyond_answer"] += 1
+    stripped = json.loads(json.dumps(result, ensure_ascii=False, default=str))
+    for document in stripped.get("documents") or []:
+        document["findings"] = [f for f in document.get("findings") or [] if not is_ours(f)]
+    without = eval_testset.score(stripped, testset, db_available=True)
+    return {**counts, "mode": reviews[0].get("mode"), "documents_reviewed": sum(r.get("status") == "REVIEWED" for r in reviews),
+            "documents": len(reviews), "sentences": sum(int(r.get("sentences") or 0) for r in reviews),
+            "single_votes": sum(int(r.get("single_votes") or 0) for r in reviews),
+            "duplicates": sum(int(r.get("duplicates") or 0) for r in reviews),
+            "overall_without": without["overall"], "overall_with": report["overall"]}
 
 
 def model_problem(models: Dict[str, Dict[str, Any]]) -> Optional[str]:
@@ -61,13 +130,20 @@ def model_problem(models: Dict[str, Dict[str, Any]]) -> Optional[str]:
 
 
 def build_card(name: str, result: Dict[str, Any], report: Dict[str, Any], *, seconds: float = 0.0,
-               product_ref: str = "") -> Dict[str, Any]:
+               product_ref: str = "", testset: Optional[Path] = None) -> Dict[str, Any]:
     models = model_summary(result.get("model_executions") or [])
+    lookup = lookup_summary(result)
     card: Dict[str, Any] = {"set": name, "condition": "공식 DB 켬, AI 모델 3종 켬", "status": "MEASURED", "reason": None,
-                            "product_ref": product_ref, "overall": None, "models": models, "seconds": round(seconds)}
-    problem = source_problem(result) or model_problem(models)
+                            "product_ref": product_ref, "overall": None, "models": models, "lookup": lookup,
+                            "seconds": round(seconds)}
+    problem = lookup_problem(lookup) or model_problem(models)
     if problem:
         return {**card, "status": "NOT_MEASURED", "reason": problem}
+    if lookup["failed"]:
+        card["status"] = "MEASURED_WITH_GAPS"
+        card["reason"] = f"공식 DB 조회 {lookup['requests']}건 중 {lookup['failed']}건 실패(그 인용은 확인하지 못한 채 채점됨)"
+    if testset is not None:
+        card["overclaim"] = overclaim_summary(result, report, testset)
     card.update(overall=report["overall"], defect_items=report["defect_items"],
                 false_positives=report["false_positives_total"], a_grade_fp=report["a_grade_false_positives"])
     if name == "dev":
@@ -77,14 +153,25 @@ def build_card(name: str, result: Dict[str, Any], report: Dict[str, Any], *, sec
 
 
 def render(card: Dict[str, Any]) -> str:
-    calls = ", ".join(f"{name} {row['calls']}회(실패 {row['failed']}) {'/'.join(row['models'])}"
+    def failures(row: Dict[str, Any]) -> str:
+        codes = ", ".join(f"{code} {n}" for code, n in (row.get("errors") or {}).items())
+        return f"실패 {row['failed']}" + (f": {codes}" if codes else "")
+
+    calls = ", ".join(f"{name} {row['calls']}회({failures(row)}) {'/'.join(row['models'])}"
                       for name, row in card["models"].items()) or "모델 호출 없음"
     cost = round(sum(row["cost_usd"] for row in card["models"].values()), 2)
     tail = f"  - 모델: {calls}\n  - 보고된 비용 합계 ${cost}, {card['seconds']}초, 제품 {card['product_ref'] or '현재 커밋'}"
-    if card["status"] != "MEASURED":
+    if card["status"] == "NOT_MEASURED":
         return f"{card['set']}: {card['status']} — {card['reason']}\n{tail}"
     lines = [f"{card['set']}: {card['overall']} (결함 {card['defect_items']}건, 확인 오탐 {card['false_positives']}, "
-             f"A등급 오탐 {card['a_grade_fp']})", tail]
+             f"A등급 오탐 {card['a_grade_fp']})" + (f" — {card['status']}: {card['reason']}" if card["reason"] else ""), tail]
+    over = card.get("overclaim")
+    if over:
+        lines.append(f"  - 과장·단정 모델 판정({over['mode']}): 검토 문서 {over['documents_reviewed']}/{over['documents']}, "
+                     f"문장 {over['sentences']}개, 지적 {over['findings']}건(정답과 맞음 {over['matched_answer']}, "
+                     f"정답 밖 {over['beyond_answer']}, 함정 {over['matched_trap']}, 대조 문서 {over['on_control_docs']}), "
+                     f"한 곳만 짚어 버린 것 {over['single_votes']}, 규칙과 겹쳐 뺀 것 {over['duplicates']}, "
+                     f"이 지적을 뺀 점수 {over['overall_without']}")
     lines += [f"  - 놓침 {m['doc']} {m['type']} {m['credit']}: {m['target'][:60]}" for m in card.get("missed", [])]
     return "\n".join(lines)
 
@@ -112,7 +199,8 @@ def main() -> int:
     except Exception as exc:  # 공개 로그에 서면 내용이 섞이지 않게 종류만 적는다
         print(f"{args.set}: NOT_MEASURED — 실행 오류({type(exc).__name__})")
         return 0
-    card = build_card(args.set, result, report, seconds=time.monotonic() - started, product_ref=args.product_ref)
+    card = build_card(args.set, result, report, seconds=time.monotonic() - started, product_ref=args.product_ref,
+                      testset=testset)
     if args.out:
         args.out.write_text(json.dumps(card, ensure_ascii=False, indent=1), encoding="utf-8")
     print(render(card))
