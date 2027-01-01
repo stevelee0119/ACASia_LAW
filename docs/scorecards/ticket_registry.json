@@ -1277,22 +1277,28 @@
       "note": "문제없는 인용의 빨간 '검토 완료' 배지, '불일치'의 초록 배지. #522. 0.35.1 운영 배포(322a8fc)."
     },
     "TK-277": {
+      "status": "deployed",
+      "priority": "P2",
+      "kind": "feature",
+      "note": "제출 서면에 남은 AI 답변·작성 지시 문구 보강과 각괄호 오탐 수정. #523. 0.36.0 운영 배포(ba0f867)."
+    },
+    "TK-278": {
+      "status": "deployed",
+      "priority": "P2",
+      "kind": "evaluation",
+      "note": "공식 DB만 켠 정기 채점. 오프라인 점수와 합산하지 않는다. #523. 0.36.0 운영 배포(ba0f867)."
+    },
+    "TK-279": {
+      "status": "deployed",
+      "priority": "P3",
+      "kind": "evaluation",
+      "note": "채점기의 보이지 않는 글자 처리 정정. 성능 향상이 아니다. #523. 0.36.0 운영 배포(ba0f867)."
+    },
+    "TK-280": {
       "status": "in_review",
       "priority": "P2",
       "kind": "feature",
-      "note": "제출 서면에 남은 AI 답변·작성 지시 문구 보강과 각괄호 오탐 수정."
-    },
-    "TK-278": {
-      "status": "in_review",
-      "priority": "P2",
-      "kind": "evaluation",
-      "note": "공식 DB만 켠 정기 채점. 오프라인 점수와 합산하지 않는다."
-    },
-    "TK-279": {
-      "status": "in_review",
-      "priority": "P3",
-      "kind": "evaluation",
-      "note": "채점기의 보이지 않는 글자 처리 정정. 성능 향상이 아니다."
+      "note": "본문이 든 값과 인용한 증거 원문 값의 옮겨 적기 차이 대조. 전혀 다른 값은 범위 밖(규칙으로 가를 수 없음)."
     }
   },
   "updated_on": "2027-01-01"

@@ -1178,5 +1178,35 @@
   "decided_by": "Claude Code 평가 세션",
   "decided_at": "2027-01-01",
   "from": "0.35.1"
+ },
+ {
+  "version": "0.37.0",
+  "level": "minor",
+  "basis": [
+   "added"
+  ],
+  "measured_commit": "0a9a200",
+  "conditions": {
+   "network": false,
+   "os": "Linux",
+   "python": "3.11",
+   "tesseract": "5.3.4 (kor·eng)",
+   "baseline_commit": "ba0f86769caf3a5cb4f06c19fdc9ba773018d1c4",
+   "scoring": "scripts/scorecard.py·regression_gate.py·retired_compare.py를 0.36.0 운영본과 후보에 같은 환경에서 적용"
+  },
+  "evidence": {
+   "M1": "dev 89.7, holdout 87.5: 0.36.0과 같음. 확인 오탐·A등급 오탐 0, 인젝션 방어 유지, 항목 회귀 0.",
+   "M2": "봉인 세트 NOT_MEASURED.",
+   "M3": "은퇴 5세트 58.7/61.6/67.2/63.2/58.0(평균 61.74): 0.36.0과 같음, 후퇴 0. 이 세트에는 새 탐지 유형의 채점 항목이 거의 없다.",
+   "M4": "added TK-280(본문이 든 값과 인용한 증거 원문 값의 옮겨 적기 차이). 규칙을 모르는 작성자가 지은 미열람 합성 사례 110건에서 탐지 20/40, 틀린 지적 2/70. 꼴 조합 점검표 7,400칸 통과.",
+   "CI": "전체 시험은 이 판정을 올린 PR의 CI로 확인한다(병합 조건). 기존 시험은 고치지 않았다.",
+   "open_p1_regression": 0,
+   "unmeasured": "유료 모델을 호출한 판정, 봉인 세트, 실제 의뢰 서면, 공식 DB를 켠 채점(주간 작업에서 잰다).",
+   "record": "docs/scorecards/release_0370_20270101.md"
+  },
+  "rer": 0.0,
+  "decided_by": "Claude Code 평가 세션",
+  "decided_at": "2027-01-01",
+  "from": "0.36.0"
  }
 ]
