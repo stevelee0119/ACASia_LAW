@@ -276,8 +276,8 @@ def test_time_table_tab_order_chronology_and_responsive(timeline_browser_page) -
     dates = [rows.nth(i).locator(".timeline-date-text").inner_text().strip() for i in range(3)]
     assert dates == ["26.9.30.(수)", "26.10.5.(월)", "26.10.15.(목)"]
 
-    ev0 = rows.nth(0).locator("td").nth(2).inner_text().strip()
-    ev1 = rows.nth(1).locator("td").nth(2).inner_text().strip()
+    ev0 = rows.nth(0).locator("td").nth(2).locator(".timeline-evidence").inner_text().strip()
+    ev1 = rows.nth(1).locator("td").nth(2).locator(".timeline-evidence").inner_text().strip()
     ev2_badge = rows.nth(2).locator("td").nth(2).locator(".badge.evidence-missing")
     assert ev0 == "증제1호 26. 9. 30.자 차용증"
     assert ev1 == "갑 제2호증 통장사본"
