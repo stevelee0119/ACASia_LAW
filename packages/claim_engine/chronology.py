@@ -12,9 +12,11 @@ import re
 import unicodedata
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 
+from packages.common.section_path import SectionPath
 from packages.common.textutil import sentences
 
 from .event_time import AMBIGUOUS, PERIOD, TimeMention, find_times, period_at
+from .fact_summary import is_plain_past_statement, states_no_fact, summarize_cell, summarize_fact
 
 DATE_RE = re.compile(
     r"(?P<y>(?:19|20)\d{2})\s*[.\-년]\s*(?P<m>\d{1,2})\s*[.\-월]\s*(?P<d>\d{1,2})\s*[일]?"
@@ -35,6 +37,9 @@ _CLAUSE_BREAK_RE = re.compile(r"(?:[고며나만데]\s*,|[;；])\s*")
 _ASIDE_RE = re.compile(r"(?<=[.다]\))\s+(?=\S)")
 _HANGUL_RE = re.compile(r"[가-힣]")
 
+# 생년월일은 사건이 아니고 개인정보다.
+_BIRTH_BEFORE_RE = re.compile(r"(?:생년월일|출생일?|생일)\s*[:：]?\s*$")
+
 CARRY_LIMIT = 20          # 날짜를 이어받을 수 있는 최대 문장 수
 
 AuthorityTest = Callable[[str, int, int], bool]
@@ -54,9 +59,11 @@ class Entry:
     date_precision: str = "DAY"
     date_end: Optional[date] = None
     source_kind: str = "PROSE"
+    summary: str = ""
+    section: str = ""
 
     def event_fields(self) -> dict:
-        out = {"date_basis": self.basis, "date_precision": self.date_precision, "source_kind": self.source_kind,
+        out = {"summary": self.summary[:300], "section": self.section, "date_basis": self.basis, "date_precision": self.date_precision, "source_kind": self.source_kind,
                "date_end": self.date_end.isoformat() if self.date_end else None}
         if self.time is not None:
             out.update(time_text=self.time.label, time_minutes=self.time.minutes, time_precision=self.time.precision)
@@ -84,6 +91,7 @@ class DateContext:
         self._last_year: Optional[int] = None
         self._narrative: Optional[date] = None
         self._age = 0
+        self.section = SectionPath()
         for text in texts:
             for match in DATE_RE.finditer(text):
                 if not is_authority(text, match.start(), match.end()):
@@ -231,7 +239,8 @@ def _anchors(sentence: str, context: DateContext, is_authority: AuthorityTest) -
     for match in DATE_RE.finditer(sentence):
         covered.append(match.span())
         value = _safe_date(int(match["y"]), int(match["m"]), int(match["d"]))
-        if value and not is_authority(sentence, match.start(), match.end()):
+        if (value and not is_authority(sentence, match.start(), match.end())
+                and not _BIRTH_BEFORE_RE.search(sentence[:match.start()])):
             tokens.append((match.start(), "full", (match, value)))
     for match in MONTH_DAY_RE.finditer(sentence):
         if inside[match.start()] or any(s <= match.start() < e for s, e in covered):
@@ -304,14 +313,26 @@ def prose_entries(sentence: str, start: int, context: DateContext, is_authority:
     if is_evaluation(sentence):
         return []
     past = _past_predicate(sentence)
-    # 연월일을 모두 적은 날짜는 그대로 줄이 된다. 보충·이어받은 날짜는 시각이 있고 과거 서술일 때만 줄이 된다.
-    kept = [a for a in anchors if a.explicit or (past and any(t.precision != PERIOD or a.basis == "YEAR_INFERRED"
-                                                              for t in a.times))]
+    guessed = [a for a in anchors if a.basis == "YEAR_INFERRED"]
+
+    def states_fact(anchor: _Anchor) -> bool:
+        """연월일을 모두 적었으면 줄이 된다. 보충·이어받은 날짜는 그날 한 일을 과거형으로 적었을 때만 줄이 된다."""
+        if states_no_fact(sentence, anchor.start + len(anchor.raw)):
+            return False
+        if anchor.explicit:
+            return True
+        if any(t.precision != PERIOD or anchor.basis == "YEAR_INFERRED" for t in anchor.times):
+            return past
+        return (anchor.basis == "YEAR_INFERRED" and len(guessed) == 1
+                and is_plain_past_statement(sentence, anchor.start + len(anchor.raw)))
+
+    kept = [a for a in anchors if states_fact(a)]
     items = [(a, t) for a in kept for t in (a.times or [None])]
     if not items:
         return []
     if sum(1 for _, t in items if t is not None) < 2:
-        return [Entry(a.date, sentence, start, start + len(sentence), a.raw, a.basis, t) for a, t in items]
+        return [Entry(a.date, sentence, start, start + len(sentence), a.raw, a.basis, t, section=str(context.section),
+                      summary=summarize_fact(sentence, a.raw, t.label if t else "")) for a, t in items]
 
     def begin(item) -> int:
         anchor, clock = item
@@ -340,8 +361,10 @@ def prose_entries(sentence: str, start: int, context: DateContext, is_authority:
         for anchor, clock in group:
             by_anchor.setdefault(id(anchor), (anchor, []))[1].extend([clock] if clock else [])
         for anchor, times in by_anchor.values():
+            clock = _merge_times(times)
             entries.append(Entry(anchor.date, clause, clause_start, clause_start + len(clause), anchor.raw,
-                                 anchor.basis, _merge_times(times)))
+                                 anchor.basis, clock, section=str(context.section),
+                                 summary=summarize_fact(clause, anchor.raw, clock.label if clock else "")))
     return entries
 
 
@@ -445,8 +468,12 @@ def _cell_statements(text: str) -> List[Tuple[Optional[TimeMention], str]]:
     return out
 
 
-def table_entries(text: str, rows: object, context: DateContext) -> List[Entry]:
-    """연표·통화표의 행을 사실 줄로 바꾼다. 증거 목록·금액 장부·쟁점표는 대상이 아니다."""
+def table_entries(text: str, rows: object, context: DateContext, section: Optional[str] = None) -> List[Entry]:
+    """연표·통화표의 행을 사실 줄로 바꾼다. 증거 목록·금액 장부·쟁점표는 대상이 아니다.
+
+    section은 파서가 적어 둔 표의 원래 위치다. 없으면 읽고 있는 위치를 쓴다.
+    """
+    where = str(context.section) if section is None else section
     if not isinstance(rows, list) or len(rows) < 2:
         return []
     table = [[" ".join(str(c or "").split()) for c in row] for row in rows if isinstance(row, (list, tuple))]
@@ -480,8 +507,10 @@ def table_entries(text: str, rows: object, context: DateContext) -> List[Entry]:
         start, end = spans[index] if spans else (0, len(text))
         for moment, statement in statements:
             body = statement.strip().rstrip(".")
-            entries.append(Entry(value, f"{label} — {body}" if label else body, start, end, raw, basis, moment,
-                                 precision, finish, "TABLE"))
+            short = summarize_cell(body, moment.label if moment else "")
+            head = f"{label} — " if label else ""
+            entries.append(Entry(value, head + body, start, end, raw, basis, moment, precision, finish, "TABLE",
+                                 head + short, where))
     return entries
 
 

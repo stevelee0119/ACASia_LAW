@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 from datetime import date
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
-from packages.claim_engine.contradiction import analyze_timeline, build_timeline
+from packages.claim_engine.contradiction import analyze_timeline, build_timeline, cross_document_contradictions
 from packages.claim_engine.event_time import find_times
 from packages.claim_engine.extractor import extract_events
 from packages.common.schemas import Block, Event, NormalizedDocument, Page
@@ -136,7 +137,7 @@ def test_parenthetical_date_does_not_take_over_following_time():
     )
     timed = [r for r in rows if r["formatted_time"] == "15:18경"]
     assert [r["date"] for r in timed] == ["2024-03-05"]
-    assert timed[0]["formatted_content"].startswith("같은 날 오후 3시 18분경")
+    assert timed[0]["description"].startswith("같은 날 오후 3시 18분경")
     assert [r["formatted_time"] for r in rows if r["date"] == "2025-07-22"] == [""]
 
 
@@ -146,8 +147,8 @@ def test_several_times_in_one_sentence_become_separate_rows():
         "오전 9시 53분경 갑 과장과 을 소장이 통화하였고, 오전 11시 45분경에는 본사 일반전화로 병 이사에게 전화가 걸려 왔다.",
     )
     assert _stamps(rows) == [("2024-03-05", "오전"), ("2024-03-05", "09:53경"), ("2024-03-05", "11:45경")]
-    assert "병 이사" not in rows[1]["formatted_content"]
-    assert rows[2]["formatted_content"].startswith("오전 11시 45분경에는")
+    assert "병 이사" not in rows[1]["description"]
+    assert rows[2]["description"].startswith("오전 11시 45분경에는")
 
 
 def test_partial_date_with_time_gets_year_from_context():
@@ -179,7 +180,7 @@ def test_headings_and_contents_merged_into_one_block_are_not_facts():
         "2024년 3월 5일 오전 8시경, 원고는 작업을 개시하였다.",
     ))
     assert _stamps(rows) == [("2024-03-05", "08:00경")]
-    assert rows[0]["formatted_content"].rstrip(".") == "2024년 3월 5일 오전 8시경, 원고는 작업을 개시하였다"
+    assert rows[0]["description"].rstrip(".") == "2024년 3월 5일 오전 8시경, 원고는 작업을 개시하였다"
 
 
 def test_paragraph_boundaries_survive_character_normalization():
@@ -269,8 +270,8 @@ def test_chronology_row_is_split_by_times_inside_the_cell():
     ])
     assert _stamps(rows) == [("2024-03-05", "09:10경"), ("2024-03-05", "23:00경"), ("2024-03-06", ""),
                              ("2024-04-01", ""), ("2024-05-02", "")]
-    assert rows[0]["formatted_content"] == "창고 — 오전 9시 10분경 보호구 없이 작업 중 화재 발생"
-    assert rows[1]["formatted_content"] == "창고 — 밤 11시경 진화 종료"
+    assert rows[0]["description"] == "창고 — 오전 9시 10분경 보호구 없이 작업 중 화재 발생"
+    assert rows[1]["description"] == "창고 — 밤 11시경 진화 종료"
     assert rows[3]["formatted_date"] == "24.4." and rows[3]["date_precision"] == "MONTH"
     assert rows[4]["formatted_date"] == "24.5.2.(목)~5.9.(목)"
 
@@ -334,13 +335,185 @@ def test_day_level_fact_is_merged_only_between_chronology_table_and_prose():
     assert len(build_timeline([_call("one", **prose), _call("other", block_id="c", **prose)])) == 2
 
 
-def test_inferred_dates_never_feed_contradiction_findings():
+def _order_findings(contract_date, payment_date, **payment):
     shared = dict(project_id="P", transaction_id="T1", document_id="d1", stance="ASSERTED")
-    contract = Event(event_id="1", date=date(2024, 3, 5), description="계약", event_kind="CONTRACT", **shared)
-    payment = Event(event_id="2", date=date(2024, 3, 1), description="지급", event_kind="PAYMENT", **shared)
-    assert len(analyze_timeline([contract, payment])) == 1
-    payment.date_basis = "YEAR_INFERRED"
-    assert analyze_timeline([contract, payment]) == []
+    return analyze_timeline([
+        Event(event_id="1", date=contract_date, description="계약", event_kind="CONTRACT", raw_date_text="", **shared),
+        Event(event_id="2", date=payment_date, description="지급", event_kind="PAYMENT", **{**shared, **payment})])
+
+
+def test_year_supplied_from_context_is_checked_and_reported_as_a_year_question():
+    """보충한 연도를 한 해 바꾸면 순서가 맞는다 → 날짜 모순보다 연도 보충이 틀렸을 가능성을 먼저 알린다."""
+    [finding] = _order_findings(date(2024, 11, 5), date(2024, 1, 10), date_basis="YEAR_INFERRED", raw_date_text="1월 10일")
+    assert finding.severity.value == "LOW"
+    assert "1월 10일" in finding.detail and "2025년" in finding.detail
+    assert finding.confidence_features["inferred_year"] == "YEAR_LIKELY_WRONG"
+
+
+def test_contradiction_that_no_year_can_explain_is_reported_as_a_date_conflict():
+    [finding] = _order_findings(date(2026, 3, 5), date(2024, 3, 1), date_basis="YEAR_INFERRED", raw_date_text="3월 1일")
+    assert finding.severity.value == "MEDIUM"
+    assert finding.confidence_features["inferred_year"] == "DATE_CONFLICT"
+
+
+def test_explicit_dates_are_judged_as_before_and_table_rows_are_not():
+    [finding] = _order_findings(date(2024, 3, 5), date(2024, 3, 1))
+    assert finding.severity.value == "MEDIUM" and "inferred_year" not in finding.confidence_features
+    assert _order_findings(date(2024, 3, 5), date(2024, 3, 1), source_kind="TABLE") == []
+
+
+def test_documents_differing_only_in_a_supplied_year_do_not_conflict():
+    shared = dict(project_id="P", transaction_id="T1", stance="ASSERTED", event_kind="CONTRACT", description="계약")
+    first = Event(event_id="1", document_id="d1", date=date(2024, 3, 5), **shared)
+    second = Event(event_id="2", document_id="d2", date=date(2025, 3, 5), date_basis="YEAR_INFERRED", **shared)
+    assert cross_document_contradictions({"d1": [first], "d2": [second]}) == []
+    second.date = date(2025, 3, 6)
+    assert len(cross_document_contradictions({"d1": [first], "d2": [second]})) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "피고는 3월 7일 예정된 창고 점검 계획을 승인하였다.",
+    "이를 긍정하는 견해는 3월 7일 연락이 집중된 점을 중시한다.",
+    "법원은 3월 6일부터 3월 7일까지 지시가 있었다고 보기 어렵다고 판단하였다.",
+])
+def test_date_without_year_that_is_not_the_day_of_the_act_is_left_out(text):
+    assert _stamps(_rows("원고는 2024. 3. 5. 창고를 점검하였다.", text)) == [("2024-03-05", "")]
+
+
+def test_dated_fact_without_year_or_time_is_kept():
+    rows = _rows("원고는 2024. 3. 5. 창고를 점검하였다. 피고는 3월 7일 창고 열쇠를 반환하였다.")
+    assert _stamps(rows) == [("2024-03-05", ""), ("2024-03-07", "")]
+
+
+# ---------------------------------------------------------------- 핵심 사실 요약
+@pytest.mark.parametrize("text, summary", [
+    ("그럼에도 피고 회사는 2024년 3월 5일 창고 점검 계획을 취소하였다.", "피고 회사는 창고 점검 계획 취소"),
+    ("이에 2024년 3월 5일 오전 9시 53분경 갑 과장은 을 소장에게 작업 중지를 요청하였다.", "갑 과장은 을 소장에게 작업 중지 요청"),
+    ("원고는 피고에게 2024. 3. 5. 계약금 1억 원을 지급하였다.", "원고는 피고에게 계약금 1억 원 지급"),
+    ("병 주임은 즉시 병원으로 이송되었으나, 다음 날인 2024년 3월 6일 오전 2시 13분경 사망 진단을 받았다.",
+     "병 주임은 사망 진단을 받음"),
+    ("갑 과장은 을 소장에게서 보류 방침을 들은 상태에서(지시였는지는 재판에서 다투어졌다), 자료가 훼손될 우려가 크다고 판단하여 "
+     "2024년 3월 5일 오전 10시 30분경 소방서에 점검 기록을 제출하였다.", "갑 과장은 소방서에 점검 기록 제출 (다툼 있음)"),
+    ("피고는 2024. 3. 5. 열쇠를 반환하지 않았다.", "피고는 열쇠를 반환하지 않음"),
+    ("피고는 2024. 3. 5. 창고 사용 승낙을 거절하였고, 원고는 이를 다투었다.", "피고는 창고 사용 승낙 거절"),
+    ("검사는 갑 과장이 2024년 3월 5일 점검 기록을 폐기하였다는 증거인멸 혐의로 2024년 6월 1일 그를 기소하였다.",
+     "갑 과장이 점검 기록 폐기 (증거인멸 혐의)"),
+    ("2024년 3월 5일 창고에서 발생한 화재 사고는 안전 관리 문제를 드러냈다.", "창고에서 발생한 화재 사고"),
+    ("원고는 2024. 3. 5.부터 창고를 점유하였다.", "원고는 이날부터 창고 점유"),
+    ("2024. 3. 5. 창고 점검 실시", "창고 점검 실시"),
+    ("회사는 2024년 3월 5일경부터는 창고 경비를 늘렸다.", "회사는 이날부터 창고 경비를 늘림"),
+    ("2024년 3월 5일 오전, 갑 과장은 보류 방침을 들은 상태에서 자료가 훼손될 우려가 크다고 판단하여 오전 10시 30분경부터 소방서에 "
+     "기록을 제출하였다.", "갑 과장은 소방서에 기록 제출"),
+    ("2024년 3월 5일 을 소장은 점검 준비를 위한 회의를 소집하였다.", "을 소장은 점검 준비를 위한 회의 소집"),
+    ("이후 검사가 갑 과장을 기소하였고, 2024년 3월 5일 1심이 벌금형을 선고하였다.", "1심이 벌금형 선고"),
+    ("소방서가 2024년 3월 5일 창고에서 가져간 점검 기록은 본사에 전달되었다.", "소방서가 창고에서 가져간 점검 기록"),
+    ("소방서는 감식에 한 달이 걸렸고, 2024년 3월 5일에야 김재은 과장을 불러 조사하였다.", "소방서는 김재은 과장을 불러 조사"),
+    ("결과적으로 2024년 3월 5일 밤을 기점으로 본사는 화재 사실을 인지하였다.", "2024년 3월 5일 밤을 기점으로 본사는 화재 사실 인지"),
+    ("원고는 2024. 3. 5. 창고 사용을 중단하였습니다.", "원고는 창고 사용 중단"),
+    ("피고는 2024. 3. 5. 대금을 받았습니다.", "피고는 대금을 받음"),
+    ("최초 신청 2024. 3. 5.에 대한 거부 처분은 위법하여 취소되었습니다.", "최초 신청 2024. 3. 5.에 대한 거부 처분은 위법하여 취소"),
+    ("점검 기록에는 2024. 3. 5.에 실시한 기능 점검이 별도로 남아 있습니다.", "점검 기록에는 실시한 기능 점검이 별도로 남아 있음"),
+    ("1. 피고가 2024. 3. 5. 원고에 대하여 한 영업정지 1개월 처분을 취소한다.", "피고가 원고에 대하여 한 영업정지 1개월 처분"),
+    ("원고는 2024. 3. 5. 창고장으로 임명되어 현재 근무 중인 과장입니다.", "원고는 창고장으로 임명되어 현재 근무 중인 과장임"),
+    ("원고는 통지를 2024. 3. 5. 송달받고 2024. 4. 1. 소를 제기하였습니다.", "원고는 통지를 송달받음"),
+    ("회사는 2024. 3. 5. 인사위원회의 의결을 거쳐 2024. 4. 1. 갑 과장을 해고하였다.", "회사는 인사위원회의 의결"),
+    ("회사는 2024. 3. 5. 갑 과장이 2024. 1. 2. 기록을 폐기하였다는 이유로 취업규칙을 적용하여 해고 처분을 하였다.",
+     "갑 과장이 기록 폐기 (사유로 기재)"),
+    ("원고는 법이 정한 기간(30일) 내인 2024. 3. 5. 이의를 신청하였다.", "원고는 이의 신청"),
+    ('공소사실의 요지는 "피고인이 2024년 3월 5일 19:30경 창고에서 기록을 폐기하였다"는 것입니다.', "피고인이 창고에서 기록 폐기 (공소사실)"),
+    ("첫 공판은 2024년 3월 5일로 지정되어 있다.", "첫 공판은 이날로 지정되어 있음"),
+])
+def test_content_is_a_short_statement_of_the_fact(text, summary):
+    row = _rows(text)[0]
+    assert row["formatted_content"] == summary
+    assert row["description"].rstrip(".") in text          # 원문은 그대로 남긴다
+
+
+def test_outer_act_and_its_stated_ground_keep_their_own_dates():
+    rows = _rows("회사는 2024. 3. 5. 갑 과장이 2024. 1. 2. 기록을 폐기하였다는 이유로 취업규칙을 적용하여 해고 처분을 하였다.")
+    assert [(r["date"], r["formatted_content"]) for r in rows] == [
+        ("2024-01-02", "갑 과장이 기록 폐기 (사유로 기재)"), ("2024-03-05", "회사는 취업규칙을 적용하여 해고 처분을 함")]
+
+
+def test_inner_act_never_takes_the_outer_subject_when_the_sentence_is_cut():
+    rows = _rows("회사는 2024. 3. 5. 갑 과장이 2024. 1. 2.경 창고 운영비 명목의 예산 350만 원을")
+    inner = next(r for r in rows if r["date"] == "2024-01-02")["formatted_content"]
+    assert "갑 과장이" in inner
+
+
+def test_cut_sentence_is_shown_as_written():
+    text = "원고는 계약 당시의 옛 규정을 원용하고 있으나, 2024년 3월 5일 기획부령"
+    assert _rows(text)[0]["formatted_content"] == text
+
+
+def test_date_in_parentheses_keeps_its_own_label():
+    rows = _rows("원고는 2024년 3월 5일 피고와 납품 계약(대금: 1억 원, 납기일: 2024년 12월 31일)을 체결하였다.")
+    due = next(r for r in rows if r["date"] == "2024-12-31")["formatted_content"]
+    assert due.startswith("납기일 — ") and "납품 계약" in due
+
+
+def test_outer_act_after_a_closed_ground_keeps_the_outer_subject():
+    rows = _rows("회사는, 갑 과장이 2024. 1. 2. 기록을 폐기하였다는 이유로 규칙에 어긋난다고 보아, 2024. 3. 5. 갑 과장을 해고하였다.")
+    assert rows[-1]["formatted_content"] == "회사는 갑 과장 해고"
+
+
+def test_birth_date_is_not_an_event():
+    assert _rows("원고 갑 과장 (생년월일: 1980. 3. 5.)은 창고에서 근무하였다.") == []
+
+
+@pytest.mark.parametrize("text", [
+    "피고는 2024. 3. 5. 대금을 지급하지 못하였다.",
+    "피고는 2024. 3. 5. 사고 사실을 부인하였다.",
+    "원고는 2024. 3. 5. 해지를 통보한 사실이 없다.",
+])
+def test_summary_never_drops_negation_or_denial(text):
+    assert re.search(r"못함|부인|없음", _rows(text)[0]["formatted_content"])
+
+
+@pytest.mark.parametrize("text", [
+    "본 준비서면은 2024년 3월 5일 창고에서 발생한 화재 사고의 사실관계와 법리를 정리하기 위하여 제출되었다.",
+    "주요 자료는 2024년 3월 5일 오전에 집중된 통화 내역입니다.",
+    "주요 자료 가운데 하나는 2024년 3월 5일 오전에 집중된 통화 내역이다.",
+    "따라서 2024년 3월 5일에 집중된 연쇄 통화가 공모 여부를 가르는 기준이 된다.",
+])
+def test_sentences_about_the_brief_itself_are_not_facts(text):
+    assert _rows(text) == []
+
+
+def test_table_rows_do_not_repeat_the_time_in_the_content():
+    rows = _rows([["일자", "장소", "핵심 사실"], ["2024. 3. 5.", "창고", "오전 9시 10분경 화재 경보 작동 및 직원 대피"],
+                  ["2024. 3. 6.", "본사", "낮 12시 50분~오후 본사와 창고의 통화"]])
+    assert [(r["formatted_time"], r["formatted_content"]) for r in rows] == [
+        ("09:10경", "창고 — 화재 경보 작동 및 직원 대피"), ("12:50", "본사 — 낮 12시 50분~오후 본사와 창고의 통화")]
+
+
+# ---------------------------------------------------------------- 위치
+def test_location_is_the_chapter_and_section_of_the_fact():
+    rows = _rows(("제1장. 사실관계", "제2절. 화재 발생", "2024년 3월 5일 화재 경보가 작동하였다.", "제3절. 사후 조치",
+                  "2024년 3월 6일 갑 과장은 창고를 폐쇄하였다.", "제2장. 법리", "2024년 3월 7일 을 소장은 사직하였다."))
+    assert [r["section"] for r in rows] == ["제1장 제2절", "제1장 제3절", "제2장"]
+
+
+def test_hwpx_table_keeps_the_section_where_it_was_written(tmp_path):
+    """한글 파일은 표를 본문 뒤에 모아 읽으므로, 파서가 표가 놓인 절을 따로 적어 둔다."""
+    import zipfile
+    from packages.document_engine import parse_document
+    ns = 'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"'
+    para = lambda t: f"<hp:p><hp:run><hp:t>{t}</hp:t></hp:run></hp:p>"
+    cell = lambda r, c, t: (f'<hp:tc><hp:subList>{para(t)}</hp:subList><hp:cellAddr colAddr="{c}" rowAddr="{r}"/>'
+                            '<hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>')
+    table = ('<hp:p><hp:run><hp:tbl rowCnt="2" colCnt="2">'
+             f'<hp:tr>{cell(0, 0, "일시")}{cell(0, 1, "핵심 사실")}</hp:tr>'
+             f'<hp:tr>{cell(1, 0, "2024. 3. 5. 09:53")}{cell(1, 1, "갑 과장과 을 소장의 첫 통화")}</hp:tr>'
+             "</hp:tbl></hp:run></hp:p>")
+    body = para("제1장. 사실관계") + para("제2절. 통화 내역") + table + para("제2장. 법리") + para("결론을 적는다.")
+    path = tmp_path / "a.hwpx"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("mimetype", "application/hwp+zip")
+        zf.writestr("Contents/section0.xml", f"<hs:sec {ns}>{body}</hs:sec>")
+    doc = parse_document(str(path), document_id="d", filename="a.hwpx", mime_type="application/hwp+zip", sha256="0" * 64)
+    [row] = build_timeline(extract_events(doc))
+    assert (row["formatted_time"], row["section"]) == ("09:53", "제1장 제2절")
 
 
 # ---------------------------------------------------------------- 화면
@@ -353,7 +526,7 @@ def timeline_page():
     from playwright.sync_api import sync_playwright
     from frontend_helpers import select_first_project
 
-    timeline = _rows("원고는 2024. 3. 6. 창고를 점검하였다(갑 제2호증). 같은 날 오후 3시 18분경 을 소장은 회의를 소집하였다.",
+    timeline = _rows("제1장. 사실관계", "원고는 2024. 3. 6. 창고를 점검하였다(갑 제2호증). 같은 날 오후 3시 18분경 을 소장은 회의를 소집하였다.",
                      "2024년 3월 5일 오전 9시 53분경 갑 과장과 을 소장이 통화하였다.", CALLS)
     for row in timeline:
         row["document_id"] = "d1"
@@ -404,17 +577,27 @@ def test_screen_shows_date_and_time_in_order_with_source_under_evidence(timeline
     assert stamps.index(("24.3.6.(수)", "")) < stamps.index(("24.3.6.(수)", "15:18경"))
     first = rows.nth(0).locator("td")
     assert "창고사건_준비서면.hwpx" not in first.nth(0).inner_text()
-    assert first.nth(2).locator(".timeline-source-link").inner_text() == "창고사건_준비서면.hwpx"   # 한글 파일에는 쪽 번호가 없다
+    assert first.nth(2).locator(".timeline-source-link").inner_text() == "창고사건_준비서면.hwpx 제1장"   # 한글 파일에는 쪽 번호가 없다
     assert first.nth(2).locator(".evidence-missing").count() == 1
+    shown = page.locator("#timelineTable").inner_text()
+    assert "기재 서면" not in shown and "문맥으로 보충" not in shown and "날짜 기준" not in shown
     exhibit = rows.nth(stamps.index(("24.3.6.(수)", "")))
     assert exhibit.locator(".timeline-evidence").inner_text() == "갑 제2호증"
     page.locator("#copyTimelineMarkdown").click()
     assert page.evaluate("window.__md").splitlines()[2].startswith("| 24.3.5.(화) 09:53 |")
 
 
-def test_screen_folds_restatements_and_fits_a_phone(timeline_page):
+def test_screen_shows_summary_with_the_original_one_click_away(timeline_page):
     page = timeline_page
-    fold = page.locator("#timelineRows .timeline-restated").first
+    row = page.locator("#timelineRows tr").filter(has_text="15:18경")
+    assert row.locator(".timeline-content").inner_text() == "을 소장은 회의 소집"
+    row.locator("summary").click()
+    assert "같은 날 오후 3시 18분경 을 소장은 회의를 소집하였다" in row.locator("li").first.inner_text()
+
+
+def test_screen_folds_originals_and_fits_a_phone(timeline_page):
+    page = timeline_page
+    fold = page.locator("#timelineRows .timeline-original").first
     fold.locator("summary").click()
     assert fold.locator("li").first.is_visible()
     page.set_viewport_size({"width": 390, "height": 844})

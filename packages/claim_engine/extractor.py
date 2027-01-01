@@ -810,13 +810,15 @@ def extract_events(doc: NormalizedDocument, *, project_id: Optional[str] = None,
 
     for block in blocks:
         if block.block_type in ("table", "table_line"):
-            for entry in table_entries(block.text, (block.attributes or {}).get("cells"), context):
+            for entry in table_entries(block.text, (block.attributes or {}).get("cells"), context,
+                                       (block.attributes or {}).get("section")):
                 structure = structure_claim_text(entry.text)
                 structure.pop("asserted_date")
                 add(block, entry, structure, refs(block.text[entry.start:entry.end], block, entry.start))
             continue
         for sent_spans in narrative_units(block.text, (block.attributes or {}).get("lines")):
             unit_text = block.text[sent_spans[0][1]:sent_spans[-1][2]]
+            context.section.read(unit_text)
             if is_heading(unit_text):
                 context.enter_heading(unit_text)
                 continue

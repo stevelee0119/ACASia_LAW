@@ -523,6 +523,8 @@ class Event:
     stance: str = "UNSPECIFIED"
     extraction_confidence: Optional[float] = None
     evidence_references: List[Dict[str, Any]] = field(default_factory=list)
+    summary: str = ""                           # 핵심 사실 요약(원문은 description)
+    section: str = ""                           # 서면 속 위치('제1장 제2절')
     # TK-266 시각. time_text는 표시 문구, time_minutes는 같은 날 안의 정렬 기준(시간대 표현은 대표값)이다.
     time_text: str = ""
     event_time: Optional[str] = None            # 원문이 시각을 적었을 때만 'HH:MM'

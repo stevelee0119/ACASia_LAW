@@ -3959,16 +3959,11 @@ function timelineSortKey(item) {
   return `${day} ${Number.isFinite(item?.time_minutes) ? String(item.time_minutes + 1).padStart(4, "0") : "0000"}`;
 }
 
-const TIMELINE_BASIS_NOTE = {
-  YEAR_INFERRED: "연도는 문맥으로 보충",
-  CARRIED: "앞 문장의 날짜 기준",
-  RELATIVE: "앞 문장의 날짜에서 계산",
-};
-
-// 쪽이 정해져 있는 파일은 PDF뿐이다. 한글·워드 파일은 모두 1쪽으로 읽히므로 쪽 번호를 적지 않는다.
-function timelineSourceLabel(doc, page) {
+// 쪽이 정해져 있는 파일은 PDF뿐이다. 한글·워드 파일은 모두 1쪽으로 읽히므로 장·절로 위치를 적는다.
+function timelineSourceLabel(doc, item) {
   const name = doc?.filename || "서면";
-  return page && (!doc || /\.pdf$/i.test(name)) ? `${name} ${page}쪽` : name;
+  const paged = item.page && (!doc || /\.pdf$/i.test(name));
+  return [name, paged ? `${item.page}쪽` : String(item.section || "").replace(/ /g, "\u00a0")].filter(Boolean).join(" ");
 }
 
 function formatTimelineEvidence(item) {
@@ -4011,20 +4006,21 @@ function renderTimeline() {
     const dateTd = document.createElement("td");
     dateTd.append(node("strong", formatTimelineDateLabel(e), "timeline-date-text"));
     if (e.formatted_time) dateTd.append(node("span", e.formatted_time, "timeline-time-text"));
-    if (TIMELINE_BASIS_NOTE[e.date_basis]) dateTd.append(node("span", TIMELINE_BASIS_NOTE[e.date_basis], "timeline-basis-note"));
 
     const contentTd = document.createElement("td");
     contentTd.append(node("div", String(e.formatted_content || e.description || e.text || "").trim() || "-", "timeline-content"));
+    // 내용은 핵심 사실 요약이다. 요약이 뜻을 바꾸지 않았는지 볼 수 있게 원문을 함께 둔다.
     const restated = Array.isArray(e.same_time_statements) ? e.same_time_statements : [];
-    if (restated.length) {
-      const more = node("details", "", "timeline-restated");
+    const originals = [e.description, ...restated.map(r => r.description)].filter(Boolean);
+    if (originals.length > 1 || (originals[0] && originals[0] !== e.formatted_content)) {
+      const more = node("details", "", "timeline-original");
       const list = node("ul");
-      for (const other of restated) list.append(node("li", other.description));
-      more.append(node("summary", `같은 사실을 적은 다른 문장 ${restated.length}건`), list);
+      for (const text of originals) list.append(node("li", text));
+      more.append(node("summary", originals.length > 1 ? `원문 ${originals.length}건` : "원문"), list);
       contentTd.append(more);
     }
 
-    // 관련근거: 서면이 든 증거가 먼저, 그 사실이 적힌 서면의 위치가 다음이다. 서면 자체는 증거가 아니므로 나눠 적는다.
+    // 관련근거: 서면이 든 증거가 먼저, 그 사실이 적힌 파일과 위치가 다음 줄이다.
     const evTd = document.createElement("td");
     const evidenceText = formatTimelineEvidence(e);
     const evidence = node("div", "", "timeline-evidence");
@@ -4034,10 +4030,10 @@ function renderTimeline() {
     const srcDoc = state.documents.find(d => d.id === e.document_id);
     if (srcDoc || e.page) {
       const source = node("div", "", "timeline-source");
-      const locBtn = node("button", timelineSourceLabel(srcDoc, e.page), "timeline-source-link");
+      const locBtn = node("button", timelineSourceLabel(srcDoc, e), "timeline-source-link");
       locBtn.type = "button";
       if (srcDoc) locBtn.onclick = () => openDocument(srcDoc, e.page ? { page: e.page, title: `${formatTimelineDateLabel(e)} ${e.formatted_time || ""}`.trim() } : null);
-      source.append(node("span", "기재 서면", "timeline-source-label"), locBtn);
+      source.append(locBtn);
       evTd.append(source);
     }
 

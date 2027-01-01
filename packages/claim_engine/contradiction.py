@@ -44,8 +44,8 @@ def _structured(event: Event) -> Event:
 
 
 def _assertion(event: Event) -> bool:
-    # 연도를 보충했거나 앞 문장에서 이어받은 날짜, 표에서 옮긴 줄은 정리용이다. 모순 판정의 근거로 쓰지 않는다(TK-266).
-    if event.date_basis != "EXPLICIT" or event.source_kind != "PROSE" or event.date_precision != "DAY":
+    # 앞 문장에서 이어받은 날짜와 표에서 옮긴 줄은 본문 사건의 되풀이다. 모순 판정에는 쓰지 않는다(TK-266).
+    if event.date_basis not in ("EXPLICIT", "YEAR_INFERRED") or event.source_kind != "PROSE" or event.date_precision != "DAY":
         return False
     return (event.stance == "ASSERTED" and not any((event.negated, event.hearsay,
             event.quoted, event.conditional, event.alternative)))
@@ -79,6 +79,30 @@ def _location(event: Event) -> dict[str, Any]:
     )}
 
 
+def _inferred_year_review(first: Event, second: Event) -> tuple[str, str] | None:
+    """연도를 보충한 날짜가 낀 순서 충돌을 '연도를 잘못 보충함'과 '날짜가 어긋남'으로 나눈다.
+
+    앞서야 할 first가 second보다 늦다. 보충한 연도를 한 해 옮겨 순서가 맞으면 연도를 먼저 의심한다.
+    """
+    guessed = [e for e in (first, second) if e.date_basis == "YEAR_INFERRED"]
+    if not guessed:
+        return None
+    for event in guessed:
+        year = event.date.year + (1 if event is second else -1)
+        try:
+            moved = event.date.replace(year=year)
+        except ValueError:                      # 2월 29일
+            continue
+        if (first.date <= moved) if event is second else (moved <= second.date):
+            return "YEAR_LIKELY_WRONG", (
+                f"서면이 연도를 적지 않은 '{event.raw_date_text.strip()}'을 앞뒤 문맥에 따라 {event.date.year}년으로 보았습니다. "
+                f"{year}년으로 보면 순서가 맞으므로, 날짜가 어긋난 것인지보다 연도부터 확인하세요.")
+    event = guessed[0]
+    return "DATE_CONFLICT", (
+        f"서면이 연도를 적지 않은 '{event.raw_date_text.strip()}'을 {event.date.year}년으로 보았습니다. "
+        "연도를 한 해 옮겨도 순서가 맞지 않으므로 날짜 기재가 어긋났을 수 있습니다.")
+
+
 def analyze_timeline(events: list[Event]) -> list[Finding]:
     """Return contextual ordering candidates, never an automatic legal impossibility."""
     by_kind: dict[str, list[Event]] = defaultdict(list)
@@ -92,15 +116,20 @@ def analyze_timeline(events: list[Event]) -> list[Finding]:
             for second in by_kind[second_kind]:
                 if not _compatible(first, second) or second.date >= first.date:
                     continue
+                review = _inferred_year_review(first, second)
+                year_doubt = review is not None and review[0] == "YEAR_LIKELY_WRONG"
                 findings.append(Finding.create(
                     type=FindingType.TIMELINE_CONTRADICTION, status=VerificationStatus.UNVERIFIED,
-                    severity=Severity.MEDIUM, evidence_grade=EvidenceGrade.C,
-                    title=f"날짜 순서 검토: {EVENT_LABELS[second_kind]}이(가) {EVENT_LABELS[first_kind]}보다 앞섬", detail=rule,
+                    severity=Severity.LOW if year_doubt else Severity.MEDIUM, evidence_grade=EvidenceGrade.C,
+                    title=(f"{'연도 확인' if year_doubt else '날짜 순서 검토'}: "
+                           f"{EVENT_LABELS[second_kind]}이(가) {EVENT_LABELS[first_kind]}보다 앞섬"),
+                    detail=f"{review[1]} {rule}" if review else rule,
                     document_id=second.document_id, block_id=second.block_id, page=second.page,
                     engine=ENGINE_NAME, advisory_only=True, tags=["TIMELINE", "CONTEXT_REQUIRED"],
                     confidence_features={"identity": list(_identity(first)), "rule": rule,
                                          "sources": [_location(first), _location(second)],
-                                         "extraction_confidence_is_probability": False},
+                                         "extraction_confidence_is_probability": False,
+                                         **({"inferred_year": review[0]} if review else {})},
                     evidence=[_evidence(first), _evidence(second)],
                 ))
     return findings
@@ -140,7 +169,10 @@ def cross_document_contradictions(events_by_document: dict[str, list[Event]]) ->
             if first.document_id == second.document_id or not _compatible(first, second):
                 continue
             differences = {}
-            if first.date and second.date and first.date != second.date:
+            # 한쪽 연도를 보충했고 월·일이 같으면 다른 것은 보충한 연도뿐이다. 문서끼리의 불일치가 아니다.
+            only_guessed_year = ("YEAR_INFERRED" in (first.date_basis, second.date_basis) and first.date and second.date
+                                 and (first.date.month, first.date.day) == (second.date.month, second.date.day))
+            if first.date and second.date and first.date != second.date and not only_guessed_year:
                 differences["date"] = [first.date.isoformat(), second.date.isoformat()]
             left, right = _comparable_amount(first), _comparable_amount(second)
             if (event_identity and first.currency == second.currency
@@ -297,12 +329,12 @@ def _words(text: str) -> set[str]:
     return {w for w in _WORD_RE.findall(text) if not _TIME_WORD_RE.match(w)}
 
 
-def _same_fact(first: str, second: str, ratio: float) -> bool:
+def _same_fact(first: str, second: str, ratio: float, least: int = 2) -> bool:
     """두 서술이 같은 사실을 적은 것으로 볼 만큼 낱말이 겹치는가. 조사 차이는 포함 관계로 흡수한다."""
     short, long_text = sorted((first, second), key=lambda t: len(_words(t)))
     words = _words(short)
     shared = sum(1 for w in words if w in long_text or (len(w) > 2 and w[:-1] in long_text))
-    return shared >= 2 and shared >= ratio * len(words)
+    return shared >= least and shared >= ratio * len(words)
 
 
 def _restates(row: dict[str, Any], event: Event, desc: str) -> bool:
@@ -314,10 +346,12 @@ def _restates(row: dict[str, Any], event: Event, desc: str) -> bool:
         return False
     clock = event.time_precision in ("MINUTE", "HOUR") and row["time_precision"] in ("MINUTE", "HOUR")
     if clock:
-        return _same_fact(row["formatted_content"], desc, 0.3)
+        # 연표의 한 줄과 본문의 한 문장이 같은 시각을 적었으면 낱말이 하나만 겹쳐도 같은 사실로 본다.
+        crossed = row["source_kind"] != event.source_kind
+        return _same_fact(row["description"], desc, 0.0 if crossed else 0.3, 1 if crossed else 2)
     # 시각이 없으면 같은 날의 다른 일일 수 있다. 문서가 스스로 정리한 연표와 본문 사이에서만 합친다.
     return row["source_kind"] == "TABLE" and event.source_kind == "PROSE" and _same_fact(
-        row["formatted_content"], desc, 0.5)
+        row["description"], desc, 0.5)
 
 
 def build_timeline(events: list[Event]) -> list[dict[str, Any]]:
@@ -349,7 +383,7 @@ def build_timeline(events: list[Event]) -> list[dict[str, Any]]:
         item = event.to_dict()
         item["formatted_date"] = _display_date(event)
         item["formatted_time"] = event.time_text
-        item["formatted_content"] = desc
+        item["formatted_content"] = " ".join((event.summary or "").split()) or desc
         item["evidence_summary"] = ev_summary
         item["same_time_statements"] = []
         out.append(item)

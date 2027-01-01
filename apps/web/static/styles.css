@@ -2929,17 +2929,10 @@ dialog.admin-detail[open] {display:flex; flex-direction:column;}
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
-.timeline-basis-note {
-  display: block;
-  margin-top: 2px;
-  color: #64748b;
-  font-size: 12px;
-}
-.timeline-restated { margin-top: 6px; color: #475569; font-size: 12px; }
-.timeline-restated summary { cursor: pointer; }
-.timeline-restated ul { margin: 4px 0 0; padding-left: 18px; }
+.timeline-original { margin-top: 6px; color: #475569; font-size: 12px; }
+.timeline-original summary { cursor: pointer; }
+.timeline-original ul { margin: 4px 0 0; padding-left: 18px; }
 .timeline-source { margin-top: 6px; font-size: 12px; }
-.timeline-source-label { margin-right: 6px; color: #64748b; }
 .timeline-source-link {
   display: inline;
   min-height: 0;
