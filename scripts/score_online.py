@@ -8,6 +8,9 @@
   (같은 세트를 다시 돌리면 0건). 전체 검사를 마쳐야 점수이므로, 다시 돌린 뒤에도 실패가 남으면 그 점수는
   참고값으로만 적고(MEASURED_WITH_GAPS) 남은 실패가 5%를 넘으면 점수를 내지 않는다(NOT_MEASURED).
 - 모델 공급자 셋 중 성공한 호출이 없는 곳이 있으면 점수를 내지 않는다.
+- 공식 DB에 닿을 때만 모델을 부른다. 시작 전과 다시 돌리기 전에 짧은 조회를 다섯 번 보내 네 번 이상 답해야 진행한다.
+  몇 분을 기다려도 닿지 않으면 모델을 부르지 않고 끝낸다(종료 코드 4). 조회가 통째로 막힌 채 돌면 돈만 쓰고
+  점수가 나오지 않기 때문이다(2027-01-01 holdout: 조회 42건 모두 시간 초과, 30분).
 - 과장·단정 모델 판정(TK-281)을 켠 실행이면 그 지적의 수, 정답과 맞은 수, 정답 밖의 수, 그 지적을 뺀 점수를 함께 적는다.
 - 개발 세트만 놓친 항목을 보인다. 홀드아웃·은퇴 세트는 총점·오탐만 낸다(EVALUATION_GOVERNANCE_TWO_TIER 2-A).
 - 서면 내용·모델 응답은 출력하지 않는다. 모델 이름, 호출 수, 실패 수, 비용 합계만 적는다.
@@ -21,6 +24,8 @@ import json
 import os
 import re
 import sys
+import urllib.parse
+import urllib.request
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -33,6 +38,8 @@ from scripts.score_official_db import SOURCE, set_path  # noqa: E402
 
 GAP_LIMIT = 0.05
 RERUN_ROUNDS = 2
+EXIT_SOURCE_DOWN = 4
+SOURCE_WAITS = (60, 120, 180, 240)     # 닿지 않을 때 다시 확인하기 전 기다리는 시간(초)
 OVERCLAIM_RULE = "OVR.MODEL_CONSENSUS"
 REQUIRED = ("LV_LAW_GO_KR_OC", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
 PROVIDERS = ("openai", "anthropic", "gemini")
@@ -93,12 +100,46 @@ def failed_lookup_documents(result: Dict[str, Any]) -> set:
     return {_document_key(d) for d in result.get("documents") or [] if any(s != "READY" for s in _lookup_statuses(d))}
 
 
-def complete_lookups(result: Dict[str, Any], rerun: Any) -> Dict[str, Any]:
+def probe_source() -> bool:
+    """공식 DB에 짧은 조회 하나를 보내 답이 오는지 본다. 주소와 인증값은 어디에도 찍지 않는다."""
+    query = urllib.parse.urlencode({"OC": os.getenv("LV_LAW_GO_KR_OC", ""), "target": "law", "type": "XML",
+                                    "query": "민법", "display": "1"})
+    try:
+        request = urllib.request.Request("https://www.law.go.kr/DRF/lawSearch.do?" + query)
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return b"<totalCnt>" in response.read(4000)
+    except Exception:
+        return False
+
+
+def source_ready(probe: Any = probe_source, pause: Any = time.sleep, tries: int = 5, need: int = 4) -> bool:
+    answered = 0
+    for index in range(tries):
+        answered += bool(probe())
+        if index + 1 < tries:
+            pause(2)
+    return answered >= need
+
+
+def wait_for_source(ready: Any = source_ready, pause: Any = time.sleep) -> bool:
+    """닿을 때까지 몇 분 기다린다. 끝내 닿지 않으면 False."""
+    for seconds in (*SOURCE_WAITS, None):
+        if ready():
+            return True
+        if seconds is not None:
+            pause(seconds)
+    return False
+
+
+def complete_lookups(result: Dict[str, Any], rerun: Any, ready: Any = lambda: True) -> Dict[str, Any]:
     """조회가 실패한 문서만 다시 돌려 결과를 바꿔 넣는다. 다시 돌린 모델 호출도 비용에 합산한다."""
-    info = {"rounds": 0, "documents": 0}
+    info: Dict[str, Any] = {"rounds": 0, "documents": 0}
     for _ in range(RERUN_ROUNDS):
         failed = failed_lookup_documents(result)
         if not failed:
+            break
+        if not ready():  # 닿지 않는데 다시 돌리면 모델 비용만 든다
+            info["source_down"] = True
             break
         info["rounds"] += 1
         info["documents"] += len(failed)
@@ -253,6 +294,8 @@ def render(card: Dict[str, Any]) -> str:
     cost = round(sum(row["cost_usd"] for row in card["models"].values()), 2)
     reruns = card.get("reruns") or {}
     again = f", 조회 실패 문서 다시 돌림 {reruns['documents']}건({reruns['rounds']}회)" if reruns.get("rounds") else ""
+    if reruns.get("source_down"):
+        again += ", 공식 DB에 닿지 않아 다시 돌리지 못함"
     tail = (f"  - 모델: {calls}\n  - 공식 DB 조회 {card['lookup']['requests']}건 중 실패 {card['lookup']['failed']}건{again}\n"
             f"  - 보고된 비용 합계 ${cost}, {card['seconds']}초, 제품 {card['product_ref'] or '현재 커밋'}")
     if card.get("by_purpose"):
@@ -298,10 +341,13 @@ def main() -> int:
         return 3
     from scripts import eval_testset
 
+    if not wait_for_source():
+        print(f"{args.set}: NOT_MEASURED — 공식 DB에 닿지 않는다(모델을 부르지 않고 끝냄). 다른 실행기에서 다시 돌린다")
+        return EXIT_SOURCE_DOWN
     started = time.monotonic()
     try:
         result = complete_lookups(eval_testset.run_pipeline(testset),
-                                  lambda keys: eval_testset.run_pipeline(testset, only=set(keys)))
+                                  lambda keys: eval_testset.run_pipeline(testset, only=set(keys)), ready=wait_for_source)
         report = eval_testset.score(result, testset, db_available=True)
     except Exception as exc:  # 공개 로그에 서면 내용이 섞이지 않게 종류만 적는다
         print(f"{args.set}: NOT_MEASURED — 실행 오류({type(exc).__name__})")

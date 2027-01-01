@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: online-score-${{ github.sha }}
+  group: online-score
   cancel-in-progress: false
 
 jobs:
@@ -40,7 +40,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         set: [dev, holdout, sealed_20261008, sealed_20261008b, sealed_20261009, sealed_20261010, sealed_20261025]
     env:
@@ -57,6 +57,7 @@ jobs:
       HEAD_MESSAGE: ${{ github.event.head_commit.message }}
       # 일시 장애로 조회가 빠지지 않게 재시도를 넉넉히 둔다(운영 기본 3회). 판정 내용은 바꾸지 않는다.
       LV_SOURCE_LOOKUP_ATTEMPTS: "5"
+      LV_SOURCE_MIN_INTERVAL_SECONDS: "0.5"
       INPUT_REF: ${{ github.event.inputs.product_ref }}
       INPUT_ONLY: ${{ github.event.inputs.only }}
       INPUT_OVERCLAIM: ${{ github.event.inputs.overclaim }}

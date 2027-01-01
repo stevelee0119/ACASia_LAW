@@ -293,3 +293,63 @@ def test_calls_cost_and_time_are_broken_down_by_purpose():
     assert card["by_purpose"]["overclaim_review_v1"] == {"calls": 2, "failed": 0, "cost_usd": 0.04, "seconds": 6.0}
     assert card["by_purpose"]["other"] == {"calls": 1, "failed": 1, "cost_usd": 0.0, "seconds": 0.0}
     assert "overclaim_review_v1 2회 $0.04 6.0초" in scorer.render(card) and "서면 문장" not in scorer.render(card)
+
+
+# --- 공식 DB에 닿을 때만 모델을 부른다 -----------------------------------------------------------------
+
+def test_the_source_counts_as_ready_only_when_most_probes_answer():
+    scorer = _load("score_online")
+    answers = iter([True, False, True, True, True])
+    assert scorer.source_ready(probe=lambda: next(answers), pause=lambda s: None) is True
+    answers = iter([True, False, False, True, True])
+    assert scorer.source_ready(probe=lambda: next(answers), pause=lambda s: None) is False
+
+
+def test_waiting_for_the_source_retries_and_then_gives_up():
+    scorer = _load("score_online")
+    states, slept = iter([False, False, True]), []
+    assert scorer.wait_for_source(ready=lambda: next(states), pause=slept.append) is True
+    assert len(slept) == 2 and all(seconds >= 60 for seconds in slept)
+    tried = []
+    assert scorer.wait_for_source(ready=lambda: tried.append(1) or False, pause=lambda s: None) is False
+    assert len(tried) == len(scorer.SOURCE_WAITS) + 1
+
+
+def test_without_the_source_no_model_is_called_and_the_job_fails(monkeypatch, capsys):
+    scorer = _load("score_online")
+    for name in scorer.REQUIRED:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("LV_ALLOW_NETWORK", "1")
+    monkeypatch.setattr(scorer, "wait_for_source", lambda **kwargs: False)
+    import sys as _sys
+    evaluator = _load("eval_testset")
+    monkeypatch.setattr(evaluator, "run_pipeline", lambda *a, **k: pytest.fail("모델을 부르면 안 된다"))
+    monkeypatch.setitem(_sys.modules, "scripts.eval_testset", evaluator)
+    monkeypatch.setattr(_sys, "argv", ["score_online.py", "--set", "dev"])
+    assert scorer.main() == scorer.EXIT_SOURCE_DOWN == 4
+    assert "공식 DB에 닿지 않" in capsys.readouterr().out
+
+
+def test_failed_documents_are_not_run_again_while_the_source_is_down():
+    scorer = _load("score_online")
+    result = {"documents": [_doc("D-1", ["TIMEOUT"])], "model_executions": []}
+    done = scorer.complete_lookups(result, lambda keys: pytest.fail("닿지 않을 때 다시 돌리면 돈만 쓴다"), ready=lambda: False)
+    assert done["lookup_reruns"] == {"rounds": 0, "documents": 0, "source_down": True}
+
+
+def test_the_probe_never_prints_the_key_or_the_address(monkeypatch, capsys):
+    scorer = _load("score_online")
+    monkeypatch.setenv("LV_LAW_GO_KR_OC", "secret-key-value")
+
+    def boom(request, timeout=0):
+        raise OSError("https://www.law.go.kr/DRF/lawSearch.do?OC=secret-key-value")
+
+    monkeypatch.setattr(scorer.urllib.request, "urlopen", boom)
+    assert scorer.probe_source() is False
+    assert "secret-key-value" not in capsys.readouterr().out
+
+
+def test_the_workflow_runs_one_set_at_a_time_and_fails_the_job_when_the_source_is_down():
+    text = (ROOT / ".github" / "workflows" / "online-score.yml").read_text(encoding="utf-8")
+    assert "max-parallel: 1" in text and "group: online-score\n" in text      # 같은 인증값으로 동시에 조회하지 않는다
+    assert "set -o pipefail" in text                                            # 채점 도구의 실패가 작업 실패로 남는다
