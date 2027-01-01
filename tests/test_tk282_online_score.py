@@ -1,5 +1,6 @@
 """TK-282 공식 DB와 AI 모델 3종을 모두 켠 채점(2027-01-01 사용자 지시). 실제 호출 없이 집계·판정만 확인한다."""
 import importlib.util
+import json
 import re
 from pathlib import Path
 
@@ -250,3 +251,33 @@ def test_the_set_runner_can_run_a_subset(tmp_path, monkeypatch):
     assert "only" in inspect.signature(evaluator.run_pipeline).parameters
     assert evaluator.selected_documents({"A-1": {"file": "a.pdf"}, "A-2": {"file": "b.pdf"}}, {"A-2"}) == ["b.pdf"]
     assert evaluator.selected_documents({"A-1": {"file": "a.pdf"}, "A-2": {"file": "b.pdf"}}, None) == ["a.pdf", "b.pdf"]
+
+
+def _overclaim_finding_with_sentence(title, sentence):
+    finding = _finding("OVR.MODEL_CONSENSUS", title)
+    finding["evidence"] = [{"excerpt": sentence}]
+    finding["confidence_features"].update({"agreeing_models": 2, "answering_models": 3, "kinds": ["leap"]})
+    return finding
+
+
+@pytest.mark.parametrize("name,shown", [("dev", True), ("holdout", False), ("sealed_20261008", False)])
+def test_overclaim_sentences_are_listed_only_for_the_public_dev_set(tmp_path, name, shown):
+    scorer, evaluator = _load("score_online"), _load("eval_testset")
+    result = _overclaim_run(tmp_path, {"D-1": [_overclaim_finding_with_sentence("정답에 없는 다른 문장", "지어낸 결론 문장입니다.")]})
+    card = scorer.build_card(name, result, evaluator.score(result, tmp_path, db_available=True), testset=tmp_path)
+    text = scorer.render(card) + json.dumps(card, ensure_ascii=False)
+    assert ("지어낸 결론 문장입니다." in text) is shown
+    if shown:
+        assert "D-1 정답 밖 (leap, 2/3)" in scorer.render(card)
+
+
+def test_privacy_blocks_are_counted_by_stage_and_safe_reason_without_any_sentence():
+    scorer = _load("score_online")
+    blocked = "INPUT_PRIVACY_BLOCKED [MASKING_PII_DETECTED:PII_INPUT_BLOCKED/PHONE]; stage=claim_review_v1; sent=false"
+    unsafe = "INPUT_PRIVACY_BLOCKED 원고 김민수의 주소가 남음; stage=primary; sent=false"
+    calls = [_call("openai", ok=False, error=blocked), _call("gemini", ok=False, error=blocked),
+             _call("anthropic", ok=False, error=unsafe), _call("anthropic"), _call("openai"), _call("gemini")]
+    card = scorer.build_card("holdout", _result(calls), REPORT)
+    assert card["privacy_blocks"] == {"claim_review_v1 [MASKING_PII_DETECTED:PII_INPUT_BLOCKED/PHONE]": 2, "primary [OTHER]": 1}
+    text = scorer.render(card)
+    assert "보내기 전 개인정보 검사에서 막힌 호출 3회" in text and "claim_review_v1" in text and "김민수" not in text

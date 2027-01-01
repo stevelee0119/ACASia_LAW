@@ -128,6 +128,21 @@ def lookup_summary(result: Dict[str, Any]) -> Dict[str, Any]:
     return {"requests": int(lookup.get("requests") or 0), "failed": sum(failed.values()), "by_status": failed}
 
 
+_BLOCK = re.compile(r"^INPUT_PRIVACY_BLOCKED (\[[A-Za-z0-9_:/,.-]{1,120}\])?.*?stage=([A-Za-z0-9_.:-]{1,48})")
+
+
+def privacy_blocks(executions: List[Dict[str, Any]]) -> Dict[str, int]:
+    """보내기 전 개인정보 검사에서 막힌 호출을 단계와 사유 부호별로 센다. 제품이 만든 안전 요약만 옮긴다."""
+    out: Dict[str, int] = defaultdict(int)
+    for item in executions or []:
+        error = str(item.get("error") or "")
+        if not error.startswith("INPUT_PRIVACY_BLOCKED"):
+            continue
+        found = _BLOCK.match(error)
+        out[f"{found.group(2) if found else 'unknown'} {(found.group(1) if found else None) or '[OTHER]'}"] += 1
+    return dict(sorted(out.items()))
+
+
 def lookup_problem(lookup: Dict[str, Any]) -> Optional[str]:
     if not lookup["requests"]:
         return "공식 DB 조회 기록이 없다"
@@ -136,7 +151,8 @@ def lookup_problem(lookup: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def overclaim_summary(result: Dict[str, Any], report: Dict[str, Any], testset: Path) -> Optional[Dict[str, Any]]:
+def overclaim_summary(result: Dict[str, Any], report: Dict[str, Any], testset: Path, *,
+                      reveal: bool = False) -> Optional[Dict[str, Any]]:
     """과장·단정 모델 판정을 돌린 실행이면 그 지적을 센다. 같은 실행에서 그 지적만 빼고 다시 채점해 기여를 가른다."""
     from scripts import eval_testset
 
@@ -148,6 +164,7 @@ def overclaim_summary(result: Dict[str, Any], report: Dict[str, Any], testset: P
     spec = json.loads((testset / "match_spec.json").read_text(encoding="utf-8"))["tokens"]
     is_ours = lambda f: (f.get("confidence_features") or {}).get("rule_id") == OVERCLAIM_RULE  # noqa: E731
     counts = {"findings": 0, "on_control_docs": 0, "matched_answer": 0, "matched_trap": 0, "beyond_answer": 0}
+    listed: List[Dict[str, Any]] = []
     for document in result.get("documents") or []:
         key = eval_testset.doc_key(document.get("filename") or document.get("document_id"))
         meta = gt.get(key)
@@ -160,13 +177,19 @@ def overclaim_summary(result: Dict[str, Any], report: Dict[str, Any], testset: P
             hits = [meta["items"][i][0] for i, groups in enumerate(spec[key])
                     if groups and eval_testset.matches(text, groups) == len(groups)
                     and eval_testset.type_allowed(meta["items"][i][0], finding)]
-            counts["matched_answer" if any(kind != "FP-TRAP" for kind in hits) else
-                   "matched_trap" if hits else "beyond_answer"] += 1
+            where = ("matched_answer" if any(kind != "FP-TRAP" for kind in hits) else
+                     "matched_trap" if hits else "beyond_answer")
+            counts[where] += 1
+            if reveal:  # 공개된 개발 세트에서만 문장을 적는다(정답 밖 지적이 맞는 지적인지 사람이 읽고 가리기 위해)
+                features = finding.get("confidence_features") or {}
+                listed.append({"doc": key, "where": where, "kinds": features.get("kinds") or [],
+                               "agreeing": features.get("agreeing_models"), "answering": features.get("answering_models"),
+                               "sentence": ((finding.get("evidence") or [{}])[0].get("excerpt") or "")[:200]})
     stripped = json.loads(json.dumps(result, ensure_ascii=False, default=str))
     for document in stripped.get("documents") or []:
         document["findings"] = [f for f in document.get("findings") or [] if not is_ours(f)]
     without = eval_testset.score(stripped, testset, db_available=True)
-    return {**counts, "mode": reviews[0].get("mode"), "documents_reviewed": sum(r.get("status") == "REVIEWED" for r in reviews),
+    return {**counts, "listed": listed, "mode": reviews[0].get("mode"), "documents_reviewed": sum(r.get("status") == "REVIEWED" for r in reviews),
             "documents": len(reviews), "sentences": sum(int(r.get("sentences") or 0) for r in reviews),
             "single_votes": sum(int(r.get("single_votes") or 0) for r in reviews),
             "duplicates": sum(int(r.get("duplicates") or 0) for r in reviews),
@@ -185,6 +208,7 @@ def build_card(name: str, result: Dict[str, Any], report: Dict[str, Any], *, sec
     lookup = lookup_summary(result)
     card: Dict[str, Any] = {"set": name, "condition": "공식 DB 켬, AI 모델 3종 켬", "status": "MEASURED", "reason": None,
                             "product_ref": product_ref, "overall": None, "models": models, "lookup": lookup,
+                            "privacy_blocks": privacy_blocks(result.get("model_executions") or []),
                             "reruns": result.get("lookup_reruns") or {"rounds": 0, "documents": 0},
                             "seconds": round(seconds)}
     problem = lookup_problem(lookup) or model_problem(models)
@@ -195,7 +219,7 @@ def build_card(name: str, result: Dict[str, Any], report: Dict[str, Any], *, sec
         card["reason"] = (f"참고값 — 공식 DB 조회 {lookup['requests']}건 중 {lookup['failed']}건이 다시 돌린 뒤에도 실패"
                           "(그 인용은 검사하지 못했으므로 전체 검사를 마친 점수가 아니다)")
     if testset is not None:
-        card["overclaim"] = overclaim_summary(result, report, testset)
+        card["overclaim"] = overclaim_summary(result, report, testset, reveal=name == "dev")
     card.update(overall=report["overall"], defect_items=report["defect_items"],
                 false_positives=report["false_positives_total"], a_grade_fp=report["a_grade_false_positives"])
     if name == "dev":
@@ -216,6 +240,10 @@ def render(card: Dict[str, Any]) -> str:
     again = f", 조회 실패 문서 다시 돌림 {reruns['documents']}건({reruns['rounds']}회)" if reruns.get("rounds") else ""
     tail = (f"  - 모델: {calls}\n  - 공식 DB 조회 {card['lookup']['requests']}건 중 실패 {card['lookup']['failed']}건{again}\n"
             f"  - 보고된 비용 합계 ${cost}, {card['seconds']}초, 제품 {card['product_ref'] or '현재 커밋'}")
+    blocks = card.get("privacy_blocks") or {}
+    if blocks:
+        tail += (f"\n  - 보내기 전 개인정보 검사에서 막힌 호출 {sum(blocks.values())}회(그 단계의 모델 검토는 하지 못함): "
+                 + ", ".join(f"{name} {n}" for name, n in blocks.items()))
     if card["status"] == "NOT_MEASURED":
         return f"{card['set']}: {card['status']} — {card['reason']}\n{tail}"
     lines = [f"{card['set']}: {card['overall']} (결함 {card['defect_items']}건, 확인 오탐 {card['false_positives']}, "
@@ -227,6 +255,10 @@ def render(card: Dict[str, Any]) -> str:
                      f"정답 밖 {over['beyond_answer']}, 함정 {over['matched_trap']}, 대조 문서 {over['on_control_docs']}), "
                      f"한 곳만 짚어 버린 것 {over['single_votes']}, 규칙과 겹쳐 뺀 것 {over['duplicates']}, "
                      f"이 지적을 뺀 점수 {over['overall_without']}")
+        label = {"matched_answer": "정답과 맞음", "matched_trap": "함정", "beyond_answer": "정답 밖"}
+        for item in over.get("listed") or []:
+            lines.append(f"    · {item['doc']} {label[item['where']]} ({'·'.join(item['kinds'])}, "
+                         f"{item['agreeing']}/{item['answering']}): {item['sentence']}")
     lines += [f"  - 놓침 {m['doc']} {m['type']} {m['credit']}: {m['target'][:60]}" for m in card.get("missed", [])]
     return "\n".join(lines)
 
