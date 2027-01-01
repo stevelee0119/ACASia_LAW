@@ -20,6 +20,11 @@ on:
         type: choice
         options: ["off", "on", "shadow"]
         default: "off"
+      probe:
+        description: "공식 DB 연결 진단만 실행(모델 호출·비용 없음)"
+        type: choice
+        options: ["off", "on"]
+        default: "off"
   push:
     branches: ["claude/**"]
 
@@ -36,7 +41,7 @@ jobs:
   score:
     name: 완전 온라인 채점 (${{ matrix.set }})
     if: >-
-      github.event.repository.fork == false &&
+      github.event.repository.fork == false && github.event.inputs.probe != 'on' &&
       (github.event_name != 'push' || contains(github.event.head_commit.message, '[online-score'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -125,3 +130,27 @@ jobs:
           path: online-score.json
           if-no-files-found: ignore
           retention-days: 30
+
+  # 공식 DB 연결 진단(TK-286). 모델 키를 쓰지 않고 비용이 들지 않는다. 실행: Run workflow에서 probe=on,
+  # 또는 커밋 메시지에 [source-probe]. 집계(성공 수·오류 종류·지연)만 찍는다.
+  probe:
+    name: 공식 DB 연결 진단
+    if: >-
+      github.event.repository.fork == false &&
+      (github.event.inputs.probe == 'on' ||
+       (github.event_name == 'push' && contains(github.event.head_commit.message, '[source-probe]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: 연결 진단
+        run: |
+          set -o pipefail
+          python scripts/source_probe.py 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
