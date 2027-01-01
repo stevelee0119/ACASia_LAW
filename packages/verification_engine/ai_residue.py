@@ -34,6 +34,7 @@ class ResidueRule:
     min_kinds: int
     report: bool
     report_min_kinds: int
+    show_line: bool = False  # 걸린 낱말만이 아니라 그 줄을 보인다
 
     def __getitem__(self, index):
         return tuple(self)[index]
@@ -64,7 +65,7 @@ def load_rules() -> Tuple[ResidueRule, ...]:
         objective = bool(rule.get("objective"))
         rules.append(ResidueRule(rule["category"], rule["label"], objective, re.compile(rule["pattern"], flags),
                                  int(rule.get("min_kinds") or 1), bool(rule.get("report", objective)),
-                                 int(rule.get("report_min_kinds") or 1)))
+                                 int(rule.get("report_min_kinds") or 1), bool(rule.get("show_line"))))
     return tuple(rules)
 
 
@@ -91,6 +92,16 @@ def _mask_direct_quotes(text: str) -> str:
         # 따옴표 기호는 유지하고 내용만 공백 치환
         return text[m.start()] + " " * (m.end() - m.start() - 2) + text[m.end() - 1]
     return _DIRECT_QUOTE_RE.sub(_repl, text)
+
+
+def _line_around(text: str, match: "re.Match[str]") -> str:
+    """걸린 자리가 든 줄. 길면 걸린 자리 앞 40자부터 160자까지만 쓴다."""
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    line_end = end if end >= 0 else len(text)
+    if line_end - start > 160:
+        start = max(start, match.start() - 40)
+    return " ".join(text[start:min(line_end, start + 160)].split())
 
 
 def scan_residue(
@@ -120,7 +131,7 @@ def scan_residue(
     for rule in load_rules():
         found = []
         for m in rule.pattern.finditer(target_text):
-            fragment = " ".join(m.group(0).split())
+            fragment = _line_around(target_text, m) if rule.show_line else " ".join(m.group(0).split())
             if fragment not in found:
                 found.append(fragment)
         kinds = len({re.sub(r"\s+", "", f) for f in found})
