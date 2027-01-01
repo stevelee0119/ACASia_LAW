@@ -1229,28 +1229,52 @@
       "deployed_sha": "0d31509f2b6910c74d34b79138791b093e79fe7d"
     },
     "TK-271": {
-      "status": "in_review",
+      "status": "deployed",
       "priority": "P3",
       "kind": "improvement",
-      "note": "개요의 중복 안내 패널 삭제. #521."
+      "note": "개요의 중복 안내 패널 삭제. #521.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "74450f6cb95216187874344dd132a6e7e6429c43"
     },
     "TK-272": {
-      "status": "in_review",
+      "status": "deployed",
       "priority": "P2",
       "kind": "defect",
-      "note": "긴 서면의 AI 작성 판정을 표본에서 전문 분할 검토로. 정확도 변화는 미측정. #521."
+      "note": "긴 서면의 AI 작성 판정을 표본에서 전문 분할 검토로. 정확도 변화는 미측정. #521.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "74450f6cb95216187874344dd132a6e7e6429c43"
     },
     "TK-273": {
-      "status": "in_review",
+      "status": "deployed",
       "priority": "P2",
       "kind": "defect",
-      "note": "본문에 보이는 소제목과 같은 북마크를 숨은 지시문으로 잡던 오탐. #521."
+      "note": "본문에 보이는 소제목과 같은 북마크를 숨은 지시문으로 잡던 오탐. #521.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "74450f6cb95216187874344dd132a6e7e6429c43"
     },
     "TK-274": {
+      "status": "deployed",
+      "priority": "P2",
+      "kind": "defect",
+      "note": "원문 표시 PDF 생성 실패(pypdf 7), 회전된 쪽의 표시 위치. #521.",
+      "merged_on": "2027-01-01",
+      "deployed_on": "2027-01-01",
+      "deployed_sha": "74450f6cb95216187874344dd132a6e7e6429c43"
+    },
+    "TK-275": {
       "status": "in_review",
       "priority": "P2",
       "kind": "defect",
-      "note": "원문 표시 PDF 생성 실패(pypdf 7), 회전된 쪽의 표시 위치. #521."
+      "note": "AI 작성 진단의 판정과 사유가 어긋나던 표시 오류. 판정·점수는 그대로. #522."
+    },
+    "TK-276": {
+      "status": "in_review",
+      "priority": "P2",
+      "kind": "defect",
+      "note": "문제없는 인용의 빨간 '검토 완료' 배지, '불일치'의 초록 배지. #522."
     }
   },
   "updated_on": "2027-01-01"

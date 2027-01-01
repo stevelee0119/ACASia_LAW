@@ -1116,5 +1116,35 @@
   "decided_by": "Claude Code 평가 세션",
   "decided_at": "2027-01-01",
   "from": "0.34.0"
+ },
+ {
+  "version": "0.35.1",
+  "level": "patch",
+  "basis": [
+   "fixed"
+  ],
+  "measured_commit": "c25ec5d",
+  "conditions": {
+   "network": false,
+   "os": "Linux",
+   "python": "3.11",
+   "tesseract": "5.3.4 (kor·eng)",
+   "baseline_commit": "74450f6cb95216187874344dd132a6e7e6429c43",
+   "scoring": "scripts/scorecard.py·regression_gate.py·retired_compare.py를 0.35.0 운영본과 PR #522 후보에 같은 환경에서 적용"
+  },
+  "evidence": {
+   "M1": "dev 89.7, holdout 87.5: 0.35.0과 같음. 확인 오탐·A등급 오탐 0, 인젝션 방어 유지, 항목 회귀 0.",
+   "M2": "봉인 세트 NOT_MEASURED. 탐지·판정 규칙은 바뀌지 않았다.",
+   "M3": "은퇴 5세트 56.5/56.0/63.8/59.4/55.7(평균 58.28): 0.35.0과 세트별로 같음. 후퇴 0.",
+   "M4": "fixed TK-275(AI 작성 판정과 사유의 모순, 판단을 보류한 서면의 개요 '미분석' 표시), fixed TK-276(문제없는 인용의 빨간 배지와 '의심 사유', '불일치'의 초록 배지).",
+   "CI": "전체 시험은 판정을 올린 PR #522의 CI로 확인한다(병합 조건). 기존 시험 1건은 사용자 승인으로 수정했다.",
+   "open_p1_regression": 0,
+   "unmeasured": "유료 모델을 호출한 화면, 봉인 세트, 실제 의뢰 서면.",
+   "record": "docs/scorecards/release_0351_20270101.md"
+  },
+  "rer": 0.0,
+  "decided_by": "Claude Code 평가 세션",
+  "decided_at": "2027-01-01",
+  "from": "0.35.0"
  }
 ]
