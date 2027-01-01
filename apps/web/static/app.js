@@ -3877,11 +3877,11 @@ function formatTimelineEvidence(item) {
   return texts.length ? texts.join(", ") : "[근거 미작성]";
 }
 
-// TK-268: 같은 사실에 대한 양측 입장을 사실 아래에 나란히 둔다. 서면에 한쪽만 적혀 있으면 있는 쪽만 보인다.
+// TK-268: 양측이 말하는 사실이 다르면 그 차이를 사실 아래에 나란히 둔다. 법리 주장은 서버가 덜어 낸다.
 function timelinePositions(event) {
   return (event.disputes || []).filter(d => d.positions?.length).map((dispute, _, all) => {
     const box = node("div", null, "timeline-positions"), list = node("ul");
-    box.append(node("div", new Set(dispute.positions.map(p => p.party)).size > 1 ? "양측 입장" : "한쪽 입장만 기재", "timeline-positions-title"));
+    box.append(node("div", new Set(dispute.positions.map(p => p.party)).size > 1 ? "양측이 말하는 사실이 다름" : "한쪽이 다르게 말함", "timeline-positions-title"));
     if (all.length > 1 && dispute.topic) box.append(node("div", dispute.topic, "timeline-positions-topic"));
     for (const position of dispute.positions) {
       const row = node("li"), doc = state.documents.find(d => d.id === position.document_id);

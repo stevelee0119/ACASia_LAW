@@ -1,12 +1,15 @@
-"""한 사실을 두고 서면이 적은 당사자별 입장을 읽어 Time Table의 그 사실 줄에 붙인다(TK-268).
+"""양측이 말하는 사실이 서로 다르면 그 차이를 Time Table의 해당 사실 줄에 붙인다(TK-268).
+
+Time Table은 사실을 시간순으로 적는 곳이므로 적법·권한·책임·신빙성 같은 법리 주장과 평가는 덜어 내고,
+무슨 일이 있었는지에 관한 말만 남긴다. 양쪽 모두 그런 말이 있어야 차이로 본다. 한쪽 말만 있으면 사실을 부인할 때만 붙인다.
 
 서면이 누구의 말인지 밝힌 네 꼴만 읽는다: 쟁점 비교표, '쟁점 - 주장(○○ 측) - 반론(△△ 측)' 문단,
 '(○○: … / △△: …)' 병기, 사실 바로 뒤에 이어지는 '○○는 …고 주장한다. 반면 △△는 …' 문장.
-입장을 지어내지 않으며, 어느 사실을 두고 하는 말인지 하나로 정해지지 않으면 붙이지 않는다.
+말을 지어내지 않으며, 어느 사실을 두고 하는 말인지 하나로 정해지지 않으면 붙이지 않는다.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
@@ -39,6 +42,54 @@ _ABSTRACT = frozenset(
     "여부 성격 해석 동기 인식 경위 이유 의미 범위 존부 유무 목적 의도 취지 효력 내용 공방 쟁점 문제 판단 평가 책임 성립 구체적 및".split())
 _ABSTRACT_RE = re.compile(r"(?:적법|위법|정당|부당|타당|신빙|필요|상당|고의|과실)성?$")
 _TITLE_WORDS = frozenset("측 전 당시".split())
+# 절의 끝(마지막 세 낱말)이 이 꼴이면 일어난 일이 아니라 법적 평가다. 꾸미는 말에 있는 것은 보지 않는다('고의로 어겼다').
+_LEGAL_RE = re.compile(
+    r"(?:위법|적법|합법|불법|정당|부당|타당|무효|유효|위헌|합헌|무단|일탈)(?:성|하(?!게)|한|이|임|인|의|\s|$)|남용|소지가|재량|취지에|신의칙|법리에"
+    r"|(?:권한|의무|책임|근거|이유|요건|권리|필요|여지|한계|규정|제한)(?:이|가|도|은|는|을|를)|(?:고의|과실|인과관계)(?:가|는|은|이|를|을|도)"
+    r"|성립|구성요건|해당(?:하|되|한|됨|함)|인정(?:되|된|할|하여야)|위반|(?:에|와|과)\s*(?:반하|반한|부합|저촉)|침해|명예|증명|증거능력|신빙|일관"
+    r"|보아야|봐야|(?:여야|해야)\s*(?:한|하)|(?:할|볼|될|쓸)\s*수\s*(?:있|없)(?!었)|보기\s*어렵|단정(?:할|하기)|죄가\s")
+_LAW_SOURCE_RE = re.compile(r"대법원|헌법재판소|판례|판결(?:은|도|에\s*(?:따르면|의하면))|제\s*\d+\s*조|법령상|법률상")
+_CLAUSE_RE = re.compile(r"(?<=[가-힣](?:고|며|나|니))\s*,\s*|(?<=므로)\s*,?\s+|(?<=지만)\s*,?\s+|(?<=[았었였했렸졌갔왔있없]고)\s+|(?<=[았었였했렸졌갔왔있없]으[며나])\s+")
+# 누가 무슨 말을 했다는 것은 그 말에 법률 용어가 있어도 사실이다.
+_SPEECH_RE = re.compile(r"고\s+(?:\S+\s+)?(?:말|답|통지|통보|약속|고지|요구|요청|지시|전)(?:하|했|한|달)\S*$")
+_FRAME_RE = re.compile(r"(?P<end>다|이라|라)고\s*(?:주장|반박|항변|해명|설명|진술|답변|다투|다툰|다퉜)\S*$")
+_CONNECTIVE_RE = re.compile(r"(?:으므로|으며|으나|으니|지만|므로|고|며|나|니)$")
+_DENIAL_RE = re.compile(r"부인|없(?:다|었|고|으|음)|아니|않|못하|못했|뿐|불과|사실무근")
+_LEGAL_TITLE_RE = re.compile(r"(?:적법|위법|정당|부당|타당|신빙)성|책임|(?:죄|권)(?:의|\s|$)|법리|공방")
+# 재판·수사 절차의 줄은 다투는 일이 일어난 자리가 아니라 그 다툼을 말한 자리다.
+_PROCEEDING_RE = re.compile(r"공판|기소|선고|구형|구속영장|영장실질심사|송치|항소|상고|소환|판결|변론")
+
+
+def _finished(clause: str) -> str:
+    """이어 적은 절을 끝맺는다: '승낙을 받았고' → '승낙을 받았음'"""
+    text = clause.strip(" ,")
+    stem = _CONNECTIVE_RE.sub("", text)
+    if stem == text:
+        return noun_style(text)
+    if stem.endswith("하") and text.endswith(("하고", "하며", "하나", "하니", "하므로")):
+        stem = stem[:-1] + "한"
+    return noun_style(stem + "다")
+
+
+def fact_part(text: str) -> str:
+    """주장에서 무슨 일이 있었는지에 관한 절만 명사형으로 남긴다. 법리·평가뿐이면 빈 문자열."""
+    kept: List[str] = []
+    for sentence in sentences(text):
+        for clause in filter(str.strip, _CLAUSE_RE.split(sentence)):
+            clause = _FRAME_RE.sub(lambda m: "다" if m["end"] == "다" else "이다", clause.strip(" .)）"))
+            bare = re.sub(r"[“\"'‘][^”\"'’]*[”\"'’]", "", clause)      # 남의 말을 옮긴 부분은 평가가 아니다
+            legal = _LEGAL_RE.search(" ".join(bare.split()[-3:])) and not _SPEECH_RE.search(bare)
+            if not (legal or _LAW_SOURCE_RE.search(bare)):
+                kept.append(_finished(clause))
+    return ". ".join(kept)
+
+
+def _differs(positions: Sequence[Position]) -> bool:
+    """양쪽이 말하는 사실이 다른가. 어느 한쪽이라도 법리만 말하면 제외한다."""
+    facts = [(p.party, fact_part(p.text)) for p in positions]
+    if not facts or not all(fact for _, fact in facts):
+        return False
+    return len({party for party, _ in facts}) > 1 or any(_DENIAL_RE.search(fact) for _, fact in facts)
 
 
 @dataclass(frozen=True)
@@ -50,8 +101,7 @@ class Position:
     section: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
-        first = next(iter(sentences(self.text)), self.text)
-        return {"party": self.party, "text": self.text, "summary": noun_style(first),
+        return {"party": self.party, "text": self.text, "summary": fact_part(self.text),
                 "document_id": self.document_id, "page": self.page, "section": self.section}
 
 
@@ -65,6 +115,7 @@ class Dispute:
     day: Optional[Tuple[Optional[int], int, int]] = None
     anchor: Optional[Tuple[str, int, int]] = None
     words: FrozenSet[str] = field(default_factory=frozenset)
+    passages: Tuple[Tuple[str, int, int], ...] = ()     # 그 일을 서술한 문단(블록, 시작, 끝)
 
 
 def _party(text: str) -> str:
@@ -180,7 +231,17 @@ def read_disputes(doc: NormalizedDocument) -> List[Dispute]:
         out.extend(_rebuttals(block.text, lines, block.block_id,
                               {"document_id": doc.document_id, "page": block.page, "section": str(path)}))
     close()
-    return out
+    paragraphs = [(b.block_id, start, end, text_words(b.text[start:end])) for b in doc.body_blocks()
+                  if not (b.attributes or {}).get("cells") for start, end in paragraph_spans(b.text, (b.attributes or {}).get("lines"))]
+    return [replace(d, passages=tuple(
+        (block_id, start, end) for block_id, start, end, words in paragraphs if _told_in(d, words)))
+        if d.topic and not d.day else d for d in out if _differs(d.positions)]
+
+
+def _told_in(dispute: Dispute, words: FrozenSet[str]) -> bool:
+    """문단이 쟁점의 낱말을 모두 담고 당사자를 한 사람이라도 말하는가."""
+    return all(_mentions(w, words) for w in dispute.words) and any(
+        _mentions(n, words) for p in dispute.positions for n in _names(p.party))
 
 
 def _row_text(row: Dict[str, Any]) -> str:
@@ -196,12 +257,17 @@ def _mentions(word: str, words: FrozenSet[str]) -> bool:
 
 
 def _find_row(dispute: Dispute, rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    if dispute.anchor:
-        block_id, start, end = dispute.anchor
-        hit = [r for r in rows if r["document_id"] == dispute.document_id and any(
+    def written_in(row: Dict[str, Any], place: Tuple[str, int, int]) -> bool:
+        block_id, start, end = place
+        return row["document_id"] == dispute.document_id and any(
             p.get("block_id") == block_id and p.get("span") and p["span"][0] < end and start < p["span"][1]
-            for p in (r, *r["same_time_statements"]))]
+            for p in (row, *row["same_time_statements"]))
+
+    if dispute.anchor:
+        hit = [r for r in rows if written_in(r, dispute.anchor)]
         return hit[0] if len(hit) == 1 else None
+    if not any(_PROCEEDING_RE.search(w) for w in dispute.words):
+        rows = [r for r in rows if not _PROCEEDING_RE.search(r["formatted_content"])]
     ranked: List[Tuple[Tuple[int, int, int], Dict[str, Any]]] = []
     for row in rows:
         if dispute.day:
@@ -217,6 +283,12 @@ def _find_row(dispute: Dispute, rows: Sequence[Dict[str, Any]]) -> Optional[Dict
         ranked.append(((sum(_mentions(w, core) for w in dispute.words),
                         sum(_mentions(w, last) for w in dispute.words),       # '회수 통보'보다 '회수'
                         sum(_mentions(n, words) for p in dispute.positions for n in _names(p.party))), row))
+    if not ranked:
+        # 사실 줄에 쟁점의 낱말이 없으면 그 일을 서술한 문단에서 나온 줄을 찾는다.
+        said = text_words(" ".join(p.text for p in dispute.positions))
+        ranked = [((sum(_mentions(n, text_words(_row_text(r))) for p in dispute.positions for n in _names(p.party)),
+                    len(said & text_words(_row_text(r))), 0), r)
+                  for r in rows if any(written_in(r, place) for place in dispute.passages)]
     if not ranked:
         return None
     best = max(score for score, _ in ranked)
@@ -241,6 +313,8 @@ def _bracketed(text: str, row: Dict[str, Any]) -> Tuple[Tuple[Position, ...], st
                 break
             found.append(Position(party, item["text"].strip(), row["document_id"], row["page"], row["section"]))
         else:
+            if not _differs(found):
+                continue
             return tuple(found), (text[:bracket.start()] + text[bracket.end():]).strip()
     return (), text
 
@@ -261,7 +335,7 @@ def attach_disputes(rows: List[Dict[str, Any]], disputes: Iterable[Dispute]) -> 
         own = [r for r in rows if r["document_id"] == dispute.document_id]
         row = _find_row(dispute, own) or (_find_row(dispute, [r for r in rows if r not in own]) if dispute.topic else None)
         if row is not None:
-            row["disputes"].append({"topic": dispute.topic, "positions": [p.to_dict() for p in dispute.positions]})
+            row["disputes"].append({"topic": "" if _LEGAL_TITLE_RE.search(dispute.topic) else dispute.topic, "positions": [p.to_dict() for p in dispute.positions]})
     for row in rows:
         found, rest = _bracketed(row["formatted_content"], row)
         if not found:

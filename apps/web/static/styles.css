@@ -3100,7 +3100,7 @@ section[data-panel] .link-button.small { padding: 3px 8px; min-height: 0; border
 .evidence-number + .evidence-caption + .evidence-text { display: block; margin-top: 4px; }
 .evidence-jump { display: block; margin-top: 8px; padding: 4px 10px; font-size: 13px; }
 .finding-navigation { justify-content: flex-start; align-items: center; gap: 8px; padding: 0 0 10px; }
-/* TK-268 Time-Table 양측 입장 */
+/* TK-268 Time-Table 양측이 말하는 사실의 차이 */
 .timeline-positions { margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--color-surface-subtle); border-radius: 0 8px 8px 0; font-size: 13.5px; line-height: 1.65; }
 .timeline-positions-title { font-weight: 700; color: var(--accent); font-size: 12.5px; }
 .timeline-positions-topic { font-weight: 600; margin-top: 2px; }

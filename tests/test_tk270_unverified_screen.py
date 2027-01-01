@@ -1,4 +1,4 @@
-"""TK-268·269·270 화면: 상세 창(본문 가독성·좌우 연결·발췌 중복·검토 입력 삭제), Time-Table 양측 입장, 미확인 유형 묶음.
+"""TK-268·269·270 화면: 상세 창(본문 가독성·좌우 연결·발췌 중복·검토 입력 삭제), Time-Table에서 양측이 말하는 사실의 차이, 미확인 유형 묶음.
 
 사용자 지시(2026-12-31~2027-01-01). 시험 자료는 모두 합성이다.
 """
@@ -48,14 +48,14 @@ FINDINGS = [
 TIMELINE = [{
     "event_id": "E1", "date": "2024-05-01", "time": "", "formatted_content": "피고가 잔금 지급을 거절함",
     "description": "피고는 2024. 5. 1. 잔금 지급을 거절하였다.", "document_id": "d1", "page": 1, "evidence": [],
-    "disputes": [{"topic": "잔금 지급 거절의 정당성", "positions": [
-        {"party": "원고", "text": "지급 거절은 계약 위반이라고 주장한다.", "summary": "지급 거절은 계약 위반임", "document_id": "d1", "page": 1, "section": ""},
-        {"party": "피고", "text": "하자가 있어 정당하다고 주장한다.", "summary": "하자가 있어 정당함", "document_id": "d1", "page": 2, "section": "제2장 2."}]}],
+    "disputes": [{"topic": "하자 통지 여부", "positions": [
+        {"party": "원고", "text": "하자를 통지받은 적이 없다.", "summary": "하자를 통지받은 적이 없음", "document_id": "d1", "page": 1, "section": ""},
+        {"party": "피고", "text": "전화로 하자를 통지하였으므로 정당하다.", "summary": "전화로 하자를 통지하였음", "document_id": "d1", "page": 2, "section": "제2장 2."}]}],
 }, {
     "event_id": "E2", "date": "2024-06-01", "time": "", "formatted_content": "원고가 내용증명을 보냄",
     "description": "원고가 내용증명을 보냄", "document_id": "d1", "page": 1, "evidence": [],
-    "disputes": [{"topic": "통지의 효력", "positions": [
-        {"party": "원고", "text": "적법한 최고이다.", "summary": "적법한 최고임", "document_id": "d1", "page": 1, "section": ""}]}],
+    "disputes": [{"topic": "내용증명 도달", "positions": [
+        {"party": "원고", "text": "받은 적이 없다.", "summary": "받은 적이 없음", "document_id": "d1", "page": 1, "section": ""}]}],
 }]
 
 
@@ -228,13 +228,13 @@ def test_timeline_shows_positions_under_the_fact(browser, width, height):
     page.evaluate("switchTab('timeline')")
     first, second = (page.locator("#timelineRows tr").nth(i) for i in range(2))
     box = first.locator(".timeline-positions")
-    expect(box.locator(".timeline-positions-title")).to_have_text("양측 입장")
-    expect(box.locator("li")).to_have_text([re.compile("^원고.*지급 거절은 계약 위반임"), re.compile("^피고.*하자가 있어 정당함")])
+    expect(box.locator(".timeline-positions-title")).to_have_text("양측이 말하는 사실이 다름")
+    expect(box.locator("li")).to_have_text([re.compile("^원고.*하자를 통지받은 적이 없음"), re.compile("^피고.*전화로 하자를 통지하였음")])
     expect(box.locator("li").nth(1)).to_contain_text("제2장")
-    expect(second.locator(".timeline-positions-title")).to_have_text("한쪽 입장만 기재")
+    expect(second.locator(".timeline-positions-title")).to_have_text("한쪽이 다르게 말함")
     page.locator("#copyTimelineMarkdown").click()
     row = page.evaluate("window.__md").splitlines()[2]
-    assert "원고: 지급 거절은 계약 위반임" in row and "피고: 하자가 있어 정당함" in row
+    assert "원고: 하자를 통지받은 적이 없음" in row and "피고: 전화로 하자를 통지하였음" in row
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     # Time-Table에서 원문을 열면 그 문장이 표시된다.
     first.locator(".timeline-source-link").click()
