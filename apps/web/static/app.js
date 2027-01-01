@@ -1076,8 +1076,6 @@ function switchTab(tab) {
     el.setAttribute("aria-current", el.dataset.tab === tab ? "page" : "false");
   });
   document.querySelectorAll("[data-panel]").forEach(el => el.hidden = el.dataset.panel !== tab);
-  const overview = $("templateAOverview");
-  if (overview) overview.hidden = tab !== "documents";
   const overviewBtn = $("overviewToggleBtn");
   if (overviewBtn) overviewBtn.classList.toggle("active", tab === "documents");
   syncMobileBottomNav(tab);
@@ -1226,8 +1224,6 @@ function decorateJobControls() {
   if (!jc) return;
   const activeTab = document.querySelector(".tabs button.active")?.dataset?.tab || "documents";
   const overviewBtn = button("프로젝트 개요", () => {
-    const overview = $("templateAOverview");
-    if (overview) overview.hidden = false;
     switchTab("documents");
     window.scrollTo({top: 0, behavior: "smooth"});
   }, `subnav-overview-btn${activeTab === "documents" ? " active" : ""}`);
@@ -1450,7 +1446,6 @@ const TEMPLATE_A_SVGS = {
   shield: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M14 3.2L22.5 6.8V13.6C22.5 19.1 18.8 23.4 14 25C9.2 23.4 5.5 19.1 5.5 13.6V6.8L14 3.2Z" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.8" stroke-linejoin="round"/><path d="M10.3 14.1L12.9 16.7L18.1 11.5" stroke="#0f766e" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   aiChip: `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><g stroke="#6366f1" stroke-width="1.8" stroke-linecap="round"><line x1="11" y1="2.5" x2="11" y2="6.5"/><line x1="16" y1="2.5" x2="16" y2="6.5"/><line x1="21" y1="2.5" x2="21" y2="6.5"/><line x1="11" y1="25.5" x2="11" y2="29.5"/><line x1="16" y1="25.5" x2="16" y2="29.5"/><line x1="21" y1="25.5" x2="21" y2="29.5"/><line x1="2.5" y1="11" x2="6.5" y2="11"/><line x1="2.5" y1="16" x2="6.5" y2="16"/><line x1="2.5" y1="21" x2="6.5" y2="21"/><line x1="25.5" y1="11" x2="29.5" y2="11"/><line x1="25.5" y1="16" x2="29.5" y2="16"/><line x1="25.5" y1="21" x2="29.5" y2="21"/></g><rect x="6.5" y="6.5" width="19" height="19" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.8"/><rect x="9.5" y="9.5" width="13" height="13" rx="2.2" fill="#ffffff" stroke="#818cf8" stroke-width="1.2" stroke-dasharray="2 1.5"/><text x="16" y="18.6" text-anchor="middle" fill="#4338ca" font-size="8.2" font-weight="800" font-family="Pretendard, sans-serif">AI</text></svg>`,
   calendar: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="4" y="6" width="20" height="18" rx="3.2" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.8"/><path d="M4 11.2H24" stroke="#0d9488" stroke-width="1.8"/><path d="M9.5 3.8V7.6M18.5 3.8V7.6" stroke="#0f766e" stroke-width="1.8" stroke-linecap="round"/><rect x="8.2" y="14.5" width="3.2" height="3.2" rx="0.8" fill="#0f766e"/><rect x="12.8" y="14.5" width="3.2" height="3.2" rx="0.8" fill="#0d9488"/><rect x="17.4" y="14.5" width="3.2" height="3.2" rx="0.8" fill="#0d9488"/></svg>`,
-  warningTriangle: `<svg viewBox="0 0 44 44" fill="none" aria-hidden="true"><defs><linearGradient id="warnGrad" x1="22" y1="4" x2="22" y2="39" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fde047"/><stop offset="55%" stop-color="#f59e0b"/><stop offset="100%" stop-color="#d97706"/></linearGradient></defs><path d="M20.1 6.8C20.9 5.3 23.1 5.3 23.9 6.8L39.6 34.8C40.4 36.2 39.4 38 37.7 38H6.3C4.6 38 3.6 36.2 4.4 34.8L20.1 6.8Z" fill="url(#warnGrad)" stroke="#92400e" stroke-width="2"/><path d="M22 15.5V25.5" stroke="#451a03" stroke-width="3" stroke-linecap="round"/><circle cx="22" cy="31.2" r="1.9" fill="#451a03"/></svg>`,
 };
 
 function svgEl(markup, cls = "kpi-svg-icon") {
@@ -1461,6 +1456,7 @@ function svgEl(markup, cls = "kpi-svg-icon") {
 
 function renderSummary() {
   $("summary").replaceChildren();
+  $("summary").parentElement.querySelector(".run-status-line")?.remove();
   let aiStatus = "미분석";
   let fakeCaseCount = 0, unconfirmedCount = 0;
   const docs = state.result?.documents || [];
@@ -1555,96 +1551,8 @@ function renderSummary() {
     line.append(node("strong", `${label(state.run.state)}: `),
       document.createTextNode(state.run.state === "PARTIAL_COMPLETED" ? `${unverifiedItemsCount}건을 확인하지 못했습니다. ` : "검증이 끝나지 않았습니다. "));
     line.append(button("사유 보기", action(explainRunStatus), "link-button small"));
-    $("summary").append(line);
+    $("summary").after(line);  // 자료 카드까지 개요 줄 전체 폭
   }
-  renderTemplateAOverview({aiStatus, fakeCaseCount, unconfirmedCount, sourceCount, legalCount: legalCount ?? 0, includedDocs, totalDocs});
-}
-
-function renderTemplateAOverview(stats) {
-  const root = $("templateAOverview");
-  if (!root) return;
-  root.replaceChildren();
-
-  // 확인 사항 패널: 개요 폭 전체의 낮은 띠(왼쪽 제목, 오른쪽 사유 카드). 사용자 11-14 배치안 A.
-  const midGrid = node("div", null, "overview-mid-grid");
-
-  // 좌측 경고 패널
-  const warnCard = node("article", null, "overview-warning-card");
-  const reasons = [];
-  // TK-171 보완 D4: 사유마다 그 지표의 값만 쓴다(출처 미확인 인용 · 자동 확인 미완료 · 법률적으로 무리한 주장을 섞지 않는다).
-  if (state.run && stats.sourceCount > 0) {
-    reasons.push({
-      title: `공식 원문으로 확인하지 못한 인용 ${stats.sourceCount}건`,
-      desc: "인용된 법령·판례 가운데 공식 DB에서 원문을 확인하지 못한 항목입니다. 존재하지 않는다는 뜻은 아닙니다.",
-      tab: "review",
-    });
-  }
-  // TK-264: 적용성 판단만 남은 인용은 '자동 확인을 끝내지 못한 항목'으로 세지 않는다.
-  const unverifiedCount = state.run ? (state.run.unverified_items || []).filter(item => isTrulyUnverified(item)).length : 0;
-  if (unverifiedCount > 0) {
-    reasons.push({
-      title: `자동 확인을 끝내지 못한 항목 ${unverifiedCount}건`,
-      desc: "조회 실패·범위 밖 등으로 자동 검증이 끝나지 않은 항목입니다. 사유는 검증 결과에서 확인합니다.",
-      tab: "review",
-    });
-  }
-  if (state.run && stats.legalCount > 0) {
-    reasons.push({
-      title: `법률적으로 무리한 주장 ${stats.legalCount}건`,
-      desc: "판례·법령 취지와 맞지 않거나 참고자료와 모순되는 주장입니다. 위법 판단이 아니라 검토 대상입니다.",
-      tab: "legal-claims",
-    });
-  }
-  const needsReview = reasons.length > 0;
-  if (!reasons.length) {
-    reasons.push(
-      {
-        title: state.run ? "출처 및 판례·법령 원문 대조 확인" : `검토 대상 자료 ${stats.includedDocs}건 검증 대기`,
-        desc: state.run ? "검증 결과 탭에서 세부 판례·법령 인용 내역과 원문 대조 결과를 확인하세요." : "우측 상단의 ‘검증 시작’ 버튼을 눌러 자동 검증과 전문가 검토 항목을 생성하십시오.",
-        tab: "review",
-      },
-      {
-        title: "법률적 주장 타당성 및 AI 작성·보안 진단",
-        desc: "문서 내 법리 전개 타당성과 AI 작성 가능성·보안 진단 결과를 함께 검토할 수 있습니다.",
-        tab: "legal-claims",
-      }
-    );
-  }
-
-  const warnHead = node("div", null, "overview-warning-head");
-  const warnTitleBox = node("div", null, "overview-warning-titlebox");
-  const headline = needsReview
-    ? `확인이 필요한 사항 ${reasons.length}가지`
-    : "검토 안내 — 주요 확인 항목";
-  warnTitleBox.append(
-    node("h3", headline),
-    node("p", needsReview ? "자동 검증에서 찾은 문제와 확인하지 못한 항목입니다. 눌러서 내용을 보세요."
-      : state.run ? "자동 검증에서 따로 표시할 사항이 없습니다. 세부 결과는 각 탭에서 확인합니다."
-      : "아직 검증하지 않았습니다. 검증을 시작하면 확인이 필요한 사항이 여기에 모입니다.")
-  );
-  warnHead.append(svgEl(TEMPLATE_A_SVGS.warningTriangle, "overview-warn-icon"), warnTitleBox);
-
-  const warnBody = node("div", null, "overview-warning-body");
-  const reasonList = node("div", null, "overview-reason-list");
-  reasons.slice(0, 3).forEach((r, idx) => {
-    const item = node("div", null, "overview-reason-item");
-    item.setAttribute("role", "button");
-    item.tabIndex = 0;
-    const num = node("span", String(idx + 1), "overview-reason-num");
-    const txt = node("div", null, "overview-reason-text");
-    txt.append(node("strong", r.title), node("p", r.desc));
-    item.append(num, txt);
-    item.onclick = () => switchTab(r.tab);
-    item.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); switchTab(r.tab); } };
-    reasonList.append(item);
-  });
-  warnBody.append(reasonList);
-  warnCard.append(warnHead, warnBody);
-
-  // 사용자 11-14: 최근 작업 활동·핵심 기능 바로가기는 현재 화면에 없는 기능·배치라 넣지 않는다(확인 사항 패널만).
-  midGrid.append(warnCard);
-
-  root.append(midGrid);
   icons();
 }
 
@@ -3756,8 +3664,11 @@ function renderAIVerification() {
           scopeText = `작성 주체 검토 범위: ${rulePart} · 외부 AI 모델 ${inspected}/${total}자 (${aiState}). 직접 인용·문서 속 지시문은 작성 주체 근거에서 제외합니다.`;
         } else if (coverage.is_full_coverage) {
           const ruleNote = ruleChars != null ? ` (규칙 전수 ${ruleChars}자)` : "";
-          scopeText = `작성 주체 검토 범위: ${inspected}/${total}자 · 대상 본문 전체${ruleNote}. 직접 인용·문서 속 지시문은 작성 주체 근거에서 제외합니다.`;
-        } else {
+          const split = coverage.segment_count > 1 ? `, ${coverage.segment_count}개 구간으로 나누어 모두 검토` : "";
+          scopeText = `작성 주체 검토 범위: ${inspected}/${total}자 · 대상 본문 전체${split}${ruleNote}. 직접 인용·문서 속 지시문은 작성 주체 근거에서 제외합니다.`;
+        } else if (coverage.sampling_mode === "segmented") {
+          scopeText = `작성 주체 검토 범위: 외부 AI 모델 ${inspected}/${total}자 · ${coverage.segment_count}개 구간 중 ${coverage.reviewed_segments}개만 답을 받았습니다. 나머지 구간은 모델이 검토하지 못했습니다.`;
+        } else {  // 이전 판에서 앞·중간·뒤만 뽑아 본 결과
           const ruleNote = ruleChars != null ? ` (규칙 기반 ${ruleChars}자 전수 검사 완료)` : "";
           scopeText = `작성 주체 검토 범위: 외부 AI 모델 표본 ${inspected}/${total}자 · 일부 표본${ruleNote}. 직접 인용·문서 속 지시문은 작성 주체 근거에서 제외합니다.`;
         }
@@ -4162,8 +4073,6 @@ document.querySelectorAll("[data-tab]").forEach(el => el.onclick = () => switchT
 document.querySelectorAll("[data-mobile-nav]").forEach(el => el.onclick = () => {
   const navKey = el.dataset.mobileNav;
   if (navKey === "home") {
-    const overview = $("templateAOverview");
-    if (overview) overview.hidden = false;
     switchTab("documents");
     syncMobileBottomNav("home");
     window.scrollTo({top: 0, behavior: "smooth"});

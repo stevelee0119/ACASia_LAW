@@ -950,143 +950,6 @@ main {
   text-overflow: ellipsis
 }
 
-/* Template A Overview Dashboard (#templateAOverview) */
-.template-a-overview {
-  margin: 14px 0 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px
-}
-
-.overview-mid-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);  /* 사용자 11-14: 최근 작업 활동 제외 — 사람 검토 패널만 */
-  gap: 16px;
-  align-items: stretch
-}
-
-.overview-warning-card {
-  background: linear-gradient(135deg, #fffdf7 0%, #fef2d6 58%, #fde5b4 100%);
-  border: 1.5px solid #f0c265;
-  border-radius: 16px;
-  padding: 14px 18px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 6px 20px rgba(217, 119, 6, 0.09);
-  display: flex;
-  flex-direction: row;  /* 사용자 11-14 배치안 A: 왼쪽 제목, 오른쪽 사유 카드의 낮은 띠 */
-  align-items: center;
-  gap: 20px;
-  position: relative;
-  overflow: hidden
-}
-
-.overview-warning-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  flex: 0 0 290px
-}
-
-.overview-warn-icon {
-  width: 38px;
-  height: 38px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  filter: drop-shadow(0 3px 6px rgba(180, 83, 9, 0.25))
-}
-
-.overview-warn-icon svg {
-  width: 38px;
-  height: 38px
-}
-
-.overview-warning-titlebox {
-  flex: 1;
-  min-width: 0
-}
-
-.overview-warning-titlebox h3 {
-  font-size: 18px;
-  font-weight: 800;
-  color: #78350f;
-  margin: 0 0 3px;
-  letter-spacing: -0.02em
-}
-
-.overview-warning-titlebox p {
-  margin: 0;
-  font-size: 12.5px;
-  color: #92400e;
-  font-weight: 600
-}
-
-.overview-warning-body {
-  flex: 1;
-  min-width: 0
-}
-
-.overview-reason-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 10px
-}
-
-.overview-reason-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid rgba(245, 158, 11, 0.38);
-  border-radius: 12px;
-  padding: 11px 14px;
-  cursor: pointer;
-  box-shadow: 0 2px 6px rgba(120, 53, 15, 0.05);
-  transition: transform 0.12s ease, box-shadow 0.12s ease
-}
-
-.overview-reason-item:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 10px rgba(120, 53, 15, 0.1)
-}
-
-.overview-reason-num {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 1px;
-  box-shadow: 0 2px 4px rgba(217, 119, 6, 0.3)
-}
-
-.overview-reason-text {
-  flex: 1;
-  min-width: 0
-}
-
-.overview-reason-text strong {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 800;
-  color: #0f172a;
-  margin-bottom: 3px;
-  line-height: 1.35
-}
-
-.overview-reason-text p {
-  margin: 0;
-  font-size: 12px;
-  color: #475569;
-  line-height: 1.45
-}
-
 .tabs {
   display: flex;
   border-bottom: 1px solid var(--line);
@@ -1682,21 +1545,6 @@ table {
     padding: 8px 10px;
   }
 
-  .overview-mid-grid {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-
-  .overview-warning-card {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-  }
-
-  .overview-warning-head {
-    flex: none;
-  }
-
   .tabs {
     gap: 6px;
   }
@@ -1814,14 +1662,6 @@ table {
   .kpi-scope-card strong,
   .metric strong {
     font-size: 16px;
-  }
-
-  .overview-warning-card {
-    padding: 14px 16px;
-  }
-
-  .overview-reason-list {
-    grid-template-columns: 1fr;
   }
 
   .tabs {
@@ -2965,7 +2805,7 @@ dialog.admin-detail[open] {display:flex; flex-direction:column;}
 .unverified-card summary { cursor: pointer; color: #92400e; font-weight: 600; }
 .unverified-card .unverified-counts { color: #92400e; }
 .reference-legend { font-size: 12px; color: #64748b; margin: 4px 0 8px; }
-.run-status-line { grid-column: 1 / -1; margin: 6px 0 0; padding: 10px 14px; background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #d97706; border-radius: 8px; }
+.run-status-line { grid-column: 1 / -1; margin: 0; padding: 10px 14px; background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #d97706; border-radius: 8px; }
 .finding-group-reasons { margin: 6px 0 0 20px; }
 .finding-group-reasons .reason-link { text-align: left; white-space: normal; }
 .model-skip-note { margin-top: 6px; }
