@@ -1465,6 +1465,8 @@ function renderSummary() {
       aiStatus = "AI 전체 작성 의심";
     } else if (d.ai_detector_result?.verdict === "AI_PARTIAL_GENERATION" && aiStatus !== "AI 전체 작성 의심") {
       aiStatus = "일부 AI 작성";
+    } else if (d.ai_detector_result?.verdict === "UNCERTAIN" && ["미분석", "인간 작성 유력"].includes(aiStatus)) {
+      aiStatus = "판단 보류";  // TK-275: 분석을 마치고 유보한 것은 미분석이 아니다
     } else if (d.ai_detector_result?.verdict === "HUMAN_AUTHORED_LIKELY" && aiStatus === "미분석") {
       aiStatus = "인간 작성 유력";
     }
@@ -2964,6 +2966,20 @@ function shortReason(text, confirmed) {
   return t;
 }
 
+// TK-276: 배지 색과 사유 머리말을 판정 문구에 맞춘다. '불일치'는 '일치'가 아니고, 지적 없이 일부만 확인한 인용은 의심이 아니다.
+function reviewVerdictTone(item) {
+  const verdict = String(item.verdict_label || "");
+  const suspect = badge => ({badge, heading: "의심 사유: "});
+  if (verdict.includes("부당") || verdict.includes("결여")) return suspect("CRITICAL");
+  if (verdict.includes("불일치")) return suspect("HIGH");
+  if (verdict.includes("일치") || (!verdict && item.official_status === "OFFICIAL_CONFIRMED")) return {badge: "SUCCESS", heading: "확인 결과: "};
+  if (item.kind === "CITATION" && item.severity === "INFO") {
+    if (item.official_status === "NOT_ASSESSED") return {badge: "INFO", heading: item.finding_ids?.length ? "확인 필요: " : "확인 결과: "};
+    if (item.official_status === "UNVERIFIED_SCOPE") return {badge: "INFO", heading: "확인 필요: "};
+  }
+  return suspect("HIGH");
+}
+
 function renderReviewRow(item, tier, findingsMap) {
   const tr = node("tr");
   if (item.item_id) tr.id = `row_${item.item_id}`;
@@ -3071,12 +3087,8 @@ function renderReviewRow(item, tier, findingsMap) {
 
   // 3열: 근거 확인 결과 / 법리 검토 결과 및 근거
   const tdBasis = node("td");
-  let verdictCls = "badge HIGH";
-  if (item.official_status === "OFFICIAL_CONFIRMED" || item.verdict_label?.includes("일치")) {
-    verdictCls = "badge SUCCESS";
-  } else if (String(item.verdict_label).includes("부당") || String(item.verdict_label).includes("결여")) {
-    verdictCls = "badge CRITICAL";
-  }
+  const tone = reviewVerdictTone(item);
+  const verdictCls = `badge ${tone.badge}`;
   const badges = node("div", null, "review-verdict-badges");
   badges.append(
     node("span", label(item.severity), `badge ${item.severity}`),
@@ -3172,9 +3184,11 @@ function renderReviewRow(item, tier, findingsMap) {
       // V1.0.0 7-5: 문장을 자르지 않는다. 길면 4줄까지 보이고 '더보기'로 펼친다.
       const reasonLine = node("p", null, "summary-line summary-reason clamp");
       // TK-264: 공식 기록과 일치한 행에는 '의심 사유'가 아니라 '확인 결과'라고 적는다.
-      const confirmed = verdictCls === "badge SUCCESS";
-      const reasonText = shortReason(rawReason, confirmed);
-      reasonLine.append(node("strong", confirmed ? "확인 결과: " : "의심 사유: "), document.createTextNode(reasonText));
+      // 원문은 일치해도 붙은 지적의 내용을 사유로 적을 때는 '확인 결과'가 아니다.
+      const flagged = tone.badge === "SUCCESS" && item.severity !== "INFO" && leadF && rawReason === String(leadF.detail || "").trim();
+      const heading = flagged ? "의심 사유: " : tone.heading;
+      const reasonText = shortReason(rawReason, heading === "확인 결과: ");
+      reasonLine.append(node("strong", heading), document.createTextNode(reasonText));
       if (reasonText !== friendlyText(rawReason)) reasonLine.title = friendlyText(rawReason);
       summaryBox.append(reasonLine);
     }

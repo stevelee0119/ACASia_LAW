@@ -273,7 +273,7 @@ def test_statute_shaped_admin_rule_is_labelled_as_admin_rule():
     ("ADMIN_APPEAL", "PARTIALLY_VERIFIED", {"source_id": "1"}, "공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)"),
     ("INTERPRETATION", "PARTIALLY_VERIFIED", {"source_id": "1"}, "공식 목록과 번호 일치 (내용·사건 적용은 직접 검토)"),
     ("STATUTE", "PARTIALLY_VERIFIED", {"source_id": "1", "rule_name": "규정"}, "공식 목록과 이름 일치 (내용·사건 적용은 직접 검토)"),
-    ("STATUTE", "PARTIALLY_VERIFIED", {"source_id": "1"}, "검토 완료"),
+    ("STATUTE", "PARTIALLY_VERIFIED", {"source_id": "1"}, "일부만 확인 (원문은 직접 검토)"),
     ("INTERPRETATION", "PARTIALLY_VERIFIED", None, "같은 번호의 기록이 여러 건 (직접 선택 필요)"),
     ("ADMIN_APPEAL", "UNVERIFIED", None, "미확인 범위"),
 ])
