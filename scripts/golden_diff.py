@@ -48,6 +48,8 @@ VOLATILE_KEYS = frozenset({
     "started_at", "finished_at", "created_at", "generated_at", "checked_at", "retrieved_at", "fetched_at",
     "elapsed_ms", "elapsed_seconds", "duration_ms", "duration_seconds", "seconds", "wall_seconds",
     "latency_ms", "timings", "stage_seconds", "stage_timings",
+    # 돌린 날짜. 한국 자정을 걸친 두 실행이 이 칸만으로 달라졌다(2027-01-03). 날짜에 따라 달라지는 판정은 그대로 비교된다.
+    "current_date",
 })
 # 난수 식별자: `F_…`·`CIT_…`(12자). `AUTH_CIT_…`처럼 앞말이 붙은 것은 끝의 `CIT_…`만 바꿔 같은 번호를 가리키게 한다.
 # 난수 식별자에서 만든 `source-…`(24자)·`REQ_…`(10자)도 같이 바꾼다.
@@ -189,6 +191,9 @@ def _canonical_graph(node: Any) -> Any:
 
 
 def snapshot(groups: Iterable[Tuple[str, List[Path]]], *, progress: bool = True) -> Dict[str, Any]:
+    # OCR 한 번의 시간 한도(기본 30초)는 부하에 따라 넘기도 해서, 같은 코드의 결과가 실행마다 달라졌다(이미지 글 층이
+    # 한쪽에만 생김 — 저장본 둘을 함께 돌렸을 때). 비교용 실행에서는 한도를 넉넉히 둔다. 밖에서 준 값이 있으면 그대로 쓴다.
+    os.environ.setdefault("LV_OCR_TIMEOUT_SECONDS", "900")
     out: Dict[str, Any] = {}
     for name, files in groups:
         if progress:
