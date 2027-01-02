@@ -147,3 +147,44 @@ def test_the_tests_that_read_documents_are_listed_for_the_light_run():
     assert "tests/test_update_readme.py" in listed
     assert "tests/test_ci_change_scope.py" in listed
     assert all(name.startswith("tests/") and name.endswith(".py") for name in listed)
+
+
+def _event(tmp_path, monkeypatch, name, payload):
+    import json
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps(payload), encoding="utf-8")
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", name)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "env"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("RUNNER_TEMP", raising=False)
+    return out
+
+
+def test_the_whole_command_reaches_the_light_run_for_a_documents_only_push(tmp_path, monkeypatch, capsys):
+    """첫 판은 `os`를 가져오지 않아 실제 실행이 늘 '판단 오류 → 전체 검사'로 떨어졌다(2027-01-02, 51114bc에서 확인).
+    오류가 안전한 쪽으로 떨어져 시험이 잡지 못했다. 명령 전체를 돌려 가벼운 검사까지 가는지 본다."""
+    out = _event(tmp_path, monkeypatch, "pull_request", _sync())
+    monkeypatch.setattr(scope, "git_changed", lambda old, new, merge_base: ["docs/a.md"])
+    monkeypatch.setattr(scope, "git_is_ancestor", lambda old, new: True)
+    monkeypatch.setattr(scope, "api_predecessor_ok", lambda repo, token, name: (lambda sha: (repo, token, name, sha) == (
+        "owner/repo", "token", "점수 하락 게이트", OLD)))
+    assert scope.main(["--check-name", "점수 하락 게이트"]) == 0
+    printed = capsys.readouterr().out
+    assert "판단 중 오류" not in printed and "가벼운 검사" in printed
+    assert out.read_text(encoding="utf-8").strip() == "heavy=false"
+    assert (tmp_path / "env").read_text(encoding="utf-8").strip() == "HEAVY=0"
+
+
+def test_the_whole_command_judges_a_real_event_without_an_internal_error(tmp_path, monkeypatch, capsys):
+    # 저장소에 없는 커밋이면 '조상이 아님'으로 전체 검사다 — 내부 오류로 떨어진 것이 아니어야 한다
+    out = _event(tmp_path, monkeypatch, "pull_request", _sync())
+    assert scope.main(["--check-name", "점수 하락 게이트"]) == 0
+    printed = capsys.readouterr().out
+    assert "판단 중 오류" not in printed and "조상이 아님" in printed
+    assert out.read_text(encoding="utf-8").strip() == "heavy=true"
+
