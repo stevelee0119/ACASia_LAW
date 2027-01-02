@@ -33,10 +33,30 @@ def _path(index: int) -> str:
         {"OC": os.getenv("LV_LAW_GO_KR_OC", ""), "target": target, "type": "XML", "query": query, "display": "1"})
 
 
+def proxy_target() -> tuple[str, int] | None:
+    """HTTPS 프록시가 설정된 환경이면 그 주소. 제품의 조회(httpx)는 이 설정을 따르므로 진단도 같은 길로 보낸다."""
+    value = os.getenv("HTTPS_PROXY") or os.getenv("https_proxy") or ""
+    skip = [item.strip().lstrip(".") for item in (os.getenv("NO_PROXY") or os.getenv("no_proxy") or "").split(",") if item.strip()]
+    if not value or any(HOST == item or HOST.endswith("." + item) for item in skip):
+        return None
+    parsed = urllib.parse.urlsplit(value if "://" in value else "http://" + value)
+    return (parsed.hostname, parsed.port or 8080) if parsed.hostname else None
+
+
+def _connection(connect_timeout: float) -> http.client.HTTPSConnection:
+    context = ssl.create_default_context()
+    proxy = proxy_target()
+    if proxy is None:
+        return http.client.HTTPSConnection(HOST, timeout=connect_timeout, context=context)
+    connection = http.client.HTTPSConnection(proxy[0], proxy[1], timeout=connect_timeout, context=context)
+    connection.set_tunnel(HOST, 443)
+    return connection
+
+
 def attempt(index: int, *, connect_timeout: float, read_timeout: float = 20.0) -> tuple[str, float]:
     """조회 한 번. (결과, 걸린 초). 결과: ok / connect:<오류> / response:<오류> / body(답은 왔으나 조회 결과가 아님)."""
     started = time.monotonic()
-    connection = http.client.HTTPSConnection(HOST, timeout=connect_timeout, context=ssl.create_default_context())
+    connection = _connection(connect_timeout)
     stage = "connect"
     try:
         connection.connect()
@@ -83,7 +103,7 @@ def quick() -> int:
         time.sleep(1.0)
     good = sum(kind == "ok" for kind, _ in rows)
     verdict = "닿음" if good >= QUICK_NEED else "닿지 않음(새 실행기에서 다시 돌린다)"
-    print(f"공식 DB 연결 확인: {verdict} — {summarize(rows)}")
+    print(f"공식 DB 연결 확인({'프록시 경유' if proxy_target() else '직접 연결'}): {verdict} — {summarize(rows)}")
     return 0 if good >= QUICK_NEED else 1
 
 
@@ -98,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         addresses = sorted({item[4][0] for item in socket.getaddrinfo(HOST, 443, proto=socket.IPPROTO_TCP)})
     except OSError:
         addresses = []
-    print(f"이름 풀이: 주소 {len(addresses)}개")
+    print(f"이름 풀이: 주소 {len(addresses)}개, 연결 길: {'프록시 경유' if proxy_target() else '직접 연결'}")
     index = 0
     for label, count, gap in (("간격 5초", 10, 5.0), ("간격 1초", 15, 1.0), ("간격 0.3초", 15, 0.3)):
         rows = []

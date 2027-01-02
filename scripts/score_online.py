@@ -198,6 +198,23 @@ def privacy_blocks(executions: List[Dict[str, Any]]) -> Dict[str, int]:
     return dict(sorted(out.items()))
 
 
+_BLOCK_KINDS = re.compile(r"types=([A-Z][A-Z0-9_]{1,31}:\d{1,6}(?:,[A-Z][A-Z0-9_]{1,31}:\d{1,6}){0,15});")
+_BLOCK_PATHS = re.compile(r"paths=([A-Za-z0-9_.\[\]()+,-]{1,200});")
+
+
+def privacy_block_kinds(executions: List[Dict[str, Any]]) -> Dict[str, int]:
+    """막힌 호출에서 남은 검출의 종류와 자리(칸 이름)를 센다(TK-285). 제품이 만든 안전 요약의 부호만 옮기고 글은 옮기지 않는다."""
+    out: Dict[str, int] = defaultdict(int)
+    for item in executions or []:
+        error = str(item.get("error") or "")
+        if not error.startswith("INPUT_PRIVACY_BLOCKED"):
+            continue
+        kinds, paths = _BLOCK_KINDS.search(error), _BLOCK_PATHS.search(error)
+        if kinds or paths:
+            out[f"{kinds.group(1) if kinds else '-'} @ {paths.group(1) if paths else '-'}"] += 1
+    return dict(sorted(out.items()))
+
+
 def lookup_problem(lookup: Dict[str, Any]) -> Optional[str]:
     if not lookup["requests"]:
         return "공식 DB 조회 기록이 없다"
@@ -264,6 +281,7 @@ def build_card(name: str, result: Dict[str, Any], report: Dict[str, Any], *, sec
     card: Dict[str, Any] = {"set": name, "condition": "공식 DB 켬, AI 모델 3종 켬", "status": "MEASURED", "reason": None,
                             "product_ref": product_ref, "overall": None, "models": models, "lookup": lookup,
                             "privacy_blocks": privacy_blocks(result.get("model_executions") or []),
+                            "privacy_block_kinds": privacy_block_kinds(result.get("model_executions") or []),
                             "by_purpose": purpose_summary(result.get("model_executions") or []),
                             "reruns": result.get("lookup_reruns") or {"rounds": 0, "documents": 0},
                             "seconds": round(seconds)}
@@ -306,6 +324,9 @@ def render(card: Dict[str, Any]) -> str:
     if blocks:
         tail += (f"\n  - 보내기 전 개인정보 검사에서 막힌 호출 {sum(blocks.values())}회(그 단계의 모델 검토는 하지 못함): "
                  + ", ".join(f"{name} {n}" for name, n in blocks.items()))
+        kinds = card.get("privacy_block_kinds") or {}
+        if kinds:
+            tail += "\n  - 막힌 호출에 남은 검출(종류:건수 @ 자리): " + ", ".join(f"{name} ×{n}" for name, n in kinds.items())
     if card["status"] == "NOT_MEASURED":
         return f"{card['set']}: {card['status']} — {card['reason']}\n{tail}"
     lines = [f"{card['set']}: {card['overall']} (결함 {card['defect_items']}건, 확인 오탐 {card['false_positives']}, "
