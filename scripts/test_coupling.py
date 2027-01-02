@@ -66,6 +66,7 @@ def scan(path: Path, root: Path = ROOT) -> List[Row]:
                     aliases[alias.asname or alias.name] = as_module
                 elif owner and alias.name.startswith("_") and not alias.name.startswith("__"):
                     rows.add(("private", owner, alias.name))
+    parametrized, enclosing = _parametrized(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
             if node.attr.startswith("_") and not node.attr.startswith("__"):
@@ -83,6 +84,11 @@ def scan(path: Path, root: Path = ROOT) -> List[Row]:
                 base = base.value
             if isinstance(base, ast.Name) and base.id in aliases and isinstance(attr, ast.Constant):
                 rows.add(("patch", aliases[base.id], ".".join([*reversed(chain), str(attr.value)])))
+            elif isinstance(base, ast.Name) and base.id in aliases and isinstance(attr, ast.Name):
+                # 이름을 변수로 넘기는 꼴(parametrize로 여러 이름을 돌려 가며 바꿔치기). 값을 찾으면 하나씩 적는다.
+                values = parametrized.get((id(enclosing.get(id(node))), attr.id))
+                for value in values or [f"(변수 {attr.id})"]:
+                    rows.add(("patch", aliases[base.id], ".".join([*reversed(chain), value])))
             elif isinstance(target, ast.Constant) and isinstance(target.value, str) and _is_product(target.value):
                 rows |= _dotted_patch(target.value, root)
         elif name.split(".")[-1] == "patch" and args and isinstance(args[0], ast.Constant) \
@@ -104,6 +110,29 @@ def scan(path: Path, root: Path = ROOT) -> List[Row]:
                 if (root / match).is_file():
                     rows.add(("source", match, "(파일 읽기)"))
     return sorted(rows)
+
+
+def _parametrized(tree: ast.AST) -> Tuple[Dict[Tuple[int, str], List[str]], Dict[int, ast.AST]]:
+    """(함수, 인자 이름) → parametrize가 주는 글자 값들, 그리고 노드 → 그 노드를 품은 함수."""
+    values: Dict[Tuple[int, str], List[str]] = {}
+    owner: Dict[int, ast.AST] = {}
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for child in ast.walk(func):
+            owner.setdefault(id(child), func)
+        for decorator in func.decorator_list:
+            if not (isinstance(decorator, ast.Call) and _call_name(decorator.func).endswith("parametrize")
+                    and len(decorator.args) >= 2 and isinstance(decorator.args[0], ast.Constant)
+                    and isinstance(decorator.args[1], (ast.List, ast.Tuple))):
+                continue
+            names = [n.strip() for n in str(decorator.args[0].value).split(",")]
+            for row in decorator.args[1].elts:
+                cells = row.elts if isinstance(row, (ast.Tuple, ast.List)) and len(names) > 1 else [row]
+                for name, cell in zip(names, cells):
+                    if isinstance(cell, ast.Constant) and isinstance(cell.value, str):
+                        values.setdefault((id(func), name), []).append(cell.value)
+    return values, owner
 
 
 def _call_name(func: ast.AST) -> str:

@@ -203,3 +203,26 @@ def test_coupling_scan_finds_private_names_patches_and_source_reads(tmp_path):
     assert ("source", module, "m.run") in rows and ("source", module, "(파일 읽기)") in rows
     totals = test_coupling.totals({"tests/test_x.py": rows})
     assert totals["private_names"] == 2 and totals["patched_names"] == 3 and totals["source_test_files"] == 1
+
+
+def test_coupling_scan_follows_names_passed_through_parametrize(tmp_path):
+    """이름을 parametrize로 돌려 가며 바꿔치기하는 시험도 묶인 이름으로 잡는다(글자 값이 아니면 변수라고 적는다)."""
+    (tmp_path / "packages" / "a").mkdir(parents=True)
+    (tmp_path / "packages" / "a" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "packages" / "a" / "m.py").write_text("", encoding="utf-8")
+    test = tmp_path / "tests" / "test_y.py"
+    test.parent.mkdir()
+    test.write_text(textwrap.dedent('''
+        import pytest
+        from packages.a import m
+
+        @pytest.mark.parametrize("name,label", [("first", "가"), ("second", "나")])
+        def test_broken(monkeypatch, name, label):
+            monkeypatch.setattr(m, name, lambda: 1)
+
+        def test_unknown(monkeypatch, which):
+            monkeypatch.setattr(m, which, lambda: 1)
+    '''), encoding="utf-8")
+    rows = set(test_coupling.scan(test, tmp_path))
+    module = "packages/a/m.py"
+    assert {("patch", module, "first"), ("patch", module, "second"), ("patch", module, "(변수 which)")} <= rows
