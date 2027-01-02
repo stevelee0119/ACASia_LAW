@@ -1,1 +1,10 @@
-[]
+[
+ {
+  "decision": "keep",
+  "version": "0.37.0",
+  "measured_commit": "b66940e",
+  "reason": "구조 개편 0~1단계·2A.1·3.4(리팩터). 오프라인 출력이 같다: 여덟 세트와 픽스처 23묶음 결과 동등 차이 0(1단계는 새 칸 rule_id만 빼고), 여덟 세트 오프라인 점수 그대로. 행동이 달라지는 곳은 검사 단위 오류 격리 하나이며 정상 실행의 결과는 같다. 보고서 JSON의 지적에 rule_id 칸이 더해졌다(기존 칸은 그대로). 새 탐지·결함 수정이 없어 VERSION_POLICY 5절의 '상향 없음(리팩터)'이다. 온라인 경로는 재지 않았다. 구현과 판정이 같은 세션이라 독립 판정이 아니다. 기록: docs/architecture/REFACTORING_PLAN.md 13절.",
+  "decided_by": "Claude Code 평가 세션",
+  "decided_at": "2027-01-02"
+ }
+]
