@@ -234,6 +234,13 @@ _LABELLED_COMPOUND_PERSON_RE = re.compile(
     rf"((?:[가-힣][ \t]?){{1,3}}[가-힣]){_COMPOUND_JOSA}"
     + _LABELLED_PERSON_SUFFIX
 )
+# 이름 바로 뒤가 가운뎃점·전각 쉼표(이어 적은 이름)이거나 붙여 쓴 날인 표시인 꼴(TK-285).
+# 기존 평문 이름표 정규식은 그대로 두고, 그 정규식이 보지 않는 경계만 따로 본다.
+_LABELLED_JOINED_PERSON_RE = re.compile(
+    _LABELLED_PERSON_PREFIX +
+    rf"((?:[가-힣][ \t]?){{1,3}}[가-힣])"
+    rf"(?=[，·ㆍ・]|[(（]인[)）])"
+)
 
 def is_valid_korean_name_structure(raw_name: str, after_text: str = "", is_explicit_label: bool = False) -> bool:
     """이름 후보의 구조적 유효성을 판단한다 (TK-28, TK-39).
@@ -285,6 +292,21 @@ def is_valid_korean_name_structure(raw_name: str, after_text: str = "", is_expli
 
 # 기존 정규식과의 호환성 유지용 정의
 PARTY_HEADER_NAME_RE = LABELLED_PARTY_PERSON_RE
+
+# TK-285: 이름표 하나 뒤에 이름을 여럿 이어 적은 꼴과, 이름표·직함이 겹친 꼴.
+_LABEL_WORDS = frozenset(PARTY_AND_TITLE_LABELS)
+_NAME_LIST_CONNECTORS = frozenset({"및", "외"})
+_NAME_LIST_SEPARATOR_RE = re.compile(r"[ \t]{0,8}[,，·ㆍ・][ \t]{0,8}|[ \t]{1,8}및[ \t]{1,8}")
+# 줄바꿈으로 이은 이름은 다음 줄이 이름(과 날인 표시·'외 2' 따위)만으로 이루어질 때만 본다.
+# 공백 반복에는 모두 상한을 둔다(겹치는 무제한 공백 반복은 긴 공백 입력에서 느려질 수 있다).
+_LAWYER_LIST_GAP_RE = re.compile(
+    r"[ \t]{0,8}\r?\n[ \t]{0,8}(?=[가-힣 \t]{2,9}(?:[(（]인[)）]|외[ \t]{0,4}\d{1,3}[ \t]{0,2}[인명]?)?[ \t]{0,8}(?:\r?\n|$))"
+    r"|[ \t]{1,8}(?=[가-힣])"
+)
+_LISTED_NAME_RE = re.compile(r"((?:[가-힣][ \t]){1,3}[가-힣]|[가-힣]{2,4})(?=[ \t\r\n)）\]］,，.;:·ㆍ・(（]|$)")
+_LAWYER_LIST_END_RE = re.compile(r"[ \t]{0,8}(?:$|[\r\n,，·ㆍ・.;]|[(（]인[)）]|(?:귀하|귀중|외[ \t]{0,4}\d))")
+_LISTED_NAME_SEAL_RE = re.compile(r"[ \t]{0,8}[(（]인[)）]")
+_LISTED_NAME_PREDICATE_ENDINGS = ("함", "됨", "음")
 
 # 법인·기관 대표자/임원 직책 라벨 뒤 성명 (본문 인적사항란의 띄어쓴 성명 일반 규칙 지원)
 REPRESENTATIVE_TITLE_RE = (
@@ -1164,47 +1186,56 @@ def detect(
         matches.append(PIIMatch("BUSINESS_REGISTRATION", m.group(1), start, end, block_id, page, 1.0, "사업자등록번호 라벨 문맥"))
 
     # 라벨 문맥 인명(PERSON) 통합 탐지: 당사자/직책/성명/변호사 라벨 × 공통 구분자 (TK-28, TK-39)
-    for m in chain(LABELLED_PARTY_PERSON_RE.finditer(text), _LABELLED_COMPOUND_PERSON_RE.finditer(text)):
-        raw_name = m.group(1).strip()
+    def _labelled_name(raw_name: str, start: int, end: int, full_matched_str: str):
+        """이름표 뒤 후보 하나를 검증한다. 이름이면 (이름, 시작, 끝), 아니면 None."""
         clean_name = re.sub(r"\s+", "", raw_name)
-        start, end = m.start(1), m.end(1)
         if _covered_by_span(guard_spans, start, end):
-            continue
+            return None
         if token_spans and _overlaps_span(token_spans, start, end):
-            continue
+            return None
 
         # 명시적 라벨 직후 후보는 후행 일반 문맥으로 제외되지 않는 점을 완화(TK-39, TK-43)
         # 콜론 등 기호만으로는 명시적 라벨로 인정하지 않고, 직접 성명 표지가 있어야 한다.
         after_text = text[end:end + 30]
-        full_matched_str = m.group(0)
         is_name_label = any(k in full_matched_str for k in ("성명", "서명자", "명의인", "이름"))
 
         # 조사 분리를 통한 문법적 경계 및 불용어 검사 (TK-39, TK-46, TK-48, 8B-1/TK-52):
         # 1. 공백이 포함된 다중 토큰 후보(예: '계정은 이', '서명은 이')의 경우
         #    첫 토큰 자체 또는 첫 토큰에서 조사를 분리한 stem이 불용어이면 제외
         tokens = raw_name.split()
+        # 이름 뒤의 잇는 말('김철수 및', '김철수 외')은 이름이 아니다. 그 앞까지만 이름으로 본다(TK-285).
+        if len(tokens) > 1 and tokens[-1] in _NAME_LIST_CONNECTORS and len("".join(tokens[:-1])) >= 2:
+            end -= len(raw_name) - len(raw_name[:raw_name.rindex(tokens[-1])].rstrip())
+            raw_name = text[start:end]
+            clean_name = re.sub(r"\s+", "", raw_name)
+            after_text = text[end:end + 30]
+            tokens = raw_name.split()
         if len(tokens) > 1 and not is_name_label:
             first_token = tokens[0]
             if first_token in PARTY_HEADER_STOPWORDS or first_token in LEGAL_MILITARY_STOPWORDS or first_token in REPRESENTATIVE_NAME_STOPWORDS:
-                continue
+                return None
             ft_jm = _JOSA_TAIL_RE.search(first_token)
             if ft_jm:
                 ft_stem = first_token[:ft_jm.start()]
                 if ft_stem in PARTY_HEADER_STOPWORDS or ft_stem in LEGAL_MILITARY_STOPWORDS or ft_stem in REPRESENTATIVE_NAME_STOPWORDS:
-                    continue
+                    return None
 
         # 2. clean_name 자체 불용어 검사
         if clean_name in PARTY_HEADER_STOPWORDS or clean_name in LEGAL_MILITARY_STOPWORDS or clean_name in REPRESENTATIVE_NAME_STOPWORDS:
-            continue
+            return None
+        # 이름표·직함 낱말 자체는 이름이 아니다('소송대리인 변호사 [가린 이름]'의 '변호사', TK-285).
+        # 성명란처럼 이름임을 밝힌 이름표 뒤에서는 그대로 둔다.
+        if not is_name_label and clean_name in _LABEL_WORDS:
+            return None
 
         # Inspect the original word, not a name regex's partial/concatenated view.
         # A one-syllable particle spelling a standard name is kept ambiguous.
         if _is_category_person_sentence_stopword(
             text, start, explicit_name=is_name_label, candidate_end=end,
         ):
-            continue
+            return None
         if _is_category_person_stopword(clean_name, explicit_name=is_name_label):
-            continue
+            return None
 
         # 3. 단일 조사 분리 및 stem 불용어 검사 (TK-52 1절: 재귀 분리 폐지, 1회만 분리):
         #    명시적 라벨이 아닌 경우에만 조사를 1회 분리하여 stem이 불용어인지 대조한다.
@@ -1212,7 +1243,7 @@ def detect(
         if josa_match and not is_name_label:
             stem = clean_name[:josa_match.start()]
             if stem in PARTY_HEADER_STOPWORDS or stem in LEGAL_MILITARY_STOPWORDS or stem in REPRESENTATIVE_NAME_STOPWORDS:
-                continue
+                return None
 
         full_is_valid = is_valid_korean_name_structure(clean_name, after_text, is_explicit_label=is_name_label)
 
@@ -1227,18 +1258,79 @@ def detect(
                 if is_valid_korean_name_structure(stem, after_preview, is_explicit_label=True):
                     clean_name = stem
                     end = end - len(trailing_part)
-                    after_text = text[end:end + 30]
                     full_is_valid = True
 
         if not full_is_valid:
-            continue
+            return None
         if clean_name in PARTY_HEADER_STOPWORDS or clean_name in LEGAL_MILITARY_STOPWORDS or clean_name in REPRESENTATIVE_NAME_STOPWORDS:
-            continue
-        matched_str = m.group(0)
-        is_lawyer = any(k in matched_str for k in ("변호사", "변호인"))
-        conf = 0.95 if is_lawyer else 0.85
-        note = "담당변호사 라벨 문맥 성명" if is_lawyer else "당사자·직책·성명 라벨 문맥"
-        matches.append(PIIMatch("PERSON", clean_name, start, end, block_id, page, conf, note))
+            return None
+        if not is_name_label and clean_name in _LABEL_WORDS:
+            return None
+        return clean_name, start, end
+
+    def _listed_names(cursor: int, full_matched_str: str, is_lawyer: bool, established: bool = False):
+        """이름표 하나 뒤에 이어 적은 이름들(TK-285). 쉼표·가운뎃점·'및'은 모든 이름표에서,
+        공백·줄바꿈은 변호사 서명란에서만 잇는 것으로 본다. 각 후보는 첫 이름과 같은 검증을 거치고,
+        이름표 바로 뒤가 아니므로 더 좁게 받는다: 성씨+이름의 표준 꼴이어야 하고 서술 종결('~함' 등)이 아니어야 한다.
+        공백·줄바꿈으로만 이었거나 두 글자인 후보는 나열이 이름으로 끝날 때(줄 끝·'(인)'·다음 후보도 이름)만 받는다."""
+        found = []
+        while True:
+            separator = _NAME_LIST_SEPARATOR_RE.match(text, cursor)
+            loose = None
+            if separator is None and is_lawyer:
+                loose = _LAWYER_LIST_GAP_RE.match(text, cursor)
+            gap = separator or loose
+            if gap is None:
+                break
+            candidate = _LISTED_NAME_RE.match(text, gap.end())
+            if candidate is None:
+                break
+            accepted = _labelled_name(candidate.group(1), candidate.start(1), candidate.end(1), full_matched_str)
+            if accepted is None:
+                break
+            name, _, name_end = accepted
+            if name.endswith(_LISTED_NAME_PREDICATE_ENDINGS):
+                break
+            standard = _is_standard_person_word(name)
+            short = len(name) == 2 and name[0] in SINGLE_SURNAMES
+            if not (standard or short):
+                break
+            if name_end != candidate.end(1) and (loose is not None or not standard):
+                break                                   # 조사가 붙은 꼴은 쉼표류로 이은 표준 이름만 받는다
+            if loose is not None or short:
+                # 두 글자 후보를 공백·줄바꿈으로만 이었으면 날인 표시가 있거나, 앞에 이어 적은 표준 이름이 이미 있어야 한다
+                # (두 글자 일반 낱말이 많다).
+                weak = loose is not None and short and not (established or found)
+                end_re = _LISTED_NAME_SEAL_RE if weak else _LAWYER_LIST_END_RE
+                closes = name_end == candidate.end(1) and end_re.match(text, name_end)
+                if not (closes or _listed_names(name_end, full_matched_str, is_lawyer, established or standard)):
+                    break
+            found.append(accepted)
+            if name_end != candidate.end(1):
+                break                                   # 조사 뒤로는 나열이 이어지지 않는다
+            cursor = name_end
+        return found
+
+    for labelled_re in (LABELLED_PARTY_PERSON_RE, _LABELLED_COMPOUND_PERSON_RE, _LABELLED_JOINED_PERSON_RE):
+        position = 0
+        while True:
+            m = labelled_re.search(text, position)
+            if m is None:
+                break
+            matched_str = m.group(0)
+            accepted = _labelled_name(m.group(1).strip(), m.start(1), m.end(1), matched_str)
+            if accepted is None:
+                # 버린 후보가 뒤의 이름표를 삼키지 않게 후보 첫 글자부터 다시 찾는다('원고 대표 이사 …', TK-285).
+                position = max(m.start(1), position + 1)
+                continue
+            is_lawyer = any(k in matched_str for k in ("변호사", "변호인"))
+            conf = 0.95 if is_lawyer else 0.85
+            note = "담당변호사 라벨 문맥 성명" if is_lawyer else "당사자·직책·성명 라벨 문맥"
+            last_end = accepted[2]
+            for clean_name, start, end in [accepted, *_listed_names(accepted[2], matched_str, is_lawyer)]:
+                matches.append(PIIMatch("PERSON", clean_name, start, end, block_id, page, conf, note))
+                last_end = end
+            position = max(m.end(), last_end)
 
     # 본문 직함 뒤 인명 및 친족 표기 보조 탐지
     existing_spans = {(m.start, m.end) for m in matches}
@@ -1257,6 +1349,8 @@ def detect(
                 if stem in LEGAL_MILITARY_STOPWORDS or stem in PARTY_HEADER_STOPWORDS or stem in REPRESENTATIVE_NAME_STOPWORDS:
                     continue
             if name in LEGAL_MILITARY_STOPWORDS or name in PARTY_HEADER_STOPWORDS or name in REPRESENTATIVE_NAME_STOPWORDS:
+                continue
+            if name in _LABEL_WORDS:                    # '변호인 변호사 …'의 '변호인'은 이름이 아니다(TK-285)
                 continue
             if _is_category_person_sentence_stopword(text, start, candidate_end=end):
                 continue

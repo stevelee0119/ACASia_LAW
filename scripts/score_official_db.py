@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -22,14 +23,24 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 FIXTURES = ROOT / "tests" / "fixtures"
+# 새 봉인 세트를 사용자가 올리는 자리. 측정이 끝나면 평가 측이 은퇴 세트 폴더로 옮긴다.
+UPLOADS = ROOT / "sealed_upload"
 BASELINE = ROOT / "docs" / "scorecards" / "official_db_baseline.json"
 SOURCE = "law_go_kr"
 MODEL_KEYS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
 
 
 def set_path(name: str) -> Path:
+    """세트 이름의 폴더. 은퇴 세트에 없으면 사용자가 올린 새 세트(`sealed_upload/<이름>`)를 본다."""
     fixed = {"dev": FIXTURES / "legal_verifier_testset", "holdout": FIXTURES / "holdout"}
-    return fixed.get(name) or FIXTURES / "retired_sealed" / name
+    if name in fixed:
+        return fixed[name]
+    retired = FIXTURES / "retired_sealed" / name
+    if not (retired / "ground_truth.json").is_file() and re.fullmatch(r"[a-z0-9_]+", name):
+        uploaded = UPLOADS / name
+        if (uploaded / "ground_truth.json").is_file():
+            return uploaded
+    return retired
 
 
 def prepare_environment() -> Optional[str]:

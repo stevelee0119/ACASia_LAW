@@ -552,14 +552,29 @@ def extract(path, filename, mime, *, continuation=None):
             "reason": reason}
 
 
+EXIT_PATH_OUTSIDE_WORKDIR = 3
+
+
+def _work_path(raw: str, workdir: str) -> Path:
+    """부모가 만든 작업 폴더 안의 경로만 돌려준다. 링크와 '..'을 풀고 확인하며, 밖이면 읽지도 쓰지도 않고 끝낸다."""
+    full = os.path.realpath(raw)
+    if not workdir or not full.startswith(os.path.join(workdir, "")):
+        raise SystemExit(EXIT_PATH_OUTSIDE_WORKDIR)
+    return Path(full)
+
+
 def main():
-    source, output, filename, mime = sys.argv[1:5]
+    filename, mime = sys.argv[3:5]
+    declared = os.environ.get("LV_EXTRACT_WORKDIR", "")
+    workdir = os.path.realpath(declared) if declared else ""
+    source, output = _work_path(sys.argv[1], workdir), _work_path(sys.argv[2], workdir)
+    checkpoint = _work_path(sys.argv[5], workdir) if len(sys.argv) > 5 else None
     try:
         if sys.platform == "linux":
             import resource
             # Keep a compressed or malformed reference from exhausting the API/worker container.
             resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
-        continuation = json.loads(Path(sys.argv[5]).read_text(encoding="utf-8")) if len(sys.argv) > 5 else None
+        continuation = json.loads(checkpoint.read_text(encoding="utf-8")) if checkpoint else None
         result = extract(source, filename, mime, continuation=continuation)
     except ValueError as exc:
         # Preserve stable resource/security reason codes for the cache.  The
@@ -572,7 +587,7 @@ def main():
                   "reason": code if code in allowed else "REFERENCE_PARSE_FAILED"}
     except Exception:
         result = {"chunks": [], "partial": True, "reason": "REFERENCE_PARSE_FAILED"}
-    Path(output).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    output.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

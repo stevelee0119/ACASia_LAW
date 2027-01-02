@@ -76,6 +76,7 @@ from packages.claim_engine.assertion import analyze_assertions
 from packages.claim_engine.evidence_consistency import check_document as check_evidence_consistency
 from packages.claim_engine.evidence_consistency import cross_document_copies
 from packages.claim_engine.fact_checks import check_periods
+from packages.claim_engine.exhibit_values import exhibit_value_findings
 from packages.claim_engine.fact_store import cross_document_facts
 from packages.claim_engine.calendar_dates import calendar_date_findings
 from packages.legal_engine.provision_form import provision_form_findings
@@ -1389,6 +1390,33 @@ class VerificationPipeline:
               stage.error = type(e).__name__
               result.warnings.append(f"표현·초안흔적 검사 경고: {e}")
 
+        # 과장·단정 표현: 모델 둘 이상이 같은 문장을 짚을 때만 확인 대상으로 낸다(TK-281). 기본은 꺼져 있다.
+        overclaim_mode = str(getattr(self.settings, "overclaim_review_mode", "off") or "off").strip().lower()
+        if overclaim_mode in ("on", "shadow"):
+            emit(JobState.VERIFYING, f"{document.filename} 과장·단정 표현 검토", base + span * 0.97)
+            with manifest.stage("overclaim_review", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
+                                document_id=document.document_id, optional=True) as stage:
+                try:
+                    from .overclaim_review import overclaim_findings, review_overclaims
+                    review = asyncio.run(review_overclaims(
+                        doc, router=self.router, external_ai_policy=context.external_ai_policy, mask=mask_for_models,
+                        exclude_block_ids=[block_id for f in result.findings
+                                           if f.type in ADVERSARIAL_FINDING_TYPES and not f.advisory_only
+                                           for block_id in ((f.confidence_features or {}).get("block_ids")
+                                                            or ([f.block_id] if f.block_id else []))]))
+                    found = overclaim_findings(doc, review, result.findings)
+                    result.engine_data["overclaim_review"] = {**review.to_dict(), "mode": overclaim_mode}
+                    if overclaim_mode == "on":
+                        result.findings.extend(found)
+                    if review.status == "NOT_RUN":
+                        stage.skip_reason = review.note
+                    else:
+                        stage.note = (f"문장 {review.sentences}개, 모델 {review.answering_models}곳 응답, "
+                                      f"둘 이상 일치 {review.flagged}건" + ("(기록만)" if overclaim_mode == "shadow" else ""))
+                except Exception as exc:
+                    stage.error = type(exc).__name__
+                    result.warnings.append(f"과장·단정 표현 검토 경고: {type(exc).__name__}")
+
         for finding in result.findings:
             finding.document_id = finding.document_id or doc.document_id
         # 인용마다 최종 판정 하나, 모든 finding에 필수 필드(v2 Phase 1)
@@ -2223,6 +2251,9 @@ class VerificationPipeline:
         # 사건 단위 사실 저장소: 문서 간·문서 안 섹션 간 사실 불일치(추가지시 G5, v4 P1)
         with manifest.stage("fact_store", candidates, inputs=len(readable), unit="문서", optional=True) as stage:
             candidates.extend(cross_document_facts(readable))
+        # 본문이 호증을 들며 적은 값 ↔ 그 호증 원문의 값(TK-280)
+        with manifest.stage("exhibit_values", candidates, inputs=len(readable), unit="문서", optional=True):
+            candidates.extend(exhibit_value_findings(readable))
         # 서면 간 엔티티 교차 일치성 검증 (v0.9.0 과제 3: XDOC)
         with manifest.stage("cross_document_entities", candidates, inputs=len(readable), unit="문서", optional=True) as stage:
             if len(readable) < 2:

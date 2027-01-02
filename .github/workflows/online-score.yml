@@ -1,0 +1,170 @@
+name: 완전 온라인 채점
+
+# 공식 법령·판례 DB와 AI 모델 3종을 모두 켠 채점(TK-282). 유료 모델을 부르므로 자동으로 돌지 않는다.
+# 실행: Actions → "완전 온라인 채점" → Run workflow, 또는 커밋 메시지에 [online-score] (제품 코드를 다른 커밋 것으로
+# 바꿔 재려면 [online-score <커밋>]). PR 필수 검사가 아니다. 모델 응답은 실행마다 달라 추이 지표로만 쓴다.
+# 덧붙일 수 있는 표시: [only dev,holdout] 그 세트만, [with overclaim] 과장·단정 모델 판정(TK-281)을 켬.
+on:
+  workflow_dispatch:
+    inputs:
+      product_ref:
+        description: "제품 코드를 가져올 커밋(비우면 현재 커밋)"
+        required: false
+        default: ""
+      only:
+        description: "잴 세트(쉼표로 구분, 비우면 전부)"
+        required: false
+        default: ""
+      overclaim:
+        description: "과장·단정 모델 판정"
+        type: choice
+        options: ["off", "on", "shadow"]
+        default: "off"
+      probe:
+        description: "공식 DB 연결 진단만 실행(모델 호출·비용 없음)"
+        type: choice
+        options: ["off", "on"]
+        default: "off"
+  push:
+    branches: ["claude/**"]
+
+permissions:
+  contents: read
+
+# 채점을 실제로 돌리는 실행만 같은 줄에 세운다(같은 인증값으로 동시에 조회하지 않도록). 표시가 없는 푸시는 건너뛰기만
+# 하므로 줄에 세우지 않는다 — 세우면 대기 중인 채점을 밀어낸다(2027-01-01에 실제로 밀려났다).
+concurrency:
+  group: ${{ (github.event_name != 'push' || contains(github.event.head_commit.message, '[online-score')) && 'online-score' || format('online-score-skip-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  score:
+    name: 완전 온라인 채점 (${{ matrix.set }})
+    if: >-
+      github.event.repository.fork == false && github.event.inputs.probe != 'on' &&
+      (github.event_name != 'push' || contains(github.event.head_commit.message, '[online-score'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        # sealed_20270102는 사용자가 sealed_upload/에 올려 잰 세트다(2027-01-02 사용자 결정). 측정이 끝나 은퇴 세트 폴더로 옮겼다.
+        # 다음 새 세트도 sealed_upload/<이름>/에 올리고 여기에 이름을 더한다. 올라오기 전에는 건너뛴다.
+        set: [dev, holdout, sealed_20261008, sealed_20261008b, sealed_20261009, sealed_20261010, sealed_20261025, sealed_20270102]
+    env:
+      LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      LV_OPENAI_MODEL: ${{ vars.LV_OPENAI_MODEL }}
+      LV_ANTHROPIC_MODEL: ${{ vars.LV_ANTHROPIC_MODEL }}
+      LV_GEMINI_MODEL: ${{ vars.LV_GEMINI_MODEL }}
+      LV_ALLOW_NETWORK: "1"
+      LV_HTTP_TIMEOUT: "25"
+      LV_PSEUDONYM_SECRET: measure-only
+      HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+      # 일시 장애로 조회가 빠지지 않게 재시도를 넉넉히 둔다(운영 기본 3회). 판정 내용은 바꾸지 않는다.
+      LV_SOURCE_LOOKUP_ATTEMPTS: "5"
+      LV_SOURCE_MIN_INTERVAL_SECONDS: "0.5"
+      INPUT_REF: ${{ github.event.inputs.product_ref }}
+      INPUT_ONLY: ${{ github.event.inputs.only }}
+      INPUT_OVERCLAIM: ${{ github.event.inputs.overclaim }}
+      SET_NAME: ${{ matrix.set }}
+    steps:
+      # 유료 호출을 아끼려고, 지정한 세트가 아니면 아무것도 설치하지 않고 끝낸다.
+      - name: 대상 세트 확인
+        run: |
+          only="$INPUT_ONLY"
+          if [ -z "$only" ]; then
+            only="$(printf '%s' "$HEAD_MESSAGE" | grep -oE '\[only [a-z0-9_,]+\]' | head -1 | sed -E 's/^\[only (.*)\]$/\1/' || true)"
+          fi
+          if [ -n "$only" ] && ! printf ',%s,' "$only" | grep -q ",$SET_NAME,"; then
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            echo "$SET_NAME: 이번 실행의 대상이 아님" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          mode="$INPUT_OVERCLAIM"
+          if printf '%s' "$HEAD_MESSAGE" | grep -q '\[with overclaim\]'; then mode="on"; fi
+          case "$mode" in on|shadow) echo "LV_OVERCLAIM_REVIEW_MODE=$mode" >> "$GITHUB_ENV" ;; esac
+      - uses: actions/checkout@v7
+        if: env.SKIP != '1'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        if: env.SKIP != '1'
+        with:
+          python-version: "3.11"
+          cache: pip
+      # 채점 도구는 현재 커밋 것을 쓰고 제품 코드만 지정한 커밋 것으로 바꾼다. 커밋 값은 16진수만 받는다.
+      - name: 제품 코드 선택
+        if: env.SKIP != '1'
+        run: |
+          ref="$INPUT_REF"
+          if [ -z "$ref" ]; then
+            ref="$(printf '%s' "$HEAD_MESSAGE" | grep -oE '\[online-score [0-9a-f]{7,40}\]' | head -1 | grep -oE '[0-9a-f]{7,40}' || true)"
+          fi
+          if [ -n "$ref" ]; then
+            printf '%s' "$ref" | grep -qE '^[0-9a-f]{7,40}$' || { echo "커밋 값이 올바르지 않다"; exit 1; }
+            git checkout "$ref" -- packages apps workers config migrations requirements.txt
+            echo "PRODUCT_REF=$(git rev-parse --short "$ref")" >> "$GITHUB_ENV"
+          else
+            echo "PRODUCT_REF=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          fi
+      - name: 세트 폴더 확인
+        if: env.SKIP != '1'
+        run: |
+          if ! python -c "import os, sys; from scripts.score_official_db import set_path; sys.exit(0 if (set_path(os.environ['SET_NAME']) / 'ground_truth.json').is_file() else 1)"; then
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            echo "$SET_NAME: 세트가 저장소에 없음(건너뜀)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      # 실행기 한 대는 출발 주소가 하나라, 법령정보센터에 닿지 않는 실행기는 기다려도 닿지 않았다(TK-286).
+      # 설치·유료 호출 전에 확인하고, 닿지 않으면 실패로 끝낸다 — 실패한 작업만 다시 돌리면 새 실행기가 잡힌다.
+      - name: 공식 DB 연결 확인
+        if: env.SKIP != '1'
+        run: python scripts/source_probe.py --quick 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
+      - name: 한국어 OCR 엔진 설치
+        if: env.SKIP != '1'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-kor
+      - name: 의존성 설치
+        if: env.SKIP != '1'
+        run: pip install -r requirements.txt
+      # 제품 로그에는 서면 내용이 섞일 수 있어 공개 기록에는 점수 요약만 남긴다.
+      - name: 채점
+        if: env.SKIP != '1'
+        run: |
+          set -o pipefail
+          python scripts/score_online.py --set "$SET_NAME" --product-ref "$PRODUCT_REF" --out online-score.json 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: online-score-${{ matrix.set }}
+          path: online-score.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # 공식 DB 연결 진단(TK-286). 모델 키를 쓰지 않고 비용이 들지 않는다. 실행: Run workflow에서 probe=on,
+  # 또는 커밋 메시지에 [source-probe]. 집계(성공 수·오류 종류·지연)만 찍는다.
+  probe:
+    name: 공식 DB 연결 진단
+    if: >-
+      github.event.repository.fork == false &&
+      (github.event.inputs.probe == 'on' ||
+       (github.event_name == 'push' && contains(github.event.head_commit.message, '[source-probe]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: 연결 진단
+        run: |
+          set -o pipefail
+          python scripts/source_probe.py 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"

@@ -105,7 +105,7 @@ class ProviderConfig:
 @dataclass
 class Settings:
     app_name: str = "ACASia_LAW"
-    version: str = "0.36.0"  # 버전 0.36.0 (평가 측 판정서 및 VERSION_POLICY 기준)
+    version: str = "0.37.0"  # 버전 0.37.0 (평가 측 판정서 및 VERSION_POLICY 기준)
     database_url: str = field(default_factory=resolve_database_url)
     storage_root: Path = field(
         default_factory=lambda: Path(os.getenv("LV_STORAGE_ROOT") or str(data_dir() / "storage"))
@@ -228,6 +228,10 @@ class Settings:
     )
     legal_nli_mode: str = field(
         default_factory=lambda: (os.getenv("LV_LEGAL_NLI_MODE", "shadow") or "shadow").strip().lower()
+    )
+    # 과장·단정 표현의 모델 합의 판정(TK-281). 유료 모델을 문서마다 더 부르므로 기본은 끈다: off · shadow(기록만) · on
+    overclaim_review_mode: str = field(
+        default_factory=lambda: (os.getenv("LV_OVERCLAIM_REVIEW_MODE", "off") or "off").strip().lower()
     )
     use_clause_normalizer: str = field(
         default_factory=lambda: (os.getenv("LV_USE_CLAUSE_NORMALIZER", "default") or "default").strip().lower()

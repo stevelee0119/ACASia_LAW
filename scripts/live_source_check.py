@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -779,12 +780,22 @@ def render_markdown(groups: Dict[str, List[CheckResult]]) -> str:
     return "\n".join(lines)
 
 
+def report_path(raw: str) -> Path:
+    """결과 파일 경로를 풀어 현재 폴더나 임시 폴더 안인지 확인한다. 밖이면 점검을 시작하기 전에 끝낸다."""
+    full = os.path.realpath(raw)
+    for root in (os.getcwd(), tempfile.gettempdir()):
+        if full.startswith(os.path.join(os.path.realpath(root), "")):
+            return Path(full)
+    raise SystemExit("--json-out은 현재 폴더나 임시 폴더 안의 경로여야 한다")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="외부 Source·LLM 실연동 점검")
     parser.add_argument("--with-llm", action="store_true", help="LLM Provider를 실제로 1회 호출한다(소액 과금)")
     parser.add_argument("--json-out", default="", help="결과 JSON 저장 경로")
     parser.add_argument("--strict", action="store_true", help="설정된 Source가 실패하면 종료코드 1")
     args = parser.parse_args()
+    json_out = report_path(args.json_out) if args.json_out else None
 
     from packages.source_adapters import SourceRegistry
 
@@ -816,9 +827,9 @@ def main() -> int:
         with open(summary_path, "a", encoding="utf-8") as handle:
             handle.write(markdown + "\n")
 
-    if args.json_out:
+    if json_out:
         payload = {key: [item.to_dict() for item in items] for key, items in groups.items()}
-        Path(args.json_out).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        json_out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return strict_exit_code(groups, args.strict)
 

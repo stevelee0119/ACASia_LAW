@@ -32,6 +32,7 @@ from packages.pii_engine.pseudonym import (
 )
 from packages.rag_engine.review import ENVELOPE_SCHEMA, ITEM_SCHEMA, KOREAN_RAG_REVIEW_SYSTEM_PROMPT, RAG_REVIEW_SYSTEM_PROMPT, SCHEMA
 from packages.verification_engine.ai_document_detector import AI_DETECTOR_SYSTEM_PROMPT, _DETECTOR_SCHEMA
+from packages.verification_engine.overclaim_review import OVERCLAIM_SYSTEM_PROMPT, _OVERCLAIM_SCHEMA
 
 POLICY_VERSION = "payload-pii-v4"
 _PSEUDONYM_PREFIX_PATTERN = "|".join(re.escape(prefix) for prefix in PSEUDONYM_PREFIXES)
@@ -311,6 +312,7 @@ def _hash_schema(schema: Any) -> str:
 # 1. 등록 고정 시스템 프롬프트 목록
 REGISTERED_SYSTEM_PROMPT_CONSTANTS: Dict[str, str] = {
     "SYS_AI_DOCUMENT_DETECTOR": AI_DETECTOR_SYSTEM_PROMPT,
+    "SYS_OVERCLAIM_REVIEW": OVERCLAIM_SYSTEM_PROMPT,
     "SYS_RAG_REVIEW": RAG_REVIEW_SYSTEM_PROMPT,
     "SYS_ARGUMENT_OPINION": _OPINION_SYSTEM,
     "SYS_KOREAN_RAG_REVIEW": KOREAN_RAG_REVIEW_SYSTEM_PROMPT,
@@ -325,6 +327,7 @@ REGISTERED_SYSTEM_HASHES: Set[str] = {
 # 2. 등록 고정 스키마 목록
 REGISTERED_SCHEMA_CONSTANTS: Dict[str, Any] = {
     "SCHEMA_AI_DETECTOR": _DETECTOR_SCHEMA,
+    "SCHEMA_OVERCLAIM_REVIEW": _OVERCLAIM_SCHEMA,
     "SCHEMA_RAG_ENVELOPE": ENVELOPE_SCHEMA,
     "SCHEMA_RAG_FULL": SCHEMA,
     "SCHEMA_RAG_ITEM": ITEM_SCHEMA,
@@ -609,7 +612,7 @@ _SAFE_DIAGNOSTIC_KEYS: frozenset[str] = frozenset({
     "document_filename", "metadata_ai_hint", "document_sample_text", "document_coverage",
     "total_chars", "inspected_chars", "sampling_mode", "is_full_coverage",
     "omitted_chars", "char_limit", "quote_masked_chars", "scope",
-    "requested_chars", "model_executed", "segment_index", "segment_count",
+    "requested_chars", "model_executed", "segment_index", "segment_count", "numbered_sentences",
     "untrusted_references", "reference_sources", "system_instructions",
     "jurisdiction", "reference_date", "reference_date_status",
     "source_id", "title", "text", "page", "claim_id", "claim_text",
@@ -632,6 +635,28 @@ _SAFE_DIAGNOSTIC_CATEGORIES: frozenset[str] = frozenset({
     "MASKING_PII_DETECTED", "REQUEST_WIRING_CONTRACT", "INSPECTION_EXCEPTION",
 })
 _SAFE_PII_KIND_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,31}$")
+# 공식 기록의 사건번호 가운데 옛 꼴(연도 2자리 + 부호 1자 + 일련 4자리, 예: 87도2368 꼴)은 차량번호 꼴과 글자 구성이 같다.
+# 본문에서는 앞뒤 낱말(법원 이름·'판결')로 가르지만, 단계적 판정 요청의 사건번호 칸과 1차 판단의 글에는 그 낱말이 없다(TK-285).
+_AMBIGUOUS_CASE_NUMBER_RE = re.compile(r"(?<!\d)\d{2}[가-힣]\d{4}(?!\d)")
+
+
+def _official_case_numbers(source_text: str | None) -> frozenset[str]:
+    """단계적 판정 요청이 실은 공식 기록의 사건번호 가운데 차량번호 꼴과 겹치는 것만 모은다. 없으면 빈 집합."""
+    if source_text is None:
+        return frozenset()
+    try:
+        value = json.loads(source_text)
+        number = value["official"]["case_number"]
+    except (ValueError, KeyError, TypeError):
+        return frozenset()
+    if not isinstance(number, str) or len(number) > 200:
+        return frozenset()
+    return frozenset(_AMBIGUOUS_CASE_NUMBER_RE.findall(re.sub(r"\s+", "", number)))
+
+
+def _is_official_case_number(text: str, match, known: frozenset[str]) -> bool:
+    """차량번호로 잡힌 구간이 이 요청의 공식 사건번호와 글자까지 같으면 사건번호다. 다른 종류의 검출에는 쓰지 않는다."""
+    return bool(known) and match.kind == "VEHICLE" and re.sub(r"\s+", "", text[match.start:match.end]) in known
 def _create_request_key_sanitizer(salt: str | None = None):
     """요청 단위의 난수 salt와 순번으로 비허용 키를 매핑하는 비가역·비결정적 토크나이저를 생성한다."""
     req_salt = salt or secrets.token_hex(4)
@@ -749,6 +774,8 @@ def inspect_request(request, *, _original_system: str = None):
     # Additional source inspection never replaces the original/assembled scans.
     # Even a mismatched context is inspected so PII keeps failure precedence.
     source_text = cascade_inspection_text(request)
+    # 계약이 맞는(위조되지 않은) 단계적 판정 요청에서만 공식 사건번호를 안다.
+    official_numbers = _official_case_numbers(source_text) if "cascade_source" not in contract_failures else frozenset()
     if source_text is not None:
         uncertain_diag_paths = []
         for path, text, spans, diag_path in _collect_texts_with_spans(
@@ -759,7 +786,8 @@ def inspect_request(request, *, _original_system: str = None):
             span_resolver=_user_span_resolver,
             key_sanitizer=req_sanitizer,
         ):
-            matches = [m for m in detect(text, _trusted_spans=spans) if m.confidence >= 0.6]
+            matches = [m for m in detect(text, _trusted_spans=spans) if m.confidence >= 0.6
+                       and not _is_official_case_number(text, m, official_numbers)]
             for match in matches:
                 safe_kind = match.kind if isinstance(match.kind, str) and _SAFE_PII_KIND_RE.fullmatch(match.kind) else "PII"
                 kinds[safe_kind] += 1
@@ -807,7 +835,8 @@ def inspect_request(request, *, _original_system: str = None):
             span_resolver=resolver,
             key_sanitizer=req_sanitizer,
         ):
-            matches = [m for m in detect(text, _trusted_spans=spans) if m.confidence >= 0.6]
+            matches = [m for m in detect(text, _trusted_spans=spans) if m.confidence >= 0.6
+                       and not (top_key == "user" and _is_official_case_number(text, m, official_numbers))]
             if not matches:
                 continue
             detected_paths.add(diag_path)
