@@ -2275,7 +2275,7 @@ class VerificationPipeline:
     # -- 프로젝트 단위 ----------------------------------------------------
     def _cross_check(self, result: VerificationRunResult, manifest: Optional[RunManifest] = None) -> List[Finding]:
         from dataclasses import fields
-        import json
+        from packages.common.finding_identity import project_finding_identity
 
         events_by_document: Dict[str, List[Any]] = {}
         claims = []
@@ -2321,13 +2321,10 @@ class VerificationPipeline:
             else:
                 from packages.claim_engine.fact_triples import extract_fact_triples, verify_project_fact_triples
                 candidates.extend(verify_project_fact_triples([(d, extract_fact_triples(d)) for d in readable]))
+        # 같은 지적은 하나만 남긴다. 무엇이 같은 지적인지는 common.finding_identity가 정한다.
         findings, seen = [], set()
         for finding in candidates:
-            features = finding.confidence_features
-            locations = sorted((source.get("document_id") or "", source.get("block_id") or "",
-                                tuple(source.get("span") or ()))
-                               for source in features.get("sources", []))
-            key = json.dumps([locations, features.get("differences")], sort_keys=True)
+            key = project_finding_identity(finding)
             if key not in seen:
                 seen.add(key)
                 findings.append(finding)

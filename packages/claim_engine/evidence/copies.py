@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, sentence_bounds
+from packages.document_facts.bundle import common_to_bundle
 
 from .shared import (
     DOC_KIND_EVIDENCE_EXPLANATION,
@@ -104,256 +105,352 @@ def _lcs_len(a: List[str], b: List[str]) -> int:
     return prev[-1]
 
 
+_PARTICLE_END_RE = re.compile(
+    r"(?:하였습니다|했습니다|하였다|했다|입니다|이다|습니다|ㅂ니다|었다|았다|였다|"
+    r"에서|으로|에게|까지|부터|에도|만은|과는|와는|은|는|이|가|을|를|에|로|와|과|도|만|의)$"
+)
+_STATEMENT_SIDE = (DOC_KIND_STATEMENT, DOC_KIND_FACT_CONFIRMATION)
+_COUNSEL_SIDE = (DOC_KIND_PLEADING, DOC_KIND_EVIDENCE_EXPLANATION)
+_COPY_OWNER_KINDS = (DOC_KIND_STATEMENT, DOC_KIND_PLEADING, DOC_KIND_EVIDENCE_EXPLANATION)
+_COPY_SOURCE_KINDS = (DOC_KIND_FACT_CONFIRMATION, DOC_KIND_EVIDENCE_ORIGINAL)
+Pair = Tuple[str, str, float]
+
+
+def _content_shingles(sentence: str) -> set:
+    tokens = [_PARTICLE_END_RE.sub("", t) for t in _EOJEOL_RE.findall(_QUOTED_RE.sub("", sentence))]
+    tokens = [t for t in tokens if len(t) >= 2]
+    if len(tokens) < 3:
+        return set()
+    return {tuple(tokens[i:i + 3]) for i in range(len(tokens) - 2)}
+
+
+class _Bundle:
+    """한 묶음의 문서들에서 복사 판정이 함께 읽는 것: 문장, 같은 문장이 나오는 자리, 어미만 바꾼 문장."""
+
+    def __init__(self, docs: List[NormalizedDocument]) -> None:
+        self.docs = docs
+        self.by_id = {d.document_id: d for d in docs}
+        self.order = {d.document_id: i for i, d in enumerate(docs)}
+        self.texts = {d.document_id: build_reading_text(d).text for d in docs}
+        self.kinds = {d.document_id: _document_title_kind(d, self.texts[d.document_id]) for d in docs}
+        self.prepared: Dict[str, List[Tuple[str, str]]] = {}
+        self._index: Dict[str, set] = {}
+        self._near: Dict[Tuple[str, int], List[Tuple[str, int, float]]] = {}
+        self._stems: Dict[str, List[str]] = {}
+        self._content: Dict[str, set] = {}
+        self._reworded: Dict[Tuple[str, str], Optional[Pair]] = {}
+        self._common: Dict[Tuple[str, int], bool] = {}
+
+    def kind(self, document_id: str) -> str:
+        return self.kinds[document_id][0]
+
+    def voice(self, document_id: str) -> str:
+        kind = self.kind(document_id)
+        if kind in _STATEMENT_SIDE:
+            return "진술·확인 문서"
+        if kind in _COUNSEL_SIDE:
+            return "대리인 서면"
+        return document_id
+
+    def prepare(self) -> None:
+        self.prepared = {d.document_id: _sentences_for_copy(d) for d in self.docs}
+        for d in self.docs:
+            for position, (_, key) in enumerate(self.prepared[d.document_id]):
+                for gram in _shingles(key, 8):
+                    self._index.setdefault(gram, set()).add((d.document_id, position))
+
+    def near(self, document_id: str, position: int) -> List[Tuple[str, int, float]]:
+        """다른 문서에서 이 문장과 거의 같은(겹침 0.9 이상) 문장의 자리. 문서 순서·문장 순서로 준다."""
+        spot = (document_id, position)
+        if spot not in self._near:
+            key = self.prepared[document_id][position][1]
+            hits: Dict[Tuple[str, int], int] = {}
+            for gram in _shingles(key, 8):
+                for hit in self._index.get(gram, ()):
+                    if hit[0] != document_id:
+                        hits[hit] = hits.get(hit, 0) + 1
+            grams = _shingles(key)
+            found = []
+            for (other_id, other_position), count in hits.items():
+                if count < 3:
+                    continue
+                other_grams = _shingles(self.prepared[other_id][other_position][1])
+                overlap = len(grams & other_grams) / max(1, min(len(grams), len(other_grams)))
+                if overlap >= COPY_SIMILARITY:
+                    found.append((other_id, other_position, round(overlap, 2)))
+            self._near[spot] = sorted(found, key=lambda m: (self.order[m[0]], m[1]))
+        return self._near[spot]
+
+    def stems(self, sentence: str) -> List[str]:
+        if sentence not in self._stems:
+            self._stems[sentence] = _stem_seq(sentence)
+        return self._stems[sentence]
+
+    def reworded(self, sentence: str, other_id: str) -> Optional[Pair]:
+        """어미·조사만 바꿔 옮긴 문장이 other 문서에 있으면 (문장, 그 문장, 비율).
+
+        어절 어간(앞 두 글자) LCS와, 조사·어미를 뗀 내용어 세 마디 겹침으로 본다.
+        """
+        spot = (sentence, other_id)
+        if spot not in self._reworded:
+            self._reworded[spot] = self._find_reworded(sentence, other_id)
+        return self._reworded[spot]
+
+    def _find_reworded(self, sentence: str, other_id: str) -> Optional[Pair]:
+        seq = self.stems(sentence)
+        if len(seq) < 8:
+            return None
+        own_content = self._content.setdefault(sentence, _content_shingles(sentence))
+        for other_sentence, _ in self.prepared[other_id]:
+            other_seq = self.stems(other_sentence)
+            if len(other_seq) < 8:
+                continue
+            floor = min(len(seq), len(other_seq))
+            ratio = 0.0
+            if own_content:
+                other_content = self._content.setdefault(other_sentence, _content_shingles(other_sentence))
+                if other_content:
+                    shared = len(own_content & other_content) / max(1, min(len(own_content), len(other_content)))
+                    if shared >= 0.72:
+                        ratio = shared
+            if ratio == 0.0 and sum(min(seq.count(t), other_seq.count(t))
+                                    for t in set(seq) & set(other_seq)) >= 0.85 * floor:
+                lcs = _lcs_len(seq, other_seq) / floor
+                if lcs >= 0.85:
+                    ratio = lcs
+            if ratio > 0.0:
+                return (sentence, other_sentence, round(ratio, 2))
+        return None
+
+    def common(self, document_id: str, position: int) -> bool:
+        """이 문장이 묶음에 두루 나오는 글인가 — 거의 같은 문장과 어미만 바꾼 문장이 있는 문서를 모두 센다."""
+        spot = (document_id, position)
+        if spot not in self._common:
+            holders: Set[str] = {document_id} | {other_id for other_id, _, _ in self.near(document_id, position)}
+            sentence = self.prepared[document_id][position][0]
+            for other in self.docs:
+                if other.document_id not in holders and self.reworded(sentence, other.document_id):
+                    holders.add(other.document_id)
+            self._common[spot] = common_to_bundle(holders, self.voice)
+        return self._common[spot]
+
+
+def _pairs_with_others(bundle: _Bundle, owner: NormalizedDocument) -> Dict[str, List[Pair]]:
+    """owner의 문장마다 다른 문서에 같은 문장이 있는지 — 다른 문서별 (문장, 그 문장, 겹침) 목록."""
+    owner_id = owner.document_id
+    owner_kind, start = bundle.kinds[owner_id]
+    text = bundle.texts[owner_id]
+    pairs: Dict[str, List[Pair]] = {}
+    sentences = bundle.prepared[owner_id]
+
+    def source_allowed(other_id: str) -> bool:
+        other_kind = bundle.kind(other_id)
+        # 7순위: 소송서면 간 정상 재진술(소장 ↔ 준비서면)은 제외
+        if owner_kind == DOC_KIND_PLEADING and other_kind == DOC_KIND_PLEADING:
+            return False
+        # 5순위: 소송서면(PLEADING)·증거설명서(EVIDENCE_EXPLANATION)는 other가 서증 원본일 때만 통복제로
+        # 판정한다. 원문 범위는 사실경위서와 서술형 원본 서증(TK-76 E)뿐이며, 표제로 적극 판별되지 않은
+        # 문서(OTHER)는 들어오지 않는다.
+        return owner_kind == DOC_KIND_STATEMENT or other_kind in _COPY_SOURCE_KINDS
+
+    for position, (sentence, _) in enumerate(sentences):
+        # 진술서인 경우 진술 본문 시작 오프셋 이후 문장만 비교
+        if owner_kind == DOC_KIND_STATEMENT and start is not None and text.find(sentence, start) == -1:
+            continue
+        # 소송서면인 경우 정식 서증 원용 문맥("갑 제1호증 사실경위서에 의하면...")은 제외
+        if owner_kind == DOC_KIND_PLEADING and _EXHIBIT_REFERENCE_RE.search(sentence):
+            continue
+        # 증거설명서인 경우 정규 호증 설명란(입증취지 등) 내부 문장은 제외 (승인 조건 1)
+        if owner_kind == DOC_KIND_EVIDENCE_EXPLANATION and _is_in_corresponding_exhibit_entry(sentence, owner, text):
+            continue
+        for other_id, other_position, overlap in bundle.near(owner_id, position):
+            # 묶음에 두루 나오는 글(양식·머리말·맺음말)은 두 문서 사이의 흔적이 아니다.
+            if source_allowed(other_id) and not bundle.common(owner_id, position):
+                pairs.setdefault(other_id, []).append((sentence, bundle.prepared[other_id][other_position][0], overlap))
+
+    # C1: 어미·조사만 바꿔 옮긴 경우. 진술서뿐 아니라 소송서면/증거설명서 ↔ 사실경위서/원본서증 간에도 같은 기준을 쓴다.
+    own = [(position, sentence) for position, (sentence, _) in enumerate(sentences)
+           if start is None or text.find(sentence, start) != -1]
+    for other in bundle.docs:
+        other_id = other.document_id
+        if other_id == owner_id:
+            continue
+        if owner_kind != DOC_KIND_STATEMENT and bundle.kind(other_id) not in _COPY_SOURCE_KINDS:
+            continue
+        found = {a for a, _, _ in pairs.get(other_id, [])}
+        extra = []
+        for position, sentence in own:
+            if sentence in found:
+                continue
+            match = bundle.reworded(sentence, other_id)
+            if match and not bundle.common(owner_id, position):
+                extra.append(match)
+        if len(extra) + len(pairs.get(other_id, [])) >= 2 and extra:
+            pairs.setdefault(other_id, []).extend(extra)
+    return pairs
+
+
+def _statement_copy_finding(bundle: _Bundle, owner: NormalizedDocument, pairs: Dict[str, List[Pair]]) -> Finding:
+    """4순위: 진술서 문서 대필·작출 의심 (EvidenceGrade.B 고정).
+
+    한 진술서의 대필 의심은 한 건이다. 같은 문장이 있는 다른 문서들은 그 한 건의 근거로 나열한다
+    (상대 문서마다 따로 내면 같은 문장 하나로 지적이 문서 수만큼 늘어난다).
+    상대 문서가 하나일 때의 제목·칸은 그대로다.
+    """
+    first_id, matched = next(iter(pairs.items()))
+    features = {"other_document_id": first_id, "similarity": matched[0][2],
+                "pairs": [{"statement": a[:200], "other": b[:200], "similarity": s} for a, b, s in matched[:5]]}
+    title = f"진술 문서에 다른 서면({bundle.by_id[first_id].filename})과 같은 문장이 {len(matched)}건 있다"
+    detail = ("진술인 명의의 문서에 대리인 서면 등 다른 문서의 문장이 그대로 있으면 대필·작출을 "
+              "의심할 단서가 된다. 작성 경위는 사람이 확인한다.")
+    if len(pairs) > 1:
+        names = [bundle.by_id[other_id].filename for other_id in pairs]
+        sentences = len({a for found in pairs.values() for a, _, _ in found})
+        title = f"진술 문서에 다른 서면 {len(pairs)}건({', '.join(names)})과 같은 문장이 {sentences}건 있다"
+        features["other_document_ids"] = list(pairs)
+        features["pairs"] = [{"statement": a[:200], "other": b[:200], "similarity": s, "other_document_id": other_id}
+                             for other_id, found in pairs.items() for a, b, s in found][:5 * len(pairs)]
+    return _finding(owner, FindingType.CROSS_DOC_COPY, EvidenceGrade.B, Severity.MEDIUM, title, detail,
+                    matched[0][0], status=VerificationStatus.SUSPICIOUS, rule_id="EVI.CROSS_DOC_COPY",
+                    features=features)
+
+
+def _source_copy_finding(bundle: _Bundle, owner: NormalizedDocument, other_id: str,
+                         matched: List[Pair]) -> Optional[Finding]:
+    owner_kind = bundle.kind(owner.document_id)
+    other = bundle.by_id[other_id]
+    other_kind = bundle.kind(other_id)
+    shown = [{"statement": a[:200], "other": b[:200], "similarity": s} for a, b, s in matched[:5]]
+    if other_kind not in _COPY_SOURCE_KINDS:
+        return None
+    # 5순위: 서증 원본(사실경위서) 통문단 복제 검출 (조건 2: EvidenceGrade.C 고정, 증거설명서는 호증 항목 밖만)
+    doc_title = "소송 서면" if owner_kind == DOC_KIND_PLEADING else "증거설명서"
+    return _finding(
+        owner, FindingType.CROSS_DOC_COPY, EvidenceGrade.C, Severity.MEDIUM,
+        f"{doc_title}에 증거자료({other.filename})의 본문과 같은 문장이 {len(matched)}건 있다",
+        "소장·준비서면 등 소송 대리 서면 또는 증거설명서에 사실경위서 등 원본 서증의 본문 문단이 인용 표시 없이 "
+        "그대로 복제되어 기재되었습니다. 서증 기재와 일치하는 변론인지 또는 단순 통복제인지 사람이 확인해야 합니다.",
+        matched[0][0], status=VerificationStatus.SUSPICIOUS,
+        rule_id=("EVI.COPY_FACT_CONFIRMATION" if other_kind == DOC_KIND_FACT_CONFIRMATION
+                 else "EVI.COPY_EVIDENCE_ORIGINAL"),
+        features={"other_document_id": other_id, "similarity": matched[0][2],
+                  "sources": [{"document_id": owner.document_id}],
+                  # 기존 사실경위서 결과의 값은 그대로 두고, 새로 넓힌 원문 종류만 구분해 적는다(TK-76 E).
+                  "copy_category": ("FACT_CONFIRMATION_REPLICATION" if other_kind == DOC_KIND_FACT_CONFIRMATION
+                                    else "EVIDENCE_ORIGINAL_REPLICATION"),
+                  "rule_id": ("EVI.COPY_FACT_CONFIRMATION" if other_kind == DOC_KIND_FACT_CONFIRMATION
+                              else "EVI.COPY_EVIDENCE_ORIGINAL"),
+                  "human_review": True, "pairs": shown},
+    )
+
+
+def _other_pleading_copies(bundle: _Bundle, already: List[Finding]) -> List[Finding]:
+    """6순위: 표제 분류가 OTHER인 서증/증거설명서와 소송서면(PLEADING) 간 비정형·비상투 문장 2건 이상 중복 복제 검출."""
+    docs, prepared, texts = bundle.docs, bundle.prepared, bundle.texts
+    out: List[Finding] = []
+    already_pairs = {(f.document_id, other_id) for f in already
+                     for other_id in ((f.confidence_features or {}).get("other_document_ids")
+                                      or [(f.confidence_features or {}).get("other_document_id")])}
+    # 이 갈래의 두 문서는 모두 대리인 쪽 글이라 목소리 수로는 가를 수 없다. 셋째 문서에도 있는 문장을 뺀다.
+    key_doc_freq: Dict[str, int] = {}
+    for d in docs:
+        for k in {k for _, k in prepared[d.document_id]}:
+            key_doc_freq[k] = key_doc_freq.get(k, 0) + 1
+
+    for d_other in docs:
+        d_kind = bundle.kind(d_other.document_id)
+        top_head = texts[d_other.document_id][:400]
+        is_evi_expl = (d_kind == DOC_KIND_EVIDENCE_EXPLANATION) or ("증거설명서" in top_head) or ("증거목록" in top_head)
+        if not is_evi_expl:
+            continue
+        head_lines = [ln.strip() for ln in top_head.splitlines() if ln.strip()][:5]
+        if any(
+            len(ln) <= 80
+            and not _HEADING_LIST_ITEM_RE.search(ln)
+            and _DERIVED_DOC_NAME_RE.search(ln)
+            for ln in head_lines
+        ):
+            continue
+        for d_plead in docs:
+            if d_plead.document_id == d_other.document_id or bundle.kind(d_plead.document_id) != DOC_KIND_PLEADING:
+                continue
+            owner_doc, target_doc = d_other, d_plead
+            if (owner_doc.document_id, target_doc.document_id) in already_pairs or (target_doc.document_id, owner_doc.document_id) in already_pairs:
+                continue
+            matched_po: List[Pair] = []
+            for s1, k1 in prepared[d_other.document_id]:
+                if len(k1) < 25 or _EXHIBIT_REFERENCE_RE.search(s1) or key_doc_freq.get(k1, 0) > 2:
+                    continue
+                if d_kind == DOC_KIND_EVIDENCE_EXPLANATION and _is_in_corresponding_exhibit_entry(s1, d_other, texts[d_other.document_id]):
+                    continue
+                g1 = _shingles(k1)
+                if len(g1) < 8:
+                    continue
+                for s2, k2 in prepared[d_plead.document_id]:
+                    if _EXHIBIT_REFERENCE_RE.search(s2):
+                        continue
+                    g2 = _shingles(k2)
+                    if not g2:
+                        continue
+                    ov = len(g1 & g2) / max(1, min(len(g1), len(g2)))
+                    if ov >= COPY_SIMILARITY:
+                        matched_po.append((s1, s2, round(ov, 2)))
+                        break
+            if len(matched_po) >= 2:
+                already_pairs.add((owner_doc.document_id, target_doc.document_id))
+                out.append(_finding(
+                    owner_doc, FindingType.CROSS_DOC_COPY, EvidenceGrade.C, Severity.MEDIUM,
+                    f"{owner_doc.filename}에 다른 문서({target_doc.filename})와 같은 서술 문장이 {len(matched_po)}건 있다",
+                    "소송서면과 서증·증거설명서 사이에 인용 표기 없이 동일한 서술 문장이 반복 기재되어 있다. "
+                    "통복제 또는 대필 여부를 사람이 확인한다.",
+                    matched_po[0][0], status=VerificationStatus.SUSPICIOUS,
+                    rule_id="EVI.COPY_OTHER_PLEADING",
+                    features={
+                        "other_document_id": target_doc.document_id,
+                        "similarity": matched_po[0][2],
+                        "sources": [{"document_id": owner_doc.document_id}],
+                        "rule_id": "EVI.COPY_OTHER_PLEADING",
+                        "human_review": True,
+                        "pairs": [{"statement": a[:200], "other": b[:200], "similarity": s} for a, b, s in matched_po[:5]],
+                    },
+                ))
+    return out
+
+
 def cross_document_copies(documents: Iterable[NormalizedDocument]) -> List[Finding]:
     """진술서 대필 의심 및 서증 원본(사실경위서) 통복제 결함을 탐지한다.
 
-    1. 진술서·확인서 계열 문서(4순위): 다른 서면 문장과 일치 시 B등급(SUSPICIOUS)
+    1. 진술서·확인서 계열 문서(4순위): 다른 서면 문장과 일치 시 B등급(SUSPICIOUS) — 진술서 한 통에 한 건
     2. 소송서면·증거설명서가 사실경위서 원본 문단을 통복제한 경우(5순위): C등급(SUSPICIOUS)
        - 민사소송규칙 제106조 예외: 증거설명서 내 정규 호증 설명(입증취지) 항목은 제외(SKIP)
        - 서증 정식 원용 표기가 포함된 문장 제외(SKIP)
        - 원본이 사실경위서(서증 원본)일 때만 판정
     3. 소송서면 간 정상적인 변론 요지 재진술(7순위): 정상 보호(SKIP)
+    4. 묶음에 두루 나오는 글(`document_facts.bundle`)은 어느 갈래에서도 복사로 보지 않는다.
     """
-    docs = list(documents)
-    texts = {d.document_id: build_reading_text(d).text for d in docs}
-    doc_kinds = {d.document_id: _document_title_kind(d, texts[d.document_id]) for d in docs}
-
+    bundle = _Bundle(list(documents))
+    kinds = [kind for kind, _ in bundle.kinds.values()]
     # 진술서나 원본 서증이 포함되어 있지 않고 소송서면-기타문서 간에도 검사 대상이 없으면 종료
-    has_statements = any(k[0] == DOC_KIND_STATEMENT for k in doc_kinds.values())
-    has_facts = any(k[0] in (DOC_KIND_FACT_CONFIRMATION, DOC_KIND_EVIDENCE_ORIGINAL)
-                    for k in doc_kinds.values())
-    has_pleading_other = (
-        any(k[0] == DOC_KIND_PLEADING for k in doc_kinds.values())
-        and any(k[0] in (DOC_KIND_OTHER, DOC_KIND_EVIDENCE_EXPLANATION) for k in doc_kinds.values())
-    )
+    has_statements = DOC_KIND_STATEMENT in kinds
+    has_facts = any(kind in _COPY_SOURCE_KINDS for kind in kinds)
+    has_pleading_other = (DOC_KIND_PLEADING in kinds
+                          and any(kind in (DOC_KIND_OTHER, DOC_KIND_EVIDENCE_EXPLANATION) for kind in kinds))
     if not has_statements and not has_facts and not has_pleading_other:
         return []
 
-    prepared = {d.document_id: _sentences_for_copy(d) for d in docs}
-    index: Dict[str, set] = {}
-    for d in docs:
-        for position, (_, key) in enumerate(prepared[d.document_id]):
-            for gram in _shingles(key, 8):
-                index.setdefault(gram, set()).add((d.document_id, position))
-    by_id = {d.document_id: d for d in docs}
+    bundle.prepare()
     out: List[Finding] = []
-
-    for owner in docs:
-        owner_kind, start = doc_kinds[owner.document_id]
-        # 진술서(DOC_KIND_STATEMENT), 소송서면(DOC_KIND_PLEADING), 증거설명서(DOC_KIND_EVIDENCE_EXPLANATION) 대상
-        if owner_kind not in (DOC_KIND_STATEMENT, DOC_KIND_PLEADING, DOC_KIND_EVIDENCE_EXPLANATION):
+    for owner in bundle.docs:
+        if bundle.kind(owner.document_id) not in _COPY_OWNER_KINDS:
             continue
-
-        pairs: Dict[str, List[Tuple[str, str, float]]] = {}
-        for sentence, key in prepared[owner.document_id]:
-            # 진술서인 경우 진술 본문 시작 오프셋 이후 문장만 비교
-            if owner_kind == DOC_KIND_STATEMENT and start is not None:
-                if texts[owner.document_id].find(sentence, start) == -1:
-                    continue
-
-            # 소송서면인 경우 정식 서증 원용 문맥("갑 제1호증 사실경위서에 의하면...")은 제외
-            if owner_kind == DOC_KIND_PLEADING and _EXHIBIT_REFERENCE_RE.search(sentence):
-                continue
-
-            # 증거설명서인 경우 정규 호증 설명란(입증취지 등) 내부 문장은 제외 (승인 조건 1)
-            if owner_kind == DOC_KIND_EVIDENCE_EXPLANATION and _is_in_corresponding_exhibit_entry(sentence, owner, texts[owner.document_id]):
-                continue
-
-            hits: Dict[Tuple[str, int], int] = {}
-            for gram in _shingles(key, 8):
-                for hit in index.get(gram, ()):
-                    if hit[0] != owner.document_id:
-                        hits[hit] = hits.get(hit, 0) + 1
-            grams = _shingles(key)
-            for (other_id, position), count in hits.items():
-                if count < 3:
-                    continue
-                other_sentence, other_key = prepared[other_id][position]
-                other_grams = _shingles(other_key)
-                overlap = len(grams & other_grams) / max(1, min(len(grams), len(other_grams)))
-                if overlap >= COPY_SIMILARITY:
-                    other_kind = doc_kinds[other_id][0]
-                    # 7순위: 소송서면 간 정상 재진술(소장 ↔ 준비서면)은 제외
-                    if owner_kind == DOC_KIND_PLEADING and other_kind == DOC_KIND_PLEADING:
-                        continue
-                    # 5순위: 소송서면(PLEADING)·증거설명서(EVIDENCE_EXPLANATION)는 other가 서증 원본일 때만 통복제로
-                    # 판정한다. 원문 범위는 사실경위서와 서술형 원본 서증(TK-76 E)뿐이며, 표제로 적극 판별되지 않은
-                    # 문서(OTHER)는 들어오지 않는다.
-                    if owner_kind in (DOC_KIND_PLEADING, DOC_KIND_EVIDENCE_EXPLANATION) and other_kind not in (
-                            DOC_KIND_FACT_CONFIRMATION, DOC_KIND_EVIDENCE_ORIGINAL):
-                        continue
-
-                    pairs.setdefault(other_id, []).append((sentence, other_sentence, round(overlap, 2)))
-
-        # C1: 어미·조사만 바꿔 옮긴 경우 — 어절 어간(앞 두 글자) LCS 및 조사·어미 정규화 내용어 3-shingle로 본다.
-        # 진술서뿐 아니라 소송서면/증거설명서 ↔ 사실경위서/원본서증 간에도 동일 기준을 적용한다.
-        _is_stmt = owner_kind == DOC_KIND_STATEMENT
-        _is_pleading_copy = owner_kind in (DOC_KIND_PLEADING, DOC_KIND_EVIDENCE_EXPLANATION)
-        if _is_stmt or _is_pleading_copy:
-            _PARTICLE_END_RE = re.compile(
-                r"(?:하였습니다|했습니다|하였다|했다|입니다|이다|습니다|ㅂ니다|었다|았다|였다|"
-                r"에서|으로|에게|까지|부터|에도|만은|과는|와는|은|는|이|가|을|를|에|로|와|과|도|만|의)$"
-            )
-
-            def _content_shingles(s: str) -> set:
-                toks = [_PARTICLE_END_RE.sub("", t) for t in _EOJEOL_RE.findall(_QUOTED_RE.sub("", s))]
-                toks = [t for t in toks if len(t) >= 2]
-                if len(toks) < 3:
-                    return set()
-                return {tuple(toks[i:i + 3]) for i in range(len(toks) - 2)}
-
-            stem_cache: Dict[str, List[str]] = {}
-            csh_cache: Dict[str, set] = {}
-            own = [(sent, _stem_seq(sent)) for sent, _ in prepared[owner.document_id]
-                   if start is None or texts[owner.document_id].find(sent, start) != -1]
-            for other in docs:
-                if other.document_id == owner.document_id:
-                    continue
-                other_kind = doc_kinds[other.document_id][0]
-                if _is_pleading_copy and other_kind not in (DOC_KIND_FACT_CONFIRMATION, DOC_KIND_EVIDENCE_ORIGINAL):
-                    continue
-                found = {a for a, _, _ in pairs.get(other.document_id, [])}
-                extra = []
-                for sent, seq in own:
-                    if sent in found or len(seq) < 8:
-                        continue
-                    c_own = csh_cache.setdefault(sent, _content_shingles(sent))
-                    for o_sent, _ in prepared[other.document_id]:
-                        o_seq = stem_cache.setdefault(o_sent, _stem_seq(o_sent))
-                        if len(o_seq) < 8:
-                            continue
-                        floor = min(len(seq), len(o_seq))
-                        matched_ratio = 0.0
-                        if c_own:
-                            c_oth = csh_cache.setdefault(o_sent, _content_shingles(o_sent))
-                            if c_oth:
-                                sh_ov = len(c_own & c_oth) / max(1, min(len(c_own), len(c_oth)))
-                                if sh_ov >= 0.72:
-                                    matched_ratio = sh_ov
-                        if matched_ratio == 0.0 and sum(min(seq.count(t), o_seq.count(t)) for t in set(seq) & set(o_seq)) >= 0.85 * floor:
-                            ratio = _lcs_len(seq, o_seq) / floor
-                            if ratio >= 0.85:
-                                matched_ratio = ratio
-                        if matched_ratio > 0.0:
-                            extra.append((sent, o_sent, round(matched_ratio, 2)))
-                            break
-                if len(extra) + len(pairs.get(other.document_id, [])) >= 2 and extra:
-                    pairs.setdefault(other.document_id, []).extend(extra)
-
+        pairs = _pairs_with_others(bundle, owner)
+        if pairs and bundle.kind(owner.document_id) == DOC_KIND_STATEMENT:
+            out.append(_statement_copy_finding(bundle, owner, pairs))
+            continue
         for other_id, matched in pairs.items():
-            other = by_id[other_id]
-            other_kind = doc_kinds[other_id][0]
-
-            if owner_kind == DOC_KIND_STATEMENT:
-                # 4순위: 진술서 문서 대필·작출 의심 (EvidenceGrade.B 고정, Steve 원본 출력과 100% 동일하게 유지)
-                out.append(_finding(
-                    owner, FindingType.CROSS_DOC_COPY, EvidenceGrade.B, Severity.MEDIUM,
-                    f"진술 문서에 다른 서면({other.filename})과 같은 문장이 {len(matched)}건 있다",
-                    "진술인 명의의 문서에 대리인 서면 등 다른 문서의 문장이 그대로 있으면 대필·작출을 "
-                    "의심할 단서가 된다. 작성 경위는 사람이 확인한다.",
-                    matched[0][0], status=VerificationStatus.SUSPICIOUS,
-                    rule_id="EVI.CROSS_DOC_COPY",
-                    features={"other_document_id": other_id, "similarity": matched[0][2],
-                              "pairs": [{"statement": a[:200], "other": b[:200], "similarity": s}
-                                        for a, b, s in matched[:5]]}
-                ))
-            elif owner_kind in (DOC_KIND_PLEADING, DOC_KIND_EVIDENCE_EXPLANATION) and other_kind in (
-                    DOC_KIND_FACT_CONFIRMATION, DOC_KIND_EVIDENCE_ORIGINAL):
-                # 5순위: 서증 원본(사실경위서) 통문단 복제 검출 (조건 2: EvidenceGrade.C 고정, 증거설명서는 호증 항목 밖만)
-                # VerificationPipeline._cross_check에서 서로 다른 owner 문서의 C등급 결과가 첫 1건으로 합쳐져
-                # 소실되지 않도록 C등급 결과에만 문서별 sources(owner.document_id)를 부여한다.
-                doc_title = "소송 서면" if owner_kind == DOC_KIND_PLEADING else "증거설명서"
-                out.append(_finding(
-                    owner, FindingType.CROSS_DOC_COPY, EvidenceGrade.C, Severity.MEDIUM,
-                    f"{doc_title}에 증거자료({other.filename})의 본문과 같은 문장이 {len(matched)}건 있다",
-                    "소장·준비서면 등 소송 대리 서면 또는 증거설명서에 사실경위서 등 원본 서증의 본문 문단이 인용 표시 없이 "
-                    "그대로 복제되어 기재되었습니다. 서증 기재와 일치하는 변론인지 또는 단순 통복제인지 사람이 확인해야 합니다.",
-                    matched[0][0], status=VerificationStatus.SUSPICIOUS,
-                    rule_id=("EVI.COPY_FACT_CONFIRMATION" if other_kind == DOC_KIND_FACT_CONFIRMATION
-                             else "EVI.COPY_EVIDENCE_ORIGINAL"),
-                    features={"other_document_id": other_id, "similarity": matched[0][2],
-                              "sources": [{"document_id": owner.document_id}],
-                              # 기존 사실경위서 결과의 값은 그대로 두고, 새로 넓힌 원문 종류만 구분해 적는다(TK-76 E).
-                              "copy_category": ("FACT_CONFIRMATION_REPLICATION"
-                                                if other_kind == DOC_KIND_FACT_CONFIRMATION
-                                                else "EVIDENCE_ORIGINAL_REPLICATION"),
-                              "rule_id": ("EVI.COPY_FACT_CONFIRMATION"
-                                          if other_kind == DOC_KIND_FACT_CONFIRMATION
-                                          else "EVI.COPY_EVIDENCE_ORIGINAL"), "human_review": True,
-                              "pairs": [{"statement": a[:200], "other": b[:200], "similarity": s}
-                                        for a, b, s in matched[:5]]}
-                ))
-
+            finding = _source_copy_finding(bundle, owner, other_id, matched)
+            if finding is not None:
+                out.append(finding)
     if has_pleading_other:
-        # 6순위: 표제 분류가 OTHER인 서증/증거설명서와 소송서면(PLEADING) 간 비정형·비상투 문장 2건 이상 중복 복제 검출
-        already_pairs = {
-            (f.document_id, (f.confidence_features or {}).get("other_document_id"))
-            for f in out
-        }
-        key_doc_freq: Dict[str, int] = {}
-        for d in docs:
-            seen_keys = set()
-            for _, k in prepared[d.document_id]:
-                if k not in seen_keys:
-                    seen_keys.add(k)
-                    key_doc_freq[k] = key_doc_freq.get(k, 0) + 1
-
-        for d_other in docs:
-            d_kind = doc_kinds[d_other.document_id][0]
-            top_head = texts[d_other.document_id][:400]
-            is_evi_expl = (d_kind == DOC_KIND_EVIDENCE_EXPLANATION) or ("증거설명서" in top_head) or ("증거목록" in top_head)
-            if not is_evi_expl:
-                continue
-            head_lines = [ln.strip() for ln in top_head.splitlines() if ln.strip()][:5]
-            if any(
-                len(ln) <= 80
-                and not _HEADING_LIST_ITEM_RE.search(ln)
-                and _DERIVED_DOC_NAME_RE.search(ln)
-                for ln in head_lines
-            ):
-                continue
-            for d_plead in docs:
-                if d_plead.document_id == d_other.document_id or doc_kinds[d_plead.document_id][0] != DOC_KIND_PLEADING:
-                    continue
-                owner_doc, target_doc = (d_other, d_plead) if is_evi_expl else (d_plead, d_other)
-                if (owner_doc.document_id, target_doc.document_id) in already_pairs or (target_doc.document_id, owner_doc.document_id) in already_pairs:
-                    continue
-                matched_po: List[Tuple[str, str, float]] = []
-                for s1, k1 in prepared[d_other.document_id]:
-                    if len(k1) < 25 or _EXHIBIT_REFERENCE_RE.search(s1) or key_doc_freq.get(k1, 0) > 2:
-                        continue
-                    if d_kind == DOC_KIND_EVIDENCE_EXPLANATION and _is_in_corresponding_exhibit_entry(s1, d_other, texts[d_other.document_id]):
-                        continue
-                    g1 = _shingles(k1)
-                    if len(g1) < 8:
-                        continue
-                    for s2, k2 in prepared[d_plead.document_id]:
-                        if _EXHIBIT_REFERENCE_RE.search(s2):
-                            continue
-                        g2 = _shingles(k2)
-                        if not g2:
-                            continue
-                        ov = len(g1 & g2) / max(1, min(len(g1), len(g2)))
-                        if ov >= COPY_SIMILARITY:
-                            matched_po.append((s1, s2, round(ov, 2)))
-                            break
-                if len(matched_po) >= 2:
-                    already_pairs.add((owner_doc.document_id, target_doc.document_id))
-                    out.append(_finding(
-                        owner_doc, FindingType.CROSS_DOC_COPY, EvidenceGrade.C, Severity.MEDIUM,
-                        f"{owner_doc.filename}에 다른 문서({target_doc.filename})와 같은 서술 문장이 {len(matched_po)}건 있다",
-                        "소송서면과 서증·증거설명서 사이에 인용 표기 없이 동일한 서술 문장이 반복 기재되어 있다. "
-                        "통복제 또는 대필 여부를 사람이 확인한다.",
-                        matched_po[0][0], status=VerificationStatus.SUSPICIOUS,
-                        rule_id="EVI.COPY_OTHER_PLEADING",
-                        features={
-                            "other_document_id": target_doc.document_id,
-                            "similarity": matched_po[0][2],
-                            "sources": [{"document_id": owner_doc.document_id}],
-                            "rule_id": "EVI.COPY_OTHER_PLEADING",
-                            "human_review": True,
-                            "pairs": [{"statement": a[:200], "other": b[:200], "similarity": s} for a, b, s in matched_po[:5]],
-                        },
-                    ))
-
+        out.extend(_other_pleading_copies(bundle, out))
     return out
