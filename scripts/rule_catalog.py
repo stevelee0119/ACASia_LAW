@@ -9,8 +9,8 @@
 
 규칙:
 - `Finding.create(...)`·`Finding(...)` 호출은 `rule_id=` 키워드를 준다.
-- 그 값이 함수 인자를 그대로 넘기는 것이면(도우미 함수) 같은 파일 안에서 그 도우미를 부르는 자리도
-  `rule_id=`를 줘야 한다.
+- 그 값이 함수 인자를 그대로 넘기는 것이면(도우미 함수) 그 도우미를 부르는 자리도 `rule_id=`를 줘야 한다.
+  같은 파일 안의 호출과, 다른 모듈에서 `from ... import 도우미`로 들여와 부르는 호출을 모두 본다.
 """
 from __future__ import annotations
 
@@ -48,7 +48,25 @@ def _literals(node: ast.expr) -> List[str]:
                    if isinstance(item, ast.Constant) and isinstance(item.value, str) and NAME_RE.match(item.value)})
 
 
-def scan_file(path: Path, root: Path = ROOT) -> Dict[str, Any]:
+def _imported_from(tree: ast.AST, rel: str) -> Dict[str, tuple]:
+    """이 파일이 `from 모듈 import 이름`으로 들여온 것: 여기서 부르는 이름 → (모듈 파일 후보들, 원래 이름)."""
+    package = Path(rel).parent.parts
+    found: Dict[str, tuple] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if node.level:
+            base = package[:len(package) - (node.level - 1)] if node.level > 1 else package
+            parts = tuple(base) + tuple((node.module or "").split(".") if node.module else ())
+        else:
+            parts = tuple((node.module or "").split("."))
+        candidates = ("/".join(parts) + ".py", "/".join(parts) + "/__init__.py")
+        for alias in node.names:
+            found[alias.asname or alias.name] = (candidates, alias.name)
+    return found
+
+
+def scan_file(path: Path, root: Path = ROOT, helpers_by_file: Optional[Dict[str, Set[str]]] = None) -> Dict[str, Any]:
     rel = str(path.relative_to(root))
     tree = ast.parse(path.read_text(encoding="utf-8"))
     functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
@@ -59,6 +77,10 @@ def scan_file(path: Path, root: Path = ROOT) -> Dict[str, Any]:
 
     sites: List[Dict[str, Any]] = []
     helpers: Set[str] = set()          # rule_id 인자를 그대로 넘기는 도우미 함수 이름
+    local: Set[str] = set()            # 이 파일에서 정의한 도우미(다른 파일이 들여와 부를 수 있다)
+    for called, (candidates, original) in _imported_from(tree, rel).items():
+        if any(original in (helpers_by_file or {}).get(candidate, ()) for candidate in candidates):
+            helpers.add(called)
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and _is_creation(node)):
             continue
@@ -71,6 +93,7 @@ def scan_file(path: Path, root: Path = ROOT) -> Dict[str, Any]:
             params = {a.arg for a in (func.args.args + func.args.kwonlyargs)} if func is not None else set()
             if isinstance(value, ast.Name) and value.id in params:
                 helpers.add(name)
+                local.add(name)
                 site["helper"] = True
             elif any(kw.arg is None for kw in node.keywords) and not site["names"]:
                 site["helper"] = True
@@ -89,20 +112,31 @@ def scan_file(path: Path, root: Path = ROOT) -> Dict[str, Any]:
             a.arg for a in (func.args.args + func.args.kwonlyargs)}
         if passthrough:
             helpers.add(func.name)   # 한 겹 더 감싼 도우미
+            local.add(func.name)
         sites.append({"file": rel, "line": node.lineno, "function": getattr(func, "name", "<module>"),
                       "names": _literals(value) if value is not None else [], "missing": value is None,
                       "via": called, **({"helper": True} if passthrough else {})})
-    return {"sites": sites}
+    return {"sites": sites, "helpers": local}
 
 
 def collect(root: Path = ROOT) -> List[Dict[str, Any]]:
-    sites: List[Dict[str, Any]] = []
+    paths = []
     for base in PRODUCT_DIRS:
         folder = root / base
         for path in sorted(folder.rglob("*.py")) if folder.is_dir() else []:
             if "__pycache__" in path.parts or str(path.relative_to(root)) in SKIP:
                 continue
-            sites += scan_file(path, root)["sites"]
+            paths.append(path)
+    # 도우미를 다른 모듈이 들여와 부르므로, 도우미 목록이 더 늘지 않을 때까지 돈다(들여온 도우미를 다시 감싼 도우미)
+    helpers_by_file: Dict[str, Set[str]] = {}
+    for _ in range(5):
+        found = {str(path.relative_to(root)): scan_file(path, root, helpers_by_file)["helpers"] for path in paths}
+        if found == helpers_by_file:
+            break
+        helpers_by_file = found
+    sites: List[Dict[str, Any]] = []
+    for path in paths:
+        sites += scan_file(path, root, helpers_by_file)["sites"]
     return sites
 
 

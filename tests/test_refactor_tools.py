@@ -249,3 +249,28 @@ def test_phrase_check_skips_lines_moved_between_files_but_not_new_ones():
     ''')
     assert phrase_check.new_lines(diff) == [
         ("packages/b/new.py", 'MOVED = "옮긴 문구 하나"'), ("packages/b/new.py", 'FRESH = "새로 쓴 문구"')]
+
+
+def test_rule_catalog_follows_a_helper_imported_from_another_module(tmp_path):
+    """도우미를 다른 모듈로 옮겨도, 그것을 들여와 부르는 자리는 지적을 만드는 자리로 센다."""
+    from scripts import rule_catalog
+    package = tmp_path / "packages" / "a"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "shared.py").write_text(textwrap.dedent('''
+        def _finding(title, *, rule_id):
+            return Finding.create(title=title, rule_id=rule_id)
+    '''), encoding="utf-8")
+    (package / "user.py").write_text(textwrap.dedent('''
+        from .shared import _finding
+        from packages.a.shared import _finding as make
+
+        def named():
+            return _finding("가", rule_id="AREA.NAMED")
+
+        def unnamed():
+            return make("나")
+    '''), encoding="utf-8")
+    sites = rule_catalog.collect(tmp_path)
+    assert "AREA.NAMED" in rule_catalog.catalog(sites)
+    assert [entry.split(" ")[0] for entry in rule_catalog.missing(sites)] == ["packages/a/user.py:9"]
