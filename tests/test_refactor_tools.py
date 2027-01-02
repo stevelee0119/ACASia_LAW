@@ -226,3 +226,26 @@ def test_coupling_scan_follows_names_passed_through_parametrize(tmp_path):
     rows = set(test_coupling.scan(test, tmp_path))
     module = "packages/a/m.py"
     assert {("patch", module, "first"), ("patch", module, "second"), ("patch", module, "(변수 which)")} <= rows
+
+
+def test_phrase_check_skips_lines_moved_between_files_but_not_new_ones():
+    """파일을 옮기거나 나눈 줄은 새 문구가 아니다. 지운 횟수보다 많이 넣은 줄과 글이 달라진 줄은 새 줄이다."""
+    from scripts import check_train_phrase_overlap as phrase_check
+    diff = textwrap.dedent('''\
+        diff --git a/packages/a/old.py b/packages/a/old.py
+        --- a/packages/a/old.py
+        +++ b/packages/a/old.py
+        @@ -1,2 +0,0 @@
+        -MOVED = "옮긴 문구 하나"
+        -    INDENTED = "들여쓴 문구"
+        diff --git a/packages/b/new.py b/packages/b/new.py
+        --- /dev/null
+        +++ b/packages/b/new.py
+        @@ -0,0 +1,4 @@
+        +MOVED = "옮긴 문구 하나"
+        +MOVED = "옮긴 문구 하나"
+        +INDENTED = "들여쓴 문구"
+        +FRESH = "새로 쓴 문구"
+    ''')
+    assert phrase_check.new_lines(diff) == [
+        ("packages/b/new.py", 'MOVED = "옮긴 문구 하나"'), ("packages/b/new.py", 'FRESH = "새로 쓴 문구"')]
