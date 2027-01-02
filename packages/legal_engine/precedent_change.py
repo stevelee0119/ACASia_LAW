@@ -71,7 +71,7 @@ def _finding(citation, change: Dict[str, Any]) -> Finding:
         # 칸에는 핵심만 둔다(사용자 11-14 '핵심내용만 간략하게'). 변경 문장 전문은 근거(evidence)에 싣는다.
         detail=(f"{label}이 이 판례를 변경 대상으로 적었습니다. 변경된 범위('이 판결의 견해에 배치되는 범위')가 "
                 f"서면의 주장과 겹치는지 확인하세요."),
-        confidence=0.85,
+        confidence=0.85, rule_id="TK162.PRECEDENT_OVERRULED",
         confidence_features={"citation_id": citation.citation_id, "rule_id": "TK162.PRECEDENT_OVERRULED",
                              "verdict_label": "PRECEDENT_OVERRULED", "defect_summary": "뒤의 판결로 변경된 판례 인용",
                              "grounded_evidence_quote": change["sentence"][:300], "overruled_by": by,

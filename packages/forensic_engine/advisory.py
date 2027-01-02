@@ -100,6 +100,7 @@ def _advisory_finding(
     excerpt: str,
     features: Dict[str, Any],
     severity: Severity = Severity.LOW,
+    rule_id: str,
 ) -> Finding:
     feats = {"heuristic_only": True, "llm_semantic_signal": 1, **features}
     return Finding.create(
@@ -116,6 +117,7 @@ def _advisory_finding(
         page=page,
         span=span,
         engine=ENGINE_NAME,
+        rule_id=rule_id,
         meta_message_type=MetaMessageType.MM4_IMPLICIT,
         forensic_level=ForensicLevel.NOTABLE,
         advisory_only=True,
@@ -176,6 +178,11 @@ def scan_advisory(doc: NormalizedDocument, context: Optional[AdvisoryContext] = 
                 span=(m.start(), m.end()),
                 excerpt=block.text,
                 features=features,
+                rule_id={
+                    "LIABILITY_HEDGING_SIGNAL": "FORENSIC.ADVISORY.HEDGING_RATIO",
+                    "COERCIVE_LANGUAGE_SIGNAL": "FORENSIC.ADVISORY.COERCIVE_LANGUAGE",
+                    "IMPLICIT_ADMISSION_SIGNAL": "FORENSIC.ADVISORY.IMPLICIT_ADMISSION",
+                }.get(name, f"FORENSIC.ADVISORY.{name}"),
             )
         )
 
@@ -194,6 +201,7 @@ def scan_advisory(doc: NormalizedDocument, context: Optional[AdvisoryContext] = 
                 span=(m.start(), m.end()),
                 excerpt=block.text,
                 features={"delay_request_count": len(delay_hits)},
+                rule_id="FORENSIC.ADVISORY.REPEATED_DELAY_REQUEST",
             )
         )
 
@@ -212,6 +220,7 @@ def scan_advisory(doc: NormalizedDocument, context: Optional[AdvisoryContext] = 
                 span=(m.start(), m.end()),
                 excerpt=block.text,
                 features={"burden_shift_count": len(burden_hits)},
+                rule_id="FORENSIC.ADVISORY.BURDEN_SHIFT",
             )
         )
 
@@ -234,6 +243,7 @@ def scan_advisory(doc: NormalizedDocument, context: Optional[AdvisoryContext] = 
                     features={"missing_issue_count": len(missing),
                               "requested_issue_count": len(context.requested_issues)},
                     severity=Severity.MEDIUM,
+                    rule_id="FORENSIC.ADVISORY.UNANSWERED_ISSUE",
                 )
             )
 
@@ -256,6 +266,7 @@ def scan_advisory(doc: NormalizedDocument, context: Optional[AdvisoryContext] = 
                     excerpt=block.text,
                     features={"omitted_chars": item.get("omitted_chars", 0)},
                     severity=Severity.MEDIUM,
+                    rule_id="FORENSIC.ADVISORY.TRUNCATED_QUOTATION",
                 )
             )
     return out

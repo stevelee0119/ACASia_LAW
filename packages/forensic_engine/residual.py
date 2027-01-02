@@ -34,6 +34,7 @@ def _finding(
     features: Optional[Dict[str, Any]] = None,
     tags: Optional[List[str]] = None,
     grade: EvidenceGrade = EvidenceGrade.A,
+    rule_id: str,
 ) -> Finding:
     feats = {"deterministic_rule": True, "forensic_signal": 1, **(features or {})}
     return Finding.create(
@@ -47,6 +48,7 @@ def _finding(
         confidence_features=feats,
         document_id=doc.document_id,
         engine=ENGINE_NAME,
+        rule_id=rule_id,
         meta_message_type=MetaMessageType.MM2_RESIDUAL,
         forensic_level=level,
         sealed_excerpt=sealed,
@@ -139,6 +141,7 @@ def _scan_ooxml(doc: NormalizedDocument) -> List[Finding]:
                 sealed="\n".join(f"[{c.get('author','')}] {c.get('text','')}" for c in (inserts + deletes))[:2000],
                 features={"tracked_insert_count": len(inserts), "tracked_delete_count": len(deletes)},
                 tags=["MM-2", "PRIVILEGE_CANDIDATE"],
+                rule_id="FORENSIC.RESIDUAL.TRACKED_CHANGE",
             )
         )
     if deletes:
@@ -153,6 +156,7 @@ def _scan_ooxml(doc: NormalizedDocument) -> List[Finding]:
                 sealed="\n".join(c.get("text", "") for c in deletes)[:2000],
                 features={"tracked_delete_count": len(deletes)},
                 tags=["MM-2", "PRIVILEGE_CANDIDATE"],
+                rule_id="FORENSIC.RESIDUAL.TRACKED_DELETE_RECOVERABLE",
             )
         )
     if comments:
@@ -168,6 +172,7 @@ def _scan_ooxml(doc: NormalizedDocument) -> List[Finding]:
                 sealed="\n".join(f"[{c.get('author','')}] {c.get('text','')}" for c in comments)[:2000],
                 features={"comment_count": len(comments)},
                 tags=["MM-2", "PRIVILEGE_CANDIDATE"],
+                rule_id="FORENSIC.RESIDUAL.OOXML_COMMENT",
             )
         )
     if hidden_runs:
@@ -182,6 +187,7 @@ def _scan_ooxml(doc: NormalizedDocument) -> List[Finding]:
                 sealed="\n".join(f"[{r.get('reason','')}] {r.get('text','')}" for r in hidden_runs)[:2000],
                 features={"hidden_run_count": len(hidden_runs)},
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.HIDDEN_RUN",
             )
         )
     if len(rsids) > 1:
@@ -195,6 +201,7 @@ def _scan_ooxml(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.BENIGN,
                 features={"rsid_count": len(rsids)},
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.RSID_SESSIONS",
             )
         )
     if custom_xml:
@@ -214,6 +221,7 @@ def _scan_ooxml(doc: NormalizedDocument) -> List[Finding]:
                     sealed="\n".join(f"{k}: {v[:400]}" for k, v in sensitive_parts.items())[:2000],
                     features={"custom_xml_parts": len(sensitive_parts), "has_sensitive_content": True},
                     tags=["MM-2", "PRIVILEGE_CANDIDATE"],
+                    rule_id="FORENSIC.RESIDUAL.CUSTOM_XML_CONTENT",
                 )
             )
         if empty_parts and not sensitive_parts:
@@ -228,6 +236,7 @@ def _scan_ooxml(doc: NormalizedDocument) -> List[Finding]:
                     level=ForensicLevel.BENIGN,
                     features={"custom_xml_parts": len(empty_parts), "standard_boilerplate": True},
                     tags=["MM-2"],
+                    rule_id="FORENSIC.RESIDUAL.CUSTOM_XML_BOILERPLATE",
                 )
             )
     return out
@@ -248,6 +257,7 @@ def _scan_pdf(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.SUSPICIOUS if not doc.structure.get("has_signature_field") else ForensicLevel.NOTABLE,
                 features={"incremental_updates": incremental},
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.PDF_INCREMENTAL_UPDATE",
             )
         )
     if doc.structure.get("ocg_off_count"):
@@ -261,6 +271,7 @@ def _scan_pdf(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.NOTABLE,
                 features={"ocg_off_count": doc.structure["ocg_off_count"]},
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.PDF_HIDDEN_OCG_LAYER",
             )
         )
     annotations = doc.structure.get("annotations") or []
@@ -277,6 +288,7 @@ def _scan_pdf(doc: NormalizedDocument) -> List[Finding]:
                 sealed="\n".join(f"p{a.get('page')} [{a.get('subtype')}] {a.get('contents')}" for a in with_content)[:2000],
                 features={"annotation_count": len(with_content)},
                 tags=["MM-2", "PRIVILEGE_CANDIDATE"],
+                rule_id="FORENSIC.RESIDUAL.PDF_ANNOTATION",
             )
         )
     form_values = [a for a in annotations if str(a.get("field_value", "")).strip()]
@@ -291,6 +303,7 @@ def _scan_pdf(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.NOTABLE,
                 sealed="\n".join(f"{a.get('field_name')}={a.get('field_value')}" for a in form_values)[:2000],
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.PDF_FORM_VALUE",
             )
         )
     if doc.structure.get("has_embedded_files"):
@@ -303,6 +316,7 @@ def _scan_pdf(doc: NormalizedDocument) -> List[Finding]:
                 "본문에 표시되지 않는 첨부파일이 포함되어 있다. 별도 확인이 필요하다.",
                 level=ForensicLevel.NOTABLE,
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.PDF_EMBEDDED_FILE",
             )
         )
     return out
@@ -323,6 +337,7 @@ def _scan_spreadsheet(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.NOTABLE,
                 features={"hidden_sheet_count": len(hidden_sheets), "hidden_row_count": len(hidden_rows)},
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.HIDDEN_SHEET_OR_ROW",
             )
         )
     formulas = doc.structure.get("formulas") or []
@@ -338,6 +353,7 @@ def _scan_spreadsheet(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.NOTABLE,
                 sealed="\n".join(f"{f['sheet']}!{f['cell']}: {f['formula']}" for f in broken)[:2000],
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.BROKEN_FORMULA_REF",
             )
         )
     return out
@@ -356,6 +372,7 @@ def _scan_image(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.SUSPICIOUS,
                 sealed=str(doc.structure["gps"])[:1000],
                 tags=["MM-2", "OUTBOUND_RISK"],
+                rule_id="FORENSIC.RESIDUAL.IMAGE_GPS",
             )
         )
     exif = doc.structure.get("exif") or {}
@@ -370,6 +387,7 @@ def _scan_image(doc: NormalizedDocument) -> List[Finding]:
                 f"{', '.join(f'{k}={v}' for k, v in device.items())[:300]}",
                 level=ForensicLevel.NOTABLE,
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.IMAGE_EXIF_DEVICE",
             )
         )
         software = str(device.get("Software", ""))
@@ -383,6 +401,7 @@ def _scan_image(doc: NormalizedDocument) -> List[Finding]:
                     "편집 소프트웨어 사용 사실만으로 위조를 단정하지 않는다. 객관적 관찰사실로만 제시한다.",
                     level=ForensicLevel.NOTABLE,
                     tags=["MM-2"],
+                    rule_id="FORENSIC.RESIDUAL.IMAGE_EDIT_SOFTWARE",
                 )
             )
     if doc.structure.get("has_embedded_thumbnail"):
@@ -395,6 +414,7 @@ def _scan_image(doc: NormalizedDocument) -> List[Finding]:
                 "잘라내기 이전 상태가 썸네일에 남아 있을 수 있다. 본 이미지와 썸네일의 시각적 대조가 필요하다.",
                 level=ForensicLevel.NOTABLE,
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.IMAGE_THUMBNAIL",
             )
         )
     return out
@@ -429,6 +449,7 @@ def _scan_common_metadata(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.NOTABLE,
                 features={"producer_fields": len(producer_info), "is_software_info": True},
                 tags=["MM-2"],
+                rule_id="FORENSIC.RESIDUAL.PRODUCER_INFO",
             )
         )
 
@@ -443,6 +464,7 @@ def _scan_common_metadata(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.NOTABLE,
                 features={"authorship_fields": len(authorship_info)},
                 tags=["MM-2", "OUTBOUND_RISK"],
+                rule_id="FORENSIC.RESIDUAL.AUTHORSHIP_INFO",
             )
         )
     paths: List[str] = []
@@ -460,6 +482,7 @@ def _scan_common_metadata(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.NOTABLE,
                 sealed="\n".join(paths),
                 tags=["MM-2", "OUTBOUND_RISK"],
+                rule_id="FORENSIC.RESIDUAL.FILE_PATH",
             )
         )
     return out

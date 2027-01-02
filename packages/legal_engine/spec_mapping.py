@@ -124,6 +124,7 @@ def relevance_finding(review: Dict[str, Any], *, case_number: str = "",
     weak = ", ".join(f"{name} {axes[name]}" for name in review["weak_axes"])
     return Finding.create(
         type=FindingType.CASE_RELEVANCE_WEAK,
+        rule_id="SPEC.CASE_RELEVANCE_WEAK",
         status=VerificationStatus.PARTIALLY_VERIFIED,
         severity=Severity.HIGH,
         evidence_grade=EvidenceGrade.C,

@@ -11,7 +11,6 @@ QUEUED → PARSING → ADVERSARIAL_SCANNING → OCR/EXTRACTING → PII_PROCESSIN
 from __future__ import annotations
 
 import asyncio
-import os
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -60,6 +59,7 @@ from packages.legal_engine import LegalVerifier, extract_citations, verify_argum
 from packages.claim_engine.attachments import analyze_attachments
 from packages.claim_engine.classification import link_claim_evidence
 from packages.legal_engine.components import affected_by_unavailable
+from packages.legal_engine.norm_kind import official_source_expected
 from packages.legal_engine.reference_dates import reference_date_candidates
 from packages.legal_engine.temporal_review import (criminal_context, document_reference_date, official_versions,
                                                    reference_for, review_declared_amendments,
@@ -84,25 +84,47 @@ from packages.legal_engine.pleading_structure import (
     check_cause_of_action_elements,
     pleading_structure_findings,
 )
-from packages.claim_engine.korean_amount import words_digits_mismatches
-from packages.legal_engine.legal_rules import review_legal_rules
 from packages.claim_engine.cross_document_entities import verify_cross_document_entities
+from packages.legal_engine.legal_rules import review_legal_rules
 from packages.legal_engine.claim_review import provision_texts, review_claims
 from packages.legal_engine.internal_citation import (build_clause_index, check_references,
                                                     internal_citation_findings)
 from packages.legal_engine.omission import analyze_omissions, omission_findings
 
+from .checks import FACT_STAGES, FORM_STAGES, CheckContext, run_check_stages
+from .document_run import DocumentRun
 from .environment import preflight
 from .ai_document_detector import create_ai_detector_findings, detect_ai_document, reconcile_model_fact_remarks
 from .ai_residue import residue_findings, scan_residue
 from .finalize import finalize_document_findings
 from packages.document_engine.reading_text import SPACE_MAP, build_reading_text
-from packages.verification_engine.sanitized_input import injection_parts, strip_injections
+from packages.document_engine.sanitized_input import injection_parts, strip_injections
 from .authorship import analyze_authorship, authorship_findings
 from .manifest import RunManifest, source_fingerprint
 from .scoring import aggregate_scores
 
 ENGINE_NAME = "verification_engine"
+
+# 검사 등록부(checks.py)가 이름으로 부르는 함수는 이 모듈의 이름표에서 찾는다. 이 모듈에 들여온 이름이 곧
+# 그 함수다. 쓰이지 않는 import처럼 보이는 위의 검사 함수들을 지우면 등록부가 그 이름을 찾지 못한다.
+CHECK_FUNCTIONS = globals()
+
+# 문서 하나를 검증하는 단계의 순서(VerificationPipeline의 메서드 이름). 순서가 계약이다.
+# 읽기 단계와 검토 단계 사이에는 숨은 지시문 검사·포렌식 검사·격리 판정이 돈다(_run_document에 있다).
+READING_STAGES = ("_stage_parse", "_stage_ocr_quality", "_stage_unreadable")
+REVIEW_STAGES = (
+    "_stage_pii",
+    "_stage_citations",
+    "_stage_semantic",
+    "_stage_claims",
+    "_stage_claim_review",
+    "_stage_argument_validity",
+    "_stage_authorship",
+    "_stage_assertions",
+    "_stage_overclaim",
+    "_stage_form_checks",
+    "_stage_finalize",
+)
 
 # RAG 자동 색인을 차단할 위험 수준 (제7.7장)
 QUARANTINE_SEVERITIES = {Severity.CRITICAL, Severity.HIGH}
@@ -564,7 +586,7 @@ class VerificationPipeline:
                 )
 
         if self.settings.rag_drive_folder_id:
-            from .sanitized_input import sanitized_reading_text
+            from packages.document_engine.sanitized_input import sanitized_reading_text
             # Build priorities only after extraction and injection scanning, across every input document.
             # 문서마다 따로 넘긴다: 한 문서에 관련된 파일이 다른 문서들과 합친 질의에 묻히지 않게 한다.
             issues = "\n".join(context.requested_issues)
@@ -872,141 +894,12 @@ class VerificationPipeline:
         # 0) 정답지(Ground Truth) 파일명 입력 거부
         check_and_reject_ground_truth(document.filename)
 
-        # 1) PARSING
-        emit(JobState.PARSING, f"{document.filename} 파싱", base + span * 0.05)
-        with manifest.stage("parsing", result.findings, unit="쪽", document_id=document.document_id) as stage:
-            doc = parse_document(
-                document.path,
-                document_id=document.document_id,
-                filename=document.filename,
-                mime_type=document.mime_type,
-                sha256=document.sha256,
-            )
-            try:
-                from packages.document_engine.table_structure import attach_table_grids
-                attach_table_grids(doc)
-            except Exception:  # pragma: no cover - defensive
-                pass
-            clause_norm_mode = str(getattr(get_settings(), "use_clause_normalizer", "shadow") or "shadow").strip().lower()
-            if clause_norm_mode != "off":
-                try:
-                    from packages.korean_nlp import normalize_document_clauses
-                    norm_clauses = normalize_document_clauses(doc)
-                    result.engine_data["clause_normalizer"] = {
-                        "mode": clause_norm_mode,
-                        "clause_count": len(norm_clauses),
-                        "backend": doc.structure.get("clause_normalizer_backend"),
-                    }
-                except Exception:  # pragma: no cover - defensive
-                    pass
-            stage.inputs = len(doc.pages)
-            stage.note = doc.parser_name
-
-        # 문서 내용에 'ground truth' 또는 '정답지'가 포함된 경우 입력 거부
-        check_and_reject_ground_truth(document.filename, doc.visible_text)
-        result.normalized = doc
-        boundary_metadata = boundary_association_metadata(doc)
-        if boundary_metadata is not None:
-            result.engine_data['input_boundary_associations'] = boundary_metadata
-        result.warnings.extend(doc.parse_warnings)
-        result.engine_data["page_coverage"] = doc.structure.get("page_coverage", [])
-        result.unverified_items.extend({"kind": "page", "document_id": doc.document_id, **item}
-            for item in doc.structure.get("page_coverage", []) if item["status"] in ("UNVERIFIED", "OCR_LOW_QUALITY"))
-        # 쪽별 OCR 품질 미달(추가지시 G2). 읽은 글자로 검사는 하지만 그 쪽에 결함이 없다고 결론 내리지 않는다.
-        coverage = doc.structure.get("page_coverage", [])
-        low_pages = [item for item in coverage if item["status"] == "OCR_LOW_QUALITY"]
-        ocr_pages = [item for item in coverage if str(item.get("status", "")).startswith("OCR_")]
-        missing_pages = [item for item in coverage if item["status"] == "UNVERIFIED"]
-        attempted = doc.structure.get("ocr_attempted_pages") or []
-        failures = doc.structure.get("ocr_failures") or {}
-        ocr_fallback_summary = doc.structure.get("ocr_fallback_summary")
-        if ocr_fallback_summary:
-            result.engine_data["ocr_fallback_summary"] = ocr_fallback_summary
-        with manifest.stage("ocr", result.findings, inputs=len(attempted) or len(ocr_pages), unit="쪽(본문 OCR)",
-                            document_id=document.document_id) as stage:
-            if not ocr_pages and not attempted:
-                stage.skip_reason = ("글자를 읽지 못한 쪽이 있으나 OCR을 수행하지 못함" if missing_pages
-                                     else "모든 쪽에 텍스트 레이어가 있어 OCR 불필요" if coverage
-                                     else "쪽 단위 문서가 아님")
-            if failures:
-                # 실행했으나 읽지 못한 쪽(시간 초과·엔진 오류·신뢰도 미달). 그 쪽은 미검증으로 남는다.
-                stage.error = "OCR 실패: " + ", ".join(f"{page}면 {reason}" for page, reason in sorted(failures.items()))
-            note_parts = []
-            if low_pages:
-                note_parts.append(f"저품질 {len(low_pages)}쪽")
-            if ocr_fallback_summary and ocr_fallback_summary.get("attempted_pages"):
-                note_parts.append(
-                    f"폴백 시도 {len(ocr_fallback_summary['attempted_pages'])}쪽(채택 {len(ocr_fallback_summary.get('adopted_pages') or [])}쪽)"
-                )
-            stage.note = ", ".join(note_parts) if note_parts else None
-        if low_pages:
-            pages = ", ".join(str(item["page"]) for item in low_pages[:20])
-            reasons = "; ".join(f"{item['page']}면 " + ", ".join((item.get("ocr_quality") or {}).get("reasons") or [])
-                                for item in low_pages[:5])
-            fb_features = {str(i["page"]): i.get("ocr_fallback") for i in low_pages if i.get("ocr_fallback")}
-            result.findings.append(Finding.create(
-                type=FindingType.OCR_LOW_QUALITY, status=VerificationStatus.UNVERIFIED, severity=Severity.MEDIUM,
-                evidence_grade=EvidenceGrade.U,
-                title=f"OCR 품질이 낮아 내용을 확정할 수 없는 쪽: {pages}면",
-                detail=(f"스캔 쪽의 OCR 결과가 기준에 못 미친다({reasons}). 읽은 글자로 날짜·사건번호·인용 검사를 "
-                        "했지만, 이 쪽에 대한 '결함 없음'은 결론이 아니라 '확인하지 못함'이다. 원본 대조나 더 선명한 "
-                        "스캔으로 다시 검증해야 한다."),
-                confidence=0.9, confidence_features={"pages": [item["page"] for item in low_pages],
-                                                     "ocr_quality": {str(i["page"]): i.get("ocr_quality") for i in low_pages},
-                                                     **({"ocr_fallback": fb_features} if fb_features else {})},
-                document_id=doc.document_id, engine=ENGINE_NAME, tags=["UNVERIFIED", "OCR_QUALITY"]))
-        self.audit.record(
-            AuditEventType.OCR if doc.structure.get("scanned_pdf") else AuditEventType.UPLOAD,
-            {"document_id": doc.document_id, "parser": doc.parser_name, "sha256": doc.sha256,
-             "warnings": doc.parse_warnings},
-            project_id=context.project_id,
-            document_id=doc.document_id,
-        )
-        # 본문을 한 글자도 읽지 못한 경우. 파싱 자체는 성공했으므로 parse_error가 아니지만,
-        # 검증 관점에서는 아무것도 확인하지 못한 것이다. 조용히 넘어가면 모든 위험 축이
-        # "문제 없음"으로 보고되어, 검증한 결과 깨끗한 문서와 구별되지 않는다.
-        if (doc.structure.get("body_extraction_failed") or doc.structure.get("unsupported_body")) and not doc.body_blocks():
-            result.findings.append(
-                Finding.create(
-                    type=FindingType.PARSE_ERROR,
-                    status=VerificationStatus.UNVERIFIED,
-                    severity=Severity.MEDIUM,
-                    evidence_grade=EvidenceGrade.U,
-                    title=f"본문을 읽지 못해 내용 검증을 수행하지 못했다: {document.filename}",
-                    detail=(
-                        "; ".join(doc.parse_warnings)
-                        + " 본 문서에 대한 인용·주장·적대적 콘텐츠 검사 결과는 '이상 없음'이 아니라 "
-                        "'확인하지 못함'이다."
-                    ),
-                    document_id=doc.document_id,
-                    engine=ENGINE_NAME,
-                    tags=["UNVERIFIED"],
-                )
-            )
-            result.unverified_items.append(
-                {"kind": "document_body", "document_id": doc.document_id,
-                 "reason": "본문 추출 실패로 내용 검증 미수행"}
-            )
-
-        if doc.structure.get("unsupported_format") or doc.structure.get("parse_error"):
-            result.findings.append(
-                Finding.create(
-                    type=FindingType.UNSUPPORTED_FORMAT if doc.structure.get("unsupported_format") else FindingType.PARSE_ERROR,
-                    status=VerificationStatus.SKIPPED,
-                    severity=Severity.INFO,
-                    evidence_grade=EvidenceGrade.U,
-                    title=f"본문을 추출하지 못했다: {document.filename}",
-                    detail="; ".join(doc.parse_warnings) or "파서를 적용할 수 없다.",
-                    document_id=doc.document_id,
-                    engine=ENGINE_NAME,
-                    tags=["UNVERIFIED"],
-                )
-            )
-            result.unverified_items.append(
-                {"kind": "document", "document_id": doc.document_id, "reason": "본문 추출 실패"}
-            )
-
-        result.findings.extend(parser_integrity_findings(doc))
+        run = DocumentRun(document=document, context=context, pii=pii, emit=emit, base=base, span=span,
+                          manifest=manifest, result=result, source_run_id=source_run_id, run_inputs=run_inputs)
+        # 1) 읽기 단계. 순서는 READING_STAGES에 적혀 있다.
+        for stage_name in READING_STAGES:
+            getattr(self, stage_name)(run)
+        doc = run.doc
 
         # 2) ADVERSARIAL_SCANNING — 반드시 모든 LLM 호출보다 먼저
         emit(JobState.ADVERSARIAL_SCANNING, f"{document.filename} 적대적 콘텐츠 검사", base + span * 0.2)
@@ -1056,6 +949,170 @@ class VerificationPipeline:
                 "적대적 콘텐츠가 탐지되어 QUARANTINED 상태이다. Vector Index 자동 등록을 하지 않는다."
             )
 
+        # 5)~ 검토 단계. 위의 검사(숨은 지시문·포렌식·격리 판정)가 끝난 뒤에만 돈다. 순서는 REVIEW_STAGES에 적혀 있다.
+        for stage_name in REVIEW_STAGES:
+            getattr(self, stage_name)(run)
+        emit(JobState.VERIFYING, f"{document.filename} 문서 분석 완료", base + span)
+        return result
+
+    def _stage_parse(self, run: DocumentRun) -> None:
+        """파일을 읽어 블록으로 만들고, 읽은 쪽 범위를 결과에 적는다."""
+        document, emit, base = run.document, run.emit, run.base
+        span, manifest, result = run.span, run.manifest, run.result
+        from .ground_truth_filter import check_and_reject_ground_truth
+        # 1) PARSING
+        emit(JobState.PARSING, f"{document.filename} 파싱", base + span * 0.05)
+        with manifest.stage("parsing", result.findings, unit="쪽", document_id=document.document_id) as stage:
+            doc = parse_document(
+                document.path,
+                document_id=document.document_id,
+                filename=document.filename,
+                mime_type=document.mime_type,
+                sha256=document.sha256,
+            )
+            try:
+                from packages.document_engine.table_structure import attach_table_grids
+                attach_table_grids(doc)
+            except Exception:  # pragma: no cover - defensive
+                pass
+            clause_norm_mode = str(getattr(get_settings(), "use_clause_normalizer", "shadow") or "shadow").strip().lower()
+            if clause_norm_mode != "off":
+                try:
+                    from packages.korean_nlp import normalize_document_clauses
+                    norm_clauses = normalize_document_clauses(doc)
+                    result.engine_data["clause_normalizer"] = {
+                        "mode": clause_norm_mode,
+                        "clause_count": len(norm_clauses),
+                        "backend": doc.structure.get("clause_normalizer_backend"),
+                    }
+                except Exception:  # pragma: no cover - defensive
+                    pass
+            stage.inputs = len(doc.pages)
+            stage.note = doc.parser_name
+
+        # 문서 내용에 'ground truth' 또는 '정답지'가 포함된 경우 입력 거부
+        check_and_reject_ground_truth(document.filename, doc.visible_text)
+        result.normalized = doc
+        boundary_metadata = boundary_association_metadata(doc)
+        if boundary_metadata is not None:
+            result.engine_data['input_boundary_associations'] = boundary_metadata
+        result.warnings.extend(doc.parse_warnings)
+        result.engine_data["page_coverage"] = doc.structure.get("page_coverage", [])
+        result.unverified_items.extend({"kind": "page", "document_id": doc.document_id, **item}
+            for item in doc.structure.get("page_coverage", []) if item["status"] in ("UNVERIFIED", "OCR_LOW_QUALITY"))
+        run.doc = doc
+
+    def _stage_ocr_quality(self, run: DocumentRun) -> None:
+        """쪽별 OCR 결과를 실행 기록에 남기고, 품질이 낮은 쪽을 미확인으로 알린다."""
+        document, context, manifest, result, doc = run.document, run.context, run.manifest, run.result, run.doc
+        # 쪽별 OCR 품질 미달(추가지시 G2). 읽은 글자로 검사는 하지만 그 쪽에 결함이 없다고 결론 내리지 않는다.
+        coverage = doc.structure.get("page_coverage", [])
+        low_pages = [item for item in coverage if item["status"] == "OCR_LOW_QUALITY"]
+        ocr_pages = [item for item in coverage if str(item.get("status", "")).startswith("OCR_")]
+        missing_pages = [item for item in coverage if item["status"] == "UNVERIFIED"]
+        attempted = doc.structure.get("ocr_attempted_pages") or []
+        failures = doc.structure.get("ocr_failures") or {}
+        ocr_fallback_summary = doc.structure.get("ocr_fallback_summary")
+        if ocr_fallback_summary:
+            result.engine_data["ocr_fallback_summary"] = ocr_fallback_summary
+        with manifest.stage("ocr", result.findings, inputs=len(attempted) or len(ocr_pages), unit="쪽(본문 OCR)",
+                            document_id=document.document_id) as stage:
+            if not ocr_pages and not attempted:
+                stage.skip_reason = ("글자를 읽지 못한 쪽이 있으나 OCR을 수행하지 못함" if missing_pages
+                                     else "모든 쪽에 텍스트 레이어가 있어 OCR 불필요" if coverage
+                                     else "쪽 단위 문서가 아님")
+            if failures:
+                # 실행했으나 읽지 못한 쪽(시간 초과·엔진 오류·신뢰도 미달). 그 쪽은 미검증으로 남는다.
+                stage.error = "OCR 실패: " + ", ".join(f"{page}면 {reason}" for page, reason in sorted(failures.items()))
+            note_parts = []
+            if low_pages:
+                note_parts.append(f"저품질 {len(low_pages)}쪽")
+            if ocr_fallback_summary and ocr_fallback_summary.get("attempted_pages"):
+                note_parts.append(
+                    f"폴백 시도 {len(ocr_fallback_summary['attempted_pages'])}쪽(채택 {len(ocr_fallback_summary.get('adopted_pages') or [])}쪽)"
+                )
+            stage.note = ", ".join(note_parts) if note_parts else None
+        if low_pages:
+            pages = ", ".join(str(item["page"]) for item in low_pages[:20])
+            reasons = "; ".join(f"{item['page']}면 " + ", ".join((item.get("ocr_quality") or {}).get("reasons") or [])
+                                for item in low_pages[:5])
+            fb_features = {str(i["page"]): i.get("ocr_fallback") for i in low_pages if i.get("ocr_fallback")}
+            result.findings.append(Finding.create(
+                type=FindingType.OCR_LOW_QUALITY, status=VerificationStatus.UNVERIFIED, severity=Severity.MEDIUM,
+                evidence_grade=EvidenceGrade.U,
+                title=f"OCR 품질이 낮아 내용을 확정할 수 없는 쪽: {pages}면",
+                detail=(f"스캔 쪽의 OCR 결과가 기준에 못 미친다({reasons}). 읽은 글자로 날짜·사건번호·인용 검사를 "
+                        "했지만, 이 쪽에 대한 '결함 없음'은 결론이 아니라 '확인하지 못함'이다. 원본 대조나 더 선명한 "
+                        "스캔으로 다시 검증해야 한다."),
+                confidence=0.9, confidence_features={"pages": [item["page"] for item in low_pages],
+                                                     "ocr_quality": {str(i["page"]): i.get("ocr_quality") for i in low_pages},
+                                                     **({"ocr_fallback": fb_features} if fb_features else {})},
+                document_id=doc.document_id, engine=ENGINE_NAME, rule_id="PARSE.OCR_LOW_QUALITY",
+                tags=["UNVERIFIED", "OCR_QUALITY"]))
+        self.audit.record(
+            AuditEventType.OCR if doc.structure.get("scanned_pdf") else AuditEventType.UPLOAD,
+            {"document_id": doc.document_id, "parser": doc.parser_name, "sha256": doc.sha256,
+             "warnings": doc.parse_warnings},
+            project_id=context.project_id,
+            document_id=doc.document_id,
+        )
+
+    def _stage_unreadable(self, run: DocumentRun) -> None:
+        """본문을 읽지 못한 문서, 지원하지 않는 형식, 파서 이상을 알린다."""
+        document, result, doc = run.document, run.result, run.doc
+        # 본문을 한 글자도 읽지 못한 경우. 파싱 자체는 성공했으므로 parse_error가 아니지만,
+        # 검증 관점에서는 아무것도 확인하지 못한 것이다. 조용히 넘어가면 모든 위험 축이
+        # "문제 없음"으로 보고되어, 검증한 결과 깨끗한 문서와 구별되지 않는다.
+        if (doc.structure.get("body_extraction_failed") or doc.structure.get("unsupported_body")) and not doc.body_blocks():
+            result.findings.append(
+                Finding.create(
+                    type=FindingType.PARSE_ERROR,
+                    status=VerificationStatus.UNVERIFIED,
+                    severity=Severity.MEDIUM,
+                    evidence_grade=EvidenceGrade.U,
+                    title=f"본문을 읽지 못해 내용 검증을 수행하지 못했다: {document.filename}",
+                    detail=(
+                        "; ".join(doc.parse_warnings)
+                        + " 본 문서에 대한 인용·주장·적대적 콘텐츠 검사 결과는 '이상 없음'이 아니라 "
+                        "'확인하지 못함'이다."
+                    ),
+                    document_id=doc.document_id,
+                    engine=ENGINE_NAME,
+                    rule_id="PARSE.BODY_UNREADABLE",
+                    tags=["UNVERIFIED"],
+                )
+            )
+            result.unverified_items.append(
+                {"kind": "document_body", "document_id": doc.document_id,
+                 "reason": "본문 추출 실패로 내용 검증 미수행"}
+            )
+
+        if doc.structure.get("unsupported_format") or doc.structure.get("parse_error"):
+            result.findings.append(
+                Finding.create(
+                    type=FindingType.UNSUPPORTED_FORMAT if doc.structure.get("unsupported_format") else FindingType.PARSE_ERROR,
+                    status=VerificationStatus.SKIPPED,
+                    severity=Severity.INFO,
+                    evidence_grade=EvidenceGrade.U,
+                    title=f"본문을 추출하지 못했다: {document.filename}",
+                    detail="; ".join(doc.parse_warnings) or "파서를 적용할 수 없다.",
+                    document_id=doc.document_id,
+                    engine=ENGINE_NAME,
+                    rule_id=("PARSE.UNSUPPORTED_FORMAT" if doc.structure.get("unsupported_format")
+                             else "PARSE.PARSER_FAILED"),
+                    tags=["UNVERIFIED"],
+                )
+            )
+            result.unverified_items.append(
+                {"kind": "document", "document_id": doc.document_id, "reason": "본문 추출 실패"}
+            )
+
+        result.findings.extend(parser_integrity_findings(doc))
+
+    def _stage_pii(self, run: DocumentRun) -> None:
+        """비식별화와 가림 실패 검사."""
+        document, context, pii, emit, base = run.document, run.context, run.pii, run.emit, run.base
+        span, manifest, result, doc = run.span, run.manifest, run.result, run.doc
         # 5) PII_PROCESSING
         emit(JobState.PII_PROCESSING, f"{document.filename} 비식별화", base + span * 0.5)
         masked = pii.mask_document(doc, policy=context.external_ai_policy)
@@ -1078,6 +1135,10 @@ class VerificationPipeline:
                             document_id=document.document_id, optional=True):
             result.findings.extend(scan_redaction(doc))
 
+    def _stage_citations(self, run: DocumentRun) -> None:
+        """인용 추출, 공식 원문 대조, 관련 근거, 판례 변경, 법령 적용 시점."""
+        document, context, emit, base = run.document, run.context, run.emit, run.base
+        span, manifest, result, doc = run.span, run.manifest, run.result, run.doc
         # 6) VERIFYING — 인용 검증(결정론 우선)
         emit(JobState.VERIFYING, f"{document.filename} 인용 항목 추출", base + span * 0.55)
         with manifest.stage("citation_extraction", [], unit="본문 블록", document_id=document.document_id) as stage:
@@ -1159,6 +1220,12 @@ class VerificationPipeline:
             result.findings.extend(found["findings"])
         if not context.case_date:
             self._promote_inferred_current_statutes(result, citations, found["findings"])
+        run.citations = citations
+
+    def _stage_semantic(self, run: DocumentRun) -> None:
+        """판례 의미·적용 검토(참고 의견)와 출처 조회 기록."""
+        document, context, pii, emit, base = run.document, run.context, run.pii, run.emit, run.base
+        span, manifest, result, doc, citations = run.span, run.manifest, run.result, run.doc, run.citations
         emit(JobState.VERIFYING, f"{document.filename} 판례 의미·적용 검토", base + span * 0.75)
         with manifest.stage("semantic_review", result.findings, inputs=0, unit="검토한 인용", document_id=document.document_id, optional=True) as stage:
             self._semantic_review(result, citations, context, pii, progress=lambda done, total: emit(
@@ -1187,6 +1254,12 @@ class VerificationPipeline:
             for record in result.source_records
         ])
 
+    def _stage_claims(self, run: DocumentRun) -> None:
+        """주장·개체·사건 추출, 첨부 대조, 사실 검사(등록부)."""
+        document, context, emit = run.document, run.context, run.emit
+        base, span, source_run_id = run.base, run.span, run.source_run_id
+        run_inputs, manifest, result = run.run_inputs, run.manifest, run.result
+        doc, citations = run.doc, run.citations
         # 7) Claim / Entity / Event / 계산 검증
         emit(JobState.VERIFYING, f"{document.filename} 주장·사건·금액 분석", base + span * 0.81)
         with manifest.stage("claim_entity_event_extraction", [], unit="본문 블록", document_id=document.document_id) as stage:
@@ -1211,47 +1284,17 @@ class VerificationPipeline:
         result.claims = [c.to_dict() for c in claims]
         result.entities = [e.to_dict() for e in entities]
         result.events = [e.to_dict() for e in events]
-        with manifest.stage("arithmetic", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록(표 포함)",
-                            document_id=document.document_id, optional=True):
-            result.findings.extend(self.calculation.verify_document(doc))
-            # 한글·숫자 병기 금액 대조(v4 P4)
-            result.findings.extend(words_digits_mismatches(doc))
-        # 날짜 구간 일수·기간 경과 만료일 재계산(추가지시 G5)
-        with manifest.stage("period_recalculation", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(check_periods(doc))
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"기간 재계산 경고: {exc}")
-        with manifest.stage("timeline", result.findings, inputs=len(events), unit="사건(날짜)", document_id=document.document_id, optional=True):
-            result.findings.extend(analyze_timeline(events))
-            result.findings.extend(verify_dates_in_document(doc))
-            result.findings.extend(verify_vote_counts(doc))
-        # 법리 규칙 검토: 공식 원문 근거로 청구취지·주장의 형태를 점검한다(v2 Phase 6).
-        with manifest.stage("legal_rules", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(review_legal_rules(doc))
-                # 청구 구조: 전제가 반대인 청구의 단순 병합 여부 확인 요청(대립쌍 표, v6 P11)
-                result.findings.extend(pleading_structure_findings(doc))
-                # 청구원인 요건사실 점검 (LV-06, 개발/검증 플래그 하에서 활성화)
-                if os.environ.get("LV_ENABLE_CAUSE_OF_ACTION_REVIEW", "0") == "1":
-                    result.findings.extend(check_cause_of_action_elements(doc))
-                # 판례 취지·조문 인용문은 공식 원문 대조(verifier·source_review)와 의미 검토가 맡는다. 특정 사건번호·조문
-                # 원문을 코드에 넣어 두고 대조하던 정적 규칙(precedent_verifier)은 하드코딩이라 제거했다(v6 P0-2·3).
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"법리 규칙 검토 경고: {exc}")
-        # 증거 정합성: 호증 목록의 작성일·결번·인적사항, 진술서 형식(v2 R9)
-        with manifest.stage("evidence_consistency", result.findings, inputs=len(attachments.get("items", [])),
-                            unit="증거·첨부 항목", document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(check_evidence_consistency(doc))
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"증거 정합성 점검 경고: {exc}")
+        # 금액·기간·날짜·법리 규칙·증거 정합성 검사. 순서와 단계 이름, 오류 처리는 등록부(checks.py)에 있다.
+        check_context = CheckContext(doc=doc, document_id=document.document_id, findings=result.findings,
+                                     events=events, attachments=attachments, calculation=self.calculation)
+        run_check_stages(FACT_STAGES, check_context, manifest, result.warnings, CHECK_FUNCTIONS)
+        run.claims = claims
+        run.check_context = check_context
 
+    def _stage_claim_review(self, run: DocumentRun) -> None:
+        """모델 입력 가림 준비와 법리 주장 검토."""
+        document, context, pii, manifest = run.document, run.context, run.pii, run.manifest
+        result, doc, citations, claims = run.result, run.doc, run.citations, run.claims
         # 외부 모델에 보내는 본문은 의미·적용 검토와 같은 기준으로 가린다. 문서 속 지시문 구간은 정책과 무관하게
         # 모델 입력에서 뺀다(v6 P3: 격리 문서도 지시문을 뺀 나머지 본문은 검토한다).
         _, instruction_texts = injection_parts(result.findings, doc)
@@ -1277,7 +1320,15 @@ class VerificationPipeline:
             except Exception as exc:  # pragma: no cover - 방어
                 stage.error = type(exc).__name__
                 result.warnings.append(f"법리 주장 검토 경고: {exc}")
+        run.instruction_texts = instruction_texts
+        run.mask_for_models = mask_for_models
 
+    def _stage_argument_validity(self, run: DocumentRun) -> None:
+        """허위·미확인 판례에 기댄 주장의 타당성 검토."""
+        document, context, emit = run.document, run.context, run.emit
+        base, span, manifest = run.base, run.span, run.manifest
+        result, doc, citations = run.result, run.doc, run.citations
+        claims, mask_for_models = run.claims, run.mask_for_models
         # 8) 허위 판례 인용 기반 법률적 주장 타당성 검토 및 AI 임의 생성 대조표 생성
         emit(JobState.VERIFYING, f"{document.filename} 법률 주장 타당성 검토", base + span * 0.85)
         with manifest.stage("argument_validity", result.findings, inputs=len(citations), unit="인용", document_id=document.document_id) as stage:
@@ -1310,6 +1361,11 @@ class VerificationPipeline:
               stage.error = type(e).__name__
               result.warnings.append(f"법률 주장 타당성 검토 경고: {e}")
 
+    def _stage_authorship(self, run: DocumentRun) -> None:
+        """작성 이력, AI 잔재, AI 작성 정황 판별."""
+        document, context, emit, base, span = run.document, run.context, run.emit, run.base, run.span
+        manifest, result, doc = run.manifest, run.result, run.doc
+        instruction_texts, mask_for_models = run.instruction_texts, run.mask_for_models
         # 9) 작성자 분석 및 AI 문서 전체 생성 여부 심층 판별
         emit(JobState.VERIFYING, f"{document.filename} 작성 이력 분석", base + span * 0.9)
         assessment = None
@@ -1361,6 +1417,10 @@ class VerificationPipeline:
               stage.error = type(e).__name__
               result.warnings.append(f"AI 문서 생성 판별 경고: {e}")
 
+    def _stage_assertions(self, run: DocumentRun) -> None:
+        """초안 흔적, 불확실성 미고지, 누락 후보."""
+        document, emit, base, span = run.document, run.emit, run.base, run.span
+        manifest, result, doc, citations = run.manifest, run.result, run.doc, run.citations
         # 10) 명세 v1.0 제1.2장: 초안 흔적, 불확실성 미고지, 과잉 일반화, 출처 위계
         #     확신 표현 자체는 결함이 아니다. 원문을 확보하지 못한 채 그렇게 쓴 것이
         #     결함이므로, 미검증 인용 목록을 함께 넘긴다.
@@ -1374,7 +1434,9 @@ class VerificationPipeline:
                                 if v.get("status") in ("NOT_FOUND", "UNVERIFIED")}
               unverified_ids |= {item.get("citation_id") for item in result.unverified_items
                                  if item.get("kind") == "citation" and item.get("status") == "UNVERIFIED"}
-              unverified_citations = [c for c in citations if c.citation_id in unverified_ids]
+              # 원문이 공식 DB에 있을 규범만 본다. 회사·당사자의 규정은 공식 DB에 없는 것이 정상이고 근거는 서증이다.
+              unverified_citations = [c for c in citations
+                                      if c.citation_id in unverified_ids and official_source_expected(c)]
               # 인용 원문(raw_text)은 NBSP를 일반 공백으로 바꾼 읽기 본문에서 뽑았으므로 같은 기준으로 맞춘다.
               body = "\n".join(block.text for page in doc.pages for block in page.blocks
                                 if block.source_layer == "visible_text" and block.text).translate(SPACE_MAP)
@@ -1390,6 +1452,10 @@ class VerificationPipeline:
               stage.error = type(e).__name__
               result.warnings.append(f"표현·초안흔적 검사 경고: {e}")
 
+    def _stage_overclaim(self, run: DocumentRun) -> None:
+        """과장·단정 표현의 모델 합의 판정(설정으로 켠다)."""
+        document, context, emit, base, span = run.document, run.context, run.emit, run.base, run.span
+        manifest, result, doc, mask_for_models = run.manifest, run.result, run.doc, run.mask_for_models
         # 과장·단정 표현: 모델 둘 이상이 같은 문장을 짚을 때만 확인 대상으로 낸다(TK-281). 기본은 꺼져 있다.
         overclaim_mode = str(getattr(self.settings, "overclaim_review_mode", "off") or "off").strip().lower()
         if overclaim_mode in ("on", "shadow"):
@@ -1417,25 +1483,16 @@ class VerificationPipeline:
                     stage.error = type(exc).__name__
                     result.warnings.append(f"과장·단정 표현 검토 경고: {type(exc).__name__}")
 
+    def _stage_form_checks(self, run: DocumentRun) -> None:
+        """표기 형식 검사(등록부)와 모델의 사실 모순 지적 맞추기."""
+        document, context, manifest = run.document, run.context, run.manifest
+        result, doc, check_context = run.result, run.doc, run.check_context
         for finding in result.findings:
             finding.document_id = finding.document_id or doc.document_id
         # 인용마다 최종 판정 하나, 모든 finding에 필수 필드(v2 Phase 1)
-        # 본문의 달력에 없는 날짜(v5 3-8). 인용·증거표가 이미 판정한 날짜는 빼고, OCR 글자는 숫자 보정·신뢰도 반영.
-        with manifest.stage("calendar_dates", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(calendar_date_findings(doc, result.findings))
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"날짜 형식 검사 경고: {exc}")
-        # 법령 조문 표기 형식(0번 조문·항/목의 가지번호). 공식 조회 없이 알 수 있는 형식만 본다.
-        with manifest.stage("provision_form", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(provision_form_findings(doc))
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"조문 표기 형식 검사 경고: {exc}")
+        # 달력에 없는 날짜·조문 표기 형식. 앞 단계에서 나온 지적을 읽으므로 지금의 지적 목록을 넘긴다.
+        check_context.findings = result.findings
+        run_check_stages(FORM_STAGES, check_context, manifest, result.warnings, CHECK_FUNCTIONS)
         # AI 판별 모델의 사실 모순 지적을 결정론 재계산 결과와 맞춘다(추가지시 J2 및 TK-09).
         with manifest.stage("model_fact_reconcile", [], unit="모델의 사실 모순 지적", document_id=document.document_id) as stage:
             remarks = [f for f in result.findings if f.type == FindingType.MODEL_FACT_REMARK]
@@ -1453,6 +1510,10 @@ class VerificationPipeline:
                               f"사람 확인 {counts.get('unconfirmed', 0)}건")
             else:
                 stage.skip_reason = "AI 모델의 사실 모순 지적이 없음"
+
+    def _stage_finalize(self, run: DocumentRun) -> None:
+        """근거 그래프, 판정 뒤처리, 평가 차원, 검토 항목."""
+        document, context, result, doc = run.document, run.context, run.result, run.doc
         statuses = {v.get("citation_id"): v.get("status") for v in result.engine_data.get("legal_verdicts", [])}
         graph_mode = str(getattr(get_settings(), "evidence_graph_mode", "shadow") or "shadow").strip().lower()
         active_graph = None
@@ -1490,8 +1551,6 @@ class VerificationPipeline:
         # F2: 통합 검토 항목(review_items) 생성 (단일 판정 및 Finding 누락 0 보장)
         from .review_items import build_document_review_items
         result.review_items = build_document_review_items(result, doc, context)
-        emit(JobState.VERIFYING, f"{document.filename} 문서 분석 완료", base + span)
-        return result
 
     @staticmethod
     def _promote_inferred_current_statutes(result, citations, temporal_findings) -> None:
@@ -2219,7 +2278,7 @@ class VerificationPipeline:
     # -- 프로젝트 단위 ----------------------------------------------------
     def _cross_check(self, result: VerificationRunResult, manifest: Optional[RunManifest] = None) -> List[Finding]:
         from dataclasses import fields
-        import json
+        from packages.common.finding_identity import project_finding_identity
 
         events_by_document: Dict[str, List[Any]] = {}
         claims = []
@@ -2265,13 +2324,10 @@ class VerificationPipeline:
             else:
                 from packages.claim_engine.fact_triples import extract_fact_triples, verify_project_fact_triples
                 candidates.extend(verify_project_fact_triples([(d, extract_fact_triples(d)) for d in readable]))
+        # 같은 지적은 하나만 남긴다. 무엇이 같은 지적인지는 common.finding_identity가 정한다.
         findings, seen = [], set()
         for finding in candidates:
-            features = finding.confidence_features
-            locations = sorted((source.get("document_id") or "", source.get("block_id") or "",
-                                tuple(source.get("span") or ()))
-                               for source in features.get("sources", []))
-            key = json.dumps([locations, features.get("differences")], sort_keys=True)
+            key = project_finding_identity(finding)
             if key not in seen:
                 seen.add(key)
                 findings.append(finding)
@@ -2359,7 +2415,8 @@ def parser_integrity_findings(doc) -> List[Finding]:
             confidence=0.9, confidence_features={"deterministic_rule": True, "defect_code": "MALFORMED_PDF",
                                                  "rule_id": "PARSE.MALFORMED_PDF", "problems": problems,
                                                  "parser_chain": doc.structure.get("parser_chain")},
-            document_id=doc.document_id, engine=ENGINE_NAME, tags=["PARSER", "MALFORMED_PDF"]))
+            document_id=doc.document_id, engine=ENGINE_NAME, rule_id="PARSE.MALFORMED_PDF",
+            tags=["PARSER", "MALFORMED_PDF"]))
     for item in doc.structure.get("parser_disagreement") or []:
         out.append(Finding.create(
             type=FindingType.PARSE_ERROR, status=VerificationStatus.SUSPICIOUS, severity=Severity.LOW,
@@ -2369,7 +2426,8 @@ def parser_integrity_findings(doc) -> List[Finding]:
                     f"{item['overlap']:.0%}. 글자층 손상이나 조작일 수 있으므로 화면과 대조해야 한다."),
             confidence=0.6, confidence_features={"deterministic_rule": True, "defect_code": "PARSER_DISAGREEMENT",
                                                  "rule_id": "PARSE.PARSER_DISAGREEMENT", **item},
-            document_id=doc.document_id, page=item["page"], engine=ENGINE_NAME, tags=["PARSER"]))
+            document_id=doc.document_id, page=item["page"], engine=ENGINE_NAME,
+            rule_id="PARSE.PARSER_DISAGREEMENT", tags=["PARSER"]))
     return out
 
 

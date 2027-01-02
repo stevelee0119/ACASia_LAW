@@ -107,7 +107,7 @@ DOCUMENT_LABELS = {"COMPLAINT": "소장", "BRIEF": "준비서면", "ANSWER": "�
 
 def _document_label(doc: NormalizedDocument) -> str:
     """보고서 문구에 쓸 문서 종류. 종류를 모르면 '제출·체결 문서'."""
-    from packages.claim_engine.classification import document_kind
+    from packages.document_facts.kinds import document_kind
     # 제목 줄로 판단한다. 바닥글·고지문의 '테스트용' 표기가 문서 종류를 가리지 않게 한다.
     for block in doc.prose_blocks()[:3]:
         label = DOCUMENT_LABELS.get(document_kind([block.text]))
@@ -173,6 +173,7 @@ def _finding(
     block_id: Optional[str] = None,
     page: Optional[int] = None,
     level: ForensicLevel = ForensicLevel.NOTABLE,
+    rule_id: str,
 ) -> Finding:
     return Finding.create(
         type=finding_type,
@@ -187,6 +188,7 @@ def _finding(
         block_id=block_id,
         page=page,
         engine=ENGINE_NAME,
+        rule_id=rule_id,
         forensic_level=level,
         tags=["FORENSIC", "SPECIMEN"],
         evidence=[
@@ -252,6 +254,8 @@ def scan_specimen(doc: NormalizedDocument) -> List[Finding]:
                 block_id=first_block.block_id,
                 page=first_block.page,
                 level=ForensicLevel.NOTABLE if testbed_watermark_only else ForensicLevel.CRITICAL,
+                rule_id=("FORENSIC.SPECIMEN.TESTBED_WATERMARK" if testbed_watermark_only
+                         else "FORENSIC.SPECIMEN.DECLARED"),
             )
         )
         if testbed_watermark_only:
@@ -297,6 +301,7 @@ def scan_specimen(doc: NormalizedDocument) -> List[Finding]:
                 block_id=block.block_id,
                 page=block.page,
                 level=ForensicLevel.SUSPICIOUS,
+                rule_id="FORENSIC.SPECIMEN.INVALID_RRN",
             )
         )
 
@@ -334,6 +339,7 @@ def scan_specimen(doc: NormalizedDocument) -> List[Finding]:
                 excerpt=excerpt,
                 block_id=block.block_id,
                 page=block.page,
+                rule_id="FORENSIC.SPECIMEN.PLACEHOLDER_IDENTIFIER",
             )
         )
     return findings

@@ -23,6 +23,7 @@ on:
 # 이 워크플로는 체크아웃·아티팩트 업로드만 하고 푸시·PR·이슈 쓰기를 하지 않는다.
 permissions:
   contents: read
+  checks: read      # 직전 커밋의 같은 검사 결론을 읽는다(scripts/ci_change_scope.py)
 
 concurrency:
   group: score-gate-${{ github.ref }}
@@ -52,56 +53,67 @@ jobs:
           python-version: "3.11"
           cache: pip
 
+      # 2027-01-02(사용자 승인 '자동 검사 줄이기'): 문서만 바꾼 푸시는 채점·시험을 건너뛰고 변경분 점검만 돈다.
+      # 문서가 아닌 파일이 바뀌었거나 직전 커밋의 이 검사가 성공으로 끝나 있지 않으면 전체를 돈다(HEAVY=1).
+      - name: 변경 범위 판단
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/ci_change_scope.py --check-name "점수 하락 게이트"
+
       # 기준선은 한국어 OCR이 있는 조건에서 만들었다. CI 본 잡과 같은 설치를 쓴다.
       - name: 한국어 OCR 엔진 설치
+        if: ${{ env.HEAVY != '0' }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng fonts-nanum
 
       - name: 의존성 설치
+        if: ${{ env.HEAVY != '0' }}
         run: pip install --require-hashes -r requirements-test.txt
 
       # 테스트 잠금에는 Playwright가 포함되며, 보호 수용 시험 3건이 Chromium을 실행한다.
       - name: 수용 시험 브라우저 설치
+        if: ${{ env.HEAVY != '0' }}
         run: python -m playwright install --with-deps chromium
 
       - name: 성적표 작성
+        if: ${{ env.HEAVY != '0' }}
         run: python scripts/scorecard.py --out artifacts/scorecard.json | tee artifacts-summary.txt
 
       # 앞 단계가 실패해도 뒤 단계를 건너뛰지 않는다(6차 독립 감사: 수용 시험 실패 때문에 회귀·하드코딩·버전 검사가 skipped로 남아
       # 새 회귀가 가려졌다). 취소된 실행만 건너뛴다. 하나라도 실패하면 job은 실패다.
       - name: 점수 게이트
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.HEAVY != '0' }}
         run: python scripts/score_gate.py --current artifacts/scorecard.json --strict-env | tee -a artifacts-summary.txt
 
       - name: 다층 평가 보고서 (미측정 구분)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.HEAVY != '0' }}
         run: |
           python scripts/evaluation_dashboard.py --scorecard artifacts/scorecard.json --out artifacts/evaluation-v2.json
           cat artifacts/evaluation-v2.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: 평가 세트 전체 목록·해시 검증
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.HEAVY != '0' }}
         run: |
           python -c "from pathlib import Path; from scripts.retired_compare import check_inventory; print('verified retired sets:', len(check_inventory(Path.cwd())))"
 
       # 사건 값·서면 문구 하드코딩 차단, 측정 도구 자체 시험, 서면별 항목 시험(알려진 미해결은 strict xfail)
       - name: 수용 시험
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.HEAVY != '0' }}
         run: |
           mkdir -p artifacts
           python -m pytest tests/acceptance -p no:cacheprovider -rfE 2>&1 | tee artifacts/pytest-acceptance.txt
 
       # 지난 라운드들이 고정한 회귀 원장(약 4초). 전체 시험(CI)은 20분 안에 끝나지 못할 수 있어 7차에서 원장 실패 2건이 늦게 드러났다 — 여기서 먼저 잡는다
       - name: 회귀 원장 시험
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.HEAVY != '0' }}
         run: |
           mkdir -p artifacts
           python -m pytest tests/regression -p no:cacheprovider -rfE 2>&1 | tee artifacts/pytest-regression.txt
 
       # 직전 푸시(PR이면 기준 브랜치) 대비: 전에 통과하던 항목이 떨어졌는지(회귀), 새로 추가된 줄에 시험 입력의 값·조문 번호가 들어갔는지(하드코딩)
       - name: 회귀 게이트(항목 단위)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.HEAVY != '0' }}
         run: |
           BASE=$(python scripts/ci_base_ref.py --explain)
           CARD=""; [ -s artifacts/scorecard.json ] && CARD="--head-scorecard artifacts/scorecard.json"
@@ -195,15 +207,25 @@ jobs:
           python-version: "3.11"
           cache: pip
 
+      # 2027-01-02(사용자 승인 '자동 검사 줄이기'): 문서만 바꾼 푸시는 채점·시험을 건너뛰고 변경분 점검만 돈다.
+      # 문서가 아닌 파일이 바뀌었거나 직전 커밋의 이 검사가 성공으로 끝나 있지 않으면 전체를 돈다(HEAVY=1).
+      - name: 변경 범위 판단
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/ci_change_scope.py --check-name "은퇴 세트 비교"
+
       - name: 한국어 OCR 엔진 설치
+        if: ${{ env.HEAVY != '0' }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng fonts-nanum
 
       - name: 의존성 설치
+        if: ${{ env.HEAVY != '0' }}
         run: pip install -r requirements.txt
 
       - name: 은퇴 세트 비교
+        if: ${{ env.HEAVY != '0' }}
         run: |
           # 기준 판정은 scripts/ci_base_ref.py 하나로 모은다(TK-212). 이벤트 종류에 의존하지 않는다.
           BASE=$(python scripts/ci_base_ref.py --explain)

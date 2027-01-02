@@ -264,6 +264,7 @@ def authorship_findings(doc: NormalizedDocument, assessment: AuthorshipAssessmen
                 confidence_features=features,
                 document_id=doc.document_id,
                 engine=ENGINE_NAME,
+                rule_id="AUTHORSHIP.AI_LIKELY",
                 tags=["AUTHORSHIP"],
                 evidence=[
                     Evidence.create(
@@ -293,6 +294,7 @@ def authorship_findings(doc: NormalizedDocument, assessment: AuthorshipAssessmen
                 confidence_features=features,
                 document_id=doc.document_id,
                 engine=ENGINE_NAME,
+                rule_id="AUTHORSHIP.STYLE_SHIFT",
                 tags=["AUTHORSHIP"],
             )
         )

@@ -177,6 +177,7 @@ def residue_findings(doc: NormalizedDocument, residues: List[Residue],
                     + ("" if residue.objective else
                        " 이 범주는 사람도 쓸 수 있어 AI 작성 판단의 객관적 흔적으로는 세지 않는다(서식 결함으로만 보고).")),
             confidence=0.9, confidence_features=features, document_id=doc.document_id, engine=ENGINE_NAME,
+            rule_id=f"AI_RESIDUE.{residue.category}",
             tags=["draft_artifact", "ai_residue", residue.category],
             evidence=[Evidence.create(description=residue.label, grade=EvidenceGrade.A, document_id=doc.document_id,
                                       excerpt=" / ".join(matches[:3])[:300])],

@@ -297,7 +297,12 @@ class LegalVerifier:
                                         if f.type not in (FindingType.CASE_NOT_FOUND, FindingType.STATUTE_NONEXISTENT)
                                         and "PUBLIC_AUTHORITY" not in f.tags]
                     verdict.findings.append(self._unverified_finding(
-                        verdict.citation, verdict.notes[-1], None))
+                        verdict.citation, verdict.notes[-1], None,
+                        rule_id=("CASE.UNVERIFIED_LOOKUP_NOT_COMPLETED"
+                                 if verdict.citation.type in (CitationType.CASE, CitationType.CONSTITUTIONAL)
+                                 else "ACADEMIC.UNVERIFIED_LOOKUP_NOT_COMPLETED"
+                                 if verdict.citation.type == CitationType.ACADEMIC
+                                 else "LAW.UNVERIFIED_LOOKUP_NOT_COMPLETED")))
             # 같은 인용에서 나온 finding을 한 묶음으로 보여 줄 수 있게 인용 식별자를 남긴다.
             for finding in verdict.findings:
                 finding.confidence_features.setdefault("citation_id", verdict.citation.citation_id)
@@ -398,7 +403,8 @@ class LegalVerifier:
                 # 번호 형식이 성립하지 않는다는 판단은 조회 없이도 가능하다. 조회 실패로 묻히지 않게 한다.
                 verdict.findings.append(self._impossible_number_finding(citation, case_number, verdict))
             else:
-                verdict.findings.append(self._unverified_finding(citation, response.message, response.source_record))
+                verdict.findings.append(self._unverified_finding(citation, response.message, response.source_record,
+                                                                 rule_id="CASE.UNVERIFIED_SOURCE_UNAVAILABLE"))
             return verdict
 
         official = self._match_official(citation, response.records)
@@ -442,7 +448,8 @@ class LegalVerifier:
             verdict.levels["level1"] = "UNVERIFIED"
             verdict.status = VerificationStatus.UNVERIFIED
             verdict.notes.append(reason)
-            verdict.findings.append(self._unverified_finding(citation, reason, response.source_record))
+            verdict.findings.append(self._unverified_finding(citation, reason, response.source_record,
+                                                             rule_id="CASE.UNVERIFIED_CONSTITUTIONAL_NOT_CONFIRMED"))
             return verdict
 
         if official is None:
@@ -507,6 +514,9 @@ class LegalVerifier:
             verdict.findings.append(
                 Finding.create(
                     type=FindingType.CASE_NOT_FOUND,
+                    rule_id=("CASE.IMPOSSIBLE_NUMBER_NOT_FOUND" if not format_valid
+                             else "CASE.ENBANC_NOT_FOUND" if "ENBANC_NOT_FOUND" in tags
+                             else "CASE.NOT_FOUND_IN_SEARCHED_SCOPE"),
                     status=finding_status,
                     severity=severity,
                     evidence_grade=EvidenceGrade.B,
@@ -590,6 +600,7 @@ class LegalVerifier:
                     status=VerificationStatus.CONTRADICTED,
                     severity=Severity.MEDIUM,
                     evidence_grade=EvidenceGrade.A,
+                    rule_id="CASE.METADATA_MISMATCH",
                     title=f"판례 메타데이터 불일치: {citation.raw_text}",
                     detail="; ".join(f"{field}: 문서 '{doc}' / 공식 '{off}'" for field, doc, off in mismatches),
                     confidence=confidence_score(features),
@@ -707,6 +718,7 @@ class LegalVerifier:
                             severity=Severity.INFO,
                             evidence_grade=EvidenceGrade.C,
                             advisory_only=True,
+                            rule_id="CASE.REPORTED_OPPONENT_QUOTE_MISMATCH",
                             title=f"상대방 전언 인용 참고(확정 경고 아님): {citation.raw_text}",
                             detail=(
                                 f"문서의 인용문은 상대방 주장을 전언·반박하는 문맥에 포함돼 있으며, 공식 원문과 최대 유사도는 {ratio:.2f}이다. "
@@ -746,6 +758,7 @@ class LegalVerifier:
                             status=VerificationStatus.CONTRADICTED,
                             severity=Severity.HIGH,
                             evidence_grade=EvidenceGrade.A,
+                            rule_id="CASE.QUOTE_MISMATCH",
                             title=title,
                             detail=detail,
                             confidence=confidence_score(features),
@@ -975,6 +988,7 @@ class LegalVerifier:
                         status=VerificationStatus.SUSPICIOUS,
                         severity=Severity.MEDIUM,
                         evidence_grade=EvidenceGrade.B,
+                        rule_id="CASE.INTERNAL_META_CONFLICT",
                         title=f"문서 내 판례 서지 모순: {case_num}",
                         detail=f"한 문서 안에서 같은 사건번호({case_num})를 {detail}로 서로 다르게 기재하였다.",
                         confidence=confidence_score(features),
@@ -1048,6 +1062,7 @@ class LegalVerifier:
                         status=VerificationStatus.CONTRADICTED,
                         severity=Severity.HIGH,
                         evidence_grade=EvidenceGrade.A if form_impossible else EvidenceGrade.B,
+                        rule_id=rule_id,
                         title=f"법령 조문 범위·형식 성립 불가: {citation.raw_text}",
                         detail=detail_msg,
                         confidence=confidence_score(feats),
@@ -1086,6 +1101,7 @@ class LegalVerifier:
                         status=verdict.status,
                         severity=Severity.HIGH,
                         evidence_grade=EvidenceGrade.A if form_impossible else EvidenceGrade.B,
+                        rule_id=rule_id,
                         title=f"법령 조문 범위·형식 성립 불가: {citation.raw_text}",
                         detail=detail_msg,
                         confidence=confidence_score(feats),
@@ -1107,7 +1123,8 @@ class LegalVerifier:
                 )
                 return verdict
             verdict.notes.append(f"공식 Source 조회 불가({response.status})")
-            verdict.findings.append(self._unverified_finding(citation, response.message, response.source_record))
+            verdict.findings.append(self._unverified_finding(citation, response.message, response.source_record,
+                                                             rule_id="LAW.UNVERIFIED_SOURCE_UNAVAILABLE"))
             return verdict
 
         if not response.records:
@@ -1119,6 +1136,7 @@ class LegalVerifier:
                     status=VerificationStatus.NOT_FOUND,
                     severity=Severity.MEDIUM,
                     evidence_grade=EvidenceGrade.B,
+                    rule_id="LAW.NOT_FOUND_IN_SOURCE",
                     title=f"공식 Source에서 확인되지 않는 법령 인용: {citation.raw_text}",
                     detail=f"법령명 '{citation.law_name}' 조회 결과가 없다. 법령명 표기나 조문 번호 확인이 필요하다.",
                     confidence=confidence_score(features),
@@ -1175,6 +1193,7 @@ class LegalVerifier:
                         status=VerificationStatus.CONTRADICTED,
                         severity=Severity.HIGH,
                         evidence_grade=EvidenceGrade.A,
+                        rule_id="LAW.EFFECTIVE_PERIOD_MISMATCH",
                     title=f"조회된 조문의 시행기간과 기준일 불일치: {citation.raw_text}",
                         detail=(
                         f"검토 기준일 {as_of}은 조회된 조문의 시행기간과 일치하지 않는다. "
@@ -1276,6 +1295,7 @@ class LegalVerifier:
                     citation,
                     f"법령 '{citation.law_name}'은 확인했으나 제{citation.article}조의 실존은 확인하지 못했다.",
                     verdict.source_records[-1] if verdict.source_records else None,
+                    rule_id="LAW.UNVERIFIED_ARTICLE_LIST_UNAVAILABLE",
                 )
             )
             return "UNVERIFIED"
@@ -1296,6 +1316,7 @@ class LegalVerifier:
                 status=VerificationStatus.NOT_FOUND,
                 severity=Severity.HIGH,
                 evidence_grade=EvidenceGrade.A,
+                rule_id="LAW.ARTICLE_NOT_IN_ARTICLE_LIST",
                 title=f"조회한 법령 버전에서 조문 미확인: {citation.raw_text}",
                 detail=(
                     f"'{official.get('law_name')}'은 공식 Source에서 확인되었으나, "
@@ -1338,7 +1359,8 @@ class LegalVerifier:
         if not usable:
             verdict.notes.append("학술 Source를 모두 사용할 수 없다")
             verdict.findings.append(
-                self._unverified_finding(citation, "학술 Source 사용 불가", responses[0].source_record if responses else None)
+                self._unverified_finding(citation, "학술 Source 사용 불가", responses[0].source_record if responses else None,
+                                         rule_id="ACADEMIC.UNVERIFIED_SOURCE_UNAVAILABLE")
             )
             return verdict
 
@@ -1358,7 +1380,8 @@ class LegalVerifier:
             reason = f"조회에 실패한 출처가 있어 존재 여부를 판단하지 않는다 — 실패: {names}; 정상 응답 {len(usable)}곳에서는 찾지 못함"
             verdict.levels["lookup"] = "PARTIAL_FAILURE"
             verdict.notes.append(reason)
-            verdict.findings.append(self._unverified_finding(citation, reason, failed[0].source_record))
+            verdict.findings.append(self._unverified_finding(citation, reason, failed[0].source_record,
+                                                             rule_id="ACADEMIC.UNVERIFIED_PARTIAL_FAILURE"))
             return verdict
         if not matches:
             verdict.status = VerificationStatus.NOT_FOUND
@@ -1368,7 +1391,7 @@ class LegalVerifier:
                     type=FindingType.ACADEMIC_CITATION_ERROR,
                     status=VerificationStatus.NOT_FOUND,
                     severity=Severity.MEDIUM,
-                    evidence_grade=EvidenceGrade.B,
+                    evidence_grade=EvidenceGrade.B, rule_id="ACADEMIC.NOT_FOUND",
                     title=f"학술자료를 확인하지 못했다: {citation.title or citation.doi or citation.raw_text}",
                     detail=(
                         f"{len(usable)}개 Source에서 일치하는 문헌을 찾지 못했다. "
@@ -1406,7 +1429,7 @@ class LegalVerifier:
                     type=FindingType.ACADEMIC_CITATION_ERROR,
                     status=VerificationStatus.CONTRADICTED,
                     severity=Severity.MEDIUM,
-                    evidence_grade=EvidenceGrade.B,
+                    evidence_grade=EvidenceGrade.B, rule_id="ACADEMIC.METADATA_MISMATCH",
                     title=f"학술자료 서지사항이 일치하지 않는다: {citation.title or citation.doi}",
                     detail="; ".join(mismatches),
                     confidence=confidence_score(features),
@@ -1438,7 +1461,7 @@ class LegalVerifier:
             features = {"deterministic_rule": True, "official_source_match": True, "verdict_label": label,
                         "rule_id": f"OPINION.{label}", "grounded_evidence_quote": grounded_quote[:300], **extra}
             return Finding.create(
-                type=FindingType.CASE_HOLDING_DISTORTION, status=status,
+                type=FindingType.CASE_HOLDING_DISTORTION, status=status, rule_id=features["rule_id"],
                 severity=Severity.HIGH if grade == EvidenceGrade.A else Severity.MEDIUM, evidence_grade=grade,
                 title=f"{title}: {citation.raw_text}", detail=detail, confidence=0.85 if grade == EvidenceGrade.A else 0.7,
                 confidence_features=features, document_id=citation.document_id, block_id=citation.block_id,
@@ -1567,7 +1590,7 @@ class LegalVerifier:
             detail = (f"인용문과 공식 원문의 유사도는 {modified['similarity']:.2f}이다. {shown}. 의미를 바꾸는 "
                       "말(정도·부정·양태·조문 한정어·수량)은 바뀌지 않았으나 직접 인용은 원문과 같아야 한다.")
         return Finding.create(
-            type=FindingType.CASE_QUOTE_MISMATCH,
+            type=FindingType.CASE_QUOTE_MISMATCH, rule_id=features["rule_id"],
             status=VerificationStatus.CONTRADICTED if meaningful else VerificationStatus.SUSPICIOUS,
             severity=Severity.HIGH if meaningful else Severity.MEDIUM,
             evidence_grade=EvidenceGrade.A if meaningful else EvidenceGrade.B,
@@ -1635,6 +1658,7 @@ class LegalVerifier:
             type=FindingType.CASE_CITATION_ERROR if citation.type in (CitationType.CASE, CitationType.CONSTITUTIONAL)
             else FindingType.LAW_CITATION_ERROR,
             status=VerificationStatus.CONTRADICTED, severity=Severity.HIGH, evidence_grade=EvidenceGrade.A,
+            rule_id=features["rule_id"],
             title=f"{'·'.join(labels)}({label_code}): {citation.raw_text}"
                   + (f" — 법원 표시 오류(실제: {actual} 판결)" if actual else ""),
             detail=(f"{reasons}. 공식 DB 수록 여부와 무관하게 이 표기대로의 재판·문서는 존재할 수 없다. "
@@ -1654,7 +1678,7 @@ class LegalVerifier:
                     "absence_scope": "FORMAT_ONLY", "official_lookup": "UNAVAILABLE"}
         return Finding.create(
             type=FindingType.CASE_NOT_FOUND, status=VerificationStatus.SUSPICIOUS, severity=Severity.HIGH,
-            evidence_grade=EvidenceGrade.B,
+            evidence_grade=EvidenceGrade.B, rule_id="CASE.IMPOSSIBLE_NUMBER_LOOKUP_UNAVAILABLE",
             title=f"성립할 수 없는 사건번호 형식의 판례 인용: {citation.raw_text}",
             detail=("사건번호의 연도 또는 사건부호가 실재할 수 없는 값이다. 공식 DB 조회는 수행하지 못했으나 "
                     "번호 형식만으로 그 표기의 사건은 존재할 수 없다. 오기인지 원문 확인이 필요하다."),
@@ -1668,7 +1692,8 @@ class LegalVerifier:
         )
 
     @staticmethod
-    def _unverified_finding(citation: Citation, message: str, record: Optional[SourceRecord]) -> Finding:
+    def _unverified_finding(citation: Citation, message: str, record: Optional[SourceRecord], *,
+                            rule_id: str) -> Finding:
         reason = ("IDENTITY_AMBIGUOUS" if "ambiguous exact law identity" in message
                   else "RATE_LIMITED" if "429" in message
                   else "SOURCE_TIMEOUT" if any(s in message.lower() for s in ("timeout", "timed out"))
@@ -1695,6 +1720,7 @@ class LegalVerifier:
             )
         return Finding.create(
             type=finding_type,
+            rule_id=rule_id,
             status=VerificationStatus.UNVERIFIED,
             severity=Severity.INFO,
             evidence_grade=EvidenceGrade.U,

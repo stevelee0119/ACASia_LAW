@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import re
+from collections import Counter
 import subprocess
 import sys
 from pathlib import Path
@@ -54,13 +55,32 @@ def _git(*args: str) -> str:
 
 
 def added_lines(base: str, head: str) -> List[Tuple[str, str]]:
-    diff = _git("diff", "-U0", f"{base}...{head}", "--", *PRODUCT_PATHS)
-    out, path = [], ""
+    return new_lines(_git("diff", "-U0", f"{base}...{head}", "--", *PRODUCT_PATHS))
+
+
+def new_lines(diff: str) -> List[Tuple[str, str]]:
+    """diff에서 새로 생긴 줄. 제품 코드의 다른 자리에서 지워지고 글자 그대로 다시 나타난 줄(옮긴 줄)은 뺀다.
+
+    파일을 나누거나 옮기면 옮긴 줄이 모두 '추가'로 잡힌다. 기준 커밋에 이미 있던 글이므로 새 문구가 아니다.
+    같은 글의 줄은 지워진 횟수만큼만 뺀다(한 번 지우고 두 번 넣으면 하나는 새 줄이다).
+    """
+    added, removed, path = [], Counter(), ""
     for line in diff.splitlines():
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else ""
-        elif line.startswith("+") and not line.startswith("+++") and path.endswith(".py"):
-            out.append((path, line[1:]))
+        elif line.startswith("--- "):
+            continue
+        elif line.startswith("+") and path.endswith(".py"):
+            added.append((path, line[1:]))
+        elif line.startswith("-"):
+            removed[line[1:].strip()] += 1
+    out = []
+    for path, text in added:
+        key = text.strip()
+        if key and removed[key] > 0:
+            removed[key] -= 1
+            continue
+        out.append((path, text))
     return out
 
 

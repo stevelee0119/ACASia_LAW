@@ -1,0 +1,13 @@
+{
+ "note": "구조 지표 상한. 줄어들 때만 --update로 내린다. 올리려면 사용자 승인.",
+ "metrics": {
+  "files_over_1000_lines": 18,
+  "functions_over_100_lines": 105,
+  "functions_over_300_lines": 22,
+  "longest_function_lines": 1149,
+  "regex_calls": 2310,
+  "package_cycles": 13,
+  "engine_files_importing_apps": 2,
+  "largest_web_script_lines": 4516
+ }
+}

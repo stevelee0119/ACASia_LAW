@@ -292,7 +292,7 @@ ITEMS: List[Dict[str, Any]] = [
     {"id": "J2", "title": "AI 모델 사실 모순 지적 결정론 재검증", "code": "verification_engine/ai_document_detector.py",
      "call": ("verification_engine/pipeline.py", "reconcile_model_fact_remarks"), "tests": "tests/live/test_live_models.py", "live": ["J2"]},
     {"id": "J3", "title": "산식 행('a × b = c') 검산", "code": "claim_engine/calculation.py(evaluate_expression)",
-     "call": ("verification_engine/pipeline.py", "self.calculation.verify_document"), "tests": "test_v3_j3_arithmetic.py",
+     "call": ("verification_engine/checks.py", "calculation.verify_document"), "tests": "test_v3_j3_arithmetic.py",
      "family": lambda f: rule(f) == "CALC.FORMULA",
      "defects": [D("J3-1", "민사 간병비 산식 행", lambda f: rule(f) == "CALC.FORMULA")]},
     {"id": "J4", "title": "글자별 가시성(투명도·대비·가림)", "code": "document_engine/pdf_parser.py", "call": ("document_engine/pdf_parser.py", "_render_facts"),

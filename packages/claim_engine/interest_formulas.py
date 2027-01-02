@@ -139,7 +139,6 @@ def _valid_band_for_segments(
 
 def _interest_finding(
     doc: NormalizedDocument,
-    rule_id: str,
     title: str,
     detail: str,
     stated: Decimal,
@@ -149,6 +148,8 @@ def _interest_finding(
     page: Optional[int],
     excerpt: str,
     extra: Optional[Dict[str, object]] = None,
+    *,
+    rule_id: str,
 ) -> Finding:
     mid = ((low + high) / Decimal(2)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     features: Dict[str, object] = {
@@ -182,6 +183,7 @@ def _interest_finding(
         block_id=block_id,
         page=page,
         engine=ENGINE_NAME,
+        rule_id=rule_id,
         tags=["CALCULATION", "INTEREST"],
         evidence=[
             Evidence.create(
@@ -225,10 +227,10 @@ def interest_formula_findings(doc: NormalizedDocument) -> List[Finding]:
                     findings.append(
                         _interest_finding(
                             doc,
-                            "CALC.INTEREST_MISMATCH",
                             f"이자 산식 계산 오류: 기재 {stated:,}원 (정산 범위 {low:,}~{high:,}원)",
                             f"원금 {p:,}원 × 연 {rate}% × {days}일 ÷ {denom}일 계산값({low:,}~{high:,}원)과 기재액({stated:,}원)에 오차가 발생했다.",
                             stated, low, high, block.block_id, block.page, m.group(0),
+                            rule_id="CALC.INTEREST_MISMATCH",
                         )
                     )
 
@@ -251,10 +253,10 @@ def interest_formula_findings(doc: NormalizedDocument) -> List[Finding]:
                     findings.append(
                         _interest_finding(
                             doc,
-                            "CALC.DELAY_PENALTY_MISMATCH",
                             f"지체상금 계산 오류: 기재 {stated:,}원 (정산 범위 {low:,}~{high:,}원)",
                             f"계약금액 {p:,}원 기준 {days}일분 지체상금({low:,}~{high:,}원)과 기재 지체상금({stated:,}원)이 다르다.",
                             stated, low, high, block.block_id, block.page, m.group(0),
+                            rule_id="CALC.DELAY_PENALTY_MISMATCH",
                         )
                     )
 
@@ -306,10 +308,10 @@ def interest_formula_findings(doc: NormalizedDocument) -> List[Finding]:
                                 findings.append(
                                     _interest_finding(
                                         doc,
-                                        "CALC.STATUTORY_ALLOCATION_MISMATCH",
                                         f"법정변제충당 잔존원금 오류: 기재 {stated_rem:,}원 (정산 {rem_low:,}~{rem_high:,}원)",
                                         f"민법 제479조에 따라 변제일({repay_dt})까지의 이자({i1_low:,}~{i1_high:,}원)에 먼저 충당한 뒤 원금에 충당하면 잔존원금은 {rem_low:,}~{rem_high:,}원이다.",
                                         stated_rem, rem_low, rem_high, block.block_id, block.page, text,
+                                        rule_id="CALC.STATUTORY_ALLOCATION_MISMATCH",
                                     )
                                 )
                     continue
@@ -332,10 +334,10 @@ def interest_formula_findings(doc: NormalizedDocument) -> List[Finding]:
                 findings.append(
                     _interest_finding(
                         doc,
-                        rule_id,
                         f"지연손해금 계산 오류: 기재 {stated_int:,}원 (허용 범위 {low:,}~{high:,}원)",
                         f"원금 {principal:,}원 기준 {len(segs)}개 구간 일할 계산 범위({low:,}~{high:,}원)와 기재 지연손해금({stated_int:,}원)이 일치하지 않는다.",
                         stated_int, low, high, block.block_id, block.page, text,
+                        rule_id=rule_id,
                     )
                 )
 

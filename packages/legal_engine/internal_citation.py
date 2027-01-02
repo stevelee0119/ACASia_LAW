@@ -120,7 +120,7 @@ def clause_source_eligible(document: NormalizedDocument, *, role: Optional[str] 
     """
     if role == SOURCE_ROLE:
         return True
-    from packages.claim_engine.classification import document_kind
+    from packages.document_facts.kinds import document_kind
     kind = document_kind(b.text for b in document.prose_blocks()[:8])
     return kind not in NON_SOURCE_KINDS
 
@@ -241,6 +241,7 @@ def internal_citation_findings(checks: Sequence[ReferenceCheck], *,
                 status=VerificationStatus.NOT_FOUND,
                 severity=Severity.HIGH,
                 evidence_grade=EvidenceGrade.A,
+                rule_id="ICIT.CLAUSE_NOT_FOUND",
                 title=f"{source_label}에 없는 조항을 인용했다: {check.reference}",
                 detail=f"인용 문맥: …{check.context}…",
                 confidence=0.85,
@@ -263,6 +264,7 @@ def internal_citation_findings(checks: Sequence[ReferenceCheck], *,
             status=VerificationStatus.CONTRADICTED,
             severity=Severity.HIGH,
             evidence_grade=EvidenceGrade.A,
+            rule_id="ICIT.CLAUSE_CONTENT_MISMATCH",
             title=f"조항번호와 내용이 다르다: {check.reference}",
             detail=(f"{check.reference}"
                     + (f"의 표제는 '{cited.title}'이다." if cited and cited.title else "의 내용이 인용된 개념과 다르다.")

@@ -32,7 +32,7 @@ from .chronology import (DATE_RE, DateContext, Entry, is_heading, is_not_fact_li
 from .classification import (classify_sentence, document_kind, segment_kind, assertion_mode,
                              event_role, NOMINAL_FACT_RE, PAST_FACT_RE, OPINION_RE as EXPLICIT_OPINION_RE)
 from .entity_resolution import resolve_entities
-from .exhibits import parse_exhibits
+from packages.document_facts.exhibits import parse_exhibits
 from .structure import ACTION_PATTERNS, extract_evidence_references, structure_claim_text
 
 # --- Claim 유형 판별 규칙 ----------------------------------------------------

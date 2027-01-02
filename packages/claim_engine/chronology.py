@@ -9,11 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 import re
-import unicodedata
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from packages.common.section_path import SectionPath
 from packages.common.textutil import sentences
+from packages.document_facts.sections import is_heading, paragraph_spans
 
 from .event_time import AMBIGUOUS, PERIOD, TimeMention, find_times, period_at
 from .fact_summary import is_plain_past_statement, states_no_fact, summarize_cell, summarize_fact
@@ -28,10 +28,6 @@ _MONTH_RE = re.compile(r"(?P<y>(?:19|20)\d{2})\s*[.년]\s*(?P<m>\d{1,2})\s*[.월
 _RANGE_TO_RE = re.compile(r"[.\s]*[~∼–]\s*(?P<m>\d{1,2})\s*[.월]\s*(?P<d>\d{1,2})\s*[.일]")
 _RELATIVE_RE = re.compile(r"(?<![가-힣])(?:(?P<next>(?:그\s*)?다음\s*날|이튿날|익일)|(?P<prev>전날)|(?P<same>같은\s*날|이날|당일))")
 _AFTER_DATE_RE = re.compile(r"[.\s]*(?:\([월화수목금토일]\))?\s*,?\s*")
-_STRUCTURE_HEADING_RE = re.compile(r"^\s*(?:제\s*\d+\s*[장절관편]|(?:심층\s*)?(?:쟁점|논점|주장)\s*\d+|목\s*차)(?![가-힣])")
-_NUMBERED_RE = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩIVX]+|\d{1,2}|[가-하]|[(（]?\d{1,2}[)）]|[①-⑳])\s*[.)]?\s+")
-_TRAILING_DATE_RE = re.compile(r"[(（][^()（）]*\d{1,2}\s*\.[^()（）]*[)）]\s*$")
-_FINITE_END_RE = re.compile(r"(?:다|요|까|음|함|됨|임)\s*[.?!。]?\s*$")
 _EVIDENCE_ITEM_RE = re.compile(r"^[\s•·▪◦*\-–]*(?:소)?(?:갑|을|병|정|증)\s*제?\s*\d+\s*호(?:증)?(?:\s*의\s*\d+)*\s*[:：]")
 _CLAUSE_BREAK_RE = re.compile(r"(?:[고며나만데]\s*,|[;；])\s*")
 _ASIDE_RE = re.compile(r"(?<=[.다]\))\s+(?=\S)")
@@ -128,37 +124,6 @@ class DateContext:
         """본문의 연도 없는 날짜: 문서에 나온 같은 월·일의 연도, 없으면 바로 앞 서술의 연도."""
         year = self.known_year(month, day) or self._last_year
         return _safe_date(year, month, day) if year else None
-
-
-def is_heading(text: str) -> bool:
-    """장·절 제목, 목차 줄, 날짜를 괄호로 덧붙인 번호 제목. 서술어로 끝나는 문장은 제목이 아니다."""
-    stripped = text.strip()
-    if _FINITE_END_RE.search(stripped):
-        return False
-    if _STRUCTURE_HEADING_RE.match(stripped):
-        return True
-    return len(stripped) <= 120 and bool(_NUMBERED_RE.match(stripped) and _TRAILING_DATE_RE.search(stripped))
-
-
-def paragraph_spans(text: str, lines: object) -> List[Tuple[int, int]]:
-    """파서가 여러 문단을 한 블록으로 합쳤으면 원래 문단 경계로 되돌린다.
-
-    좌표가 있는 줄(PDF)은 눈에 보이는 줄일 뿐 문단이 아니므로 나누지 않는다.
-    """
-    whole = [(0, len(text))]
-    if not isinstance(lines, list) or not lines or not all(
-            isinstance(item, dict) and item.get("bbox") is None and item.get("text") for item in lines):
-        return whole
-    spans, cursor = [], 0
-    for item in lines:
-        # 합치는 단계가 글자를 정규화하므로('①'→'1') 같은 방식으로 맞춰 찾는다.
-        line = unicodedata.normalize("NFKC", item["text"]).strip()
-        start = text.find(line, cursor)
-        if start < 0:
-            return whole
-        cursor = start + len(line)
-        spans.append((start, cursor))
-    return spans
 
 
 def narrative_units(text: str, lines: object = None) -> Iterator[List[Tuple[str, int, int]]]:

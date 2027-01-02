@@ -9,11 +9,12 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from packages.common.confidence import score as confidence_score
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
+from packages.document_facts.totals import amount_closes_line, is_total_label, total_label
 
 ENGINE_NAME = "claim_engine.calculation"
 
@@ -23,7 +24,6 @@ AMOUNT_RE = re.compile(
     r"(?:\s*(?P<unit>원정|원))?"
 )
 AMOUNT_PART_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|만|천)?")
-TOTAL_LABEL_RE = re.compile(r"(합계|총액|총\s*금액|계|소계|합\s*계|총\s*계|지급총액|지급계|지급\s*총액|공제계|공제총액|공제\s*합계|실지급액|차인지급액|총수령액)")
 ITEM_LABEL_RE = re.compile(r"(항목|내역|세부|명세)")
 PERCENT_RE = re.compile(r"(?P<num>\d+(?:\.\d+)?)\s*%")
 _BARE_PERCENT_RE = re.compile(r"(?P<num>\d+(?:\.\d+)?)%?")
@@ -855,7 +855,7 @@ class CalculationEngine:
                     amount = [cell_amount] if cell_amount else []
                 if not amount:
                     continue
-                if row and TOTAL_LABEL_RE.fullmatch(row[0].replace(" ", "")):
+                if row and is_total_label(row[0]):
                     stated = amount[-1].value
                     continue
                 pct = PERCENT_RE.search(row[pct_col])
@@ -948,7 +948,8 @@ class CalculationEngine:
                 detail=("비율 열을 금액 열로 다시 계산했다(세부 합산 " + f"{computed:,}원). " + "; ".join((wrong + derived)[:6])
                         + (f". 비율은 기재 합계 {stated:,}원 기준으로 맞으므로 원인은 합계 칸이다." if derived and not wrong else "")),
                 confidence=confidence_score(features), confidence_features=features, document_id=doc.document_id,
-                page=table.get("page"), engine=ENGINE_NAME, tags=["CALCULATION", "PERCENT"],
+                page=table.get("page"), engine=ENGINE_NAME, rule_id="CALC.PERCENT_MISMATCH",
+                tags=["CALCULATION", "PERCENT"],
                 evidence=evidences))
         return out
 
@@ -1044,6 +1045,7 @@ class CalculationEngine:
                     block_id=block.block_id,
                     page=block.page,
                     engine=ENGINE_NAME,
+                    rule_id="CALC.SENTENCE_PERCENT_MISMATCH",
                     tags=["CALCULATION", "PERCENT"],
                     evidence=[
                         Evidence.create(
@@ -1084,7 +1086,7 @@ class CalculationEngine:
                 raw_lines = block.text.splitlines()
                 lines_to_check = (
                     raw_lines
-                    if len(raw_lines) >= 3 and TOTAL_LABEL_RE.search(block.text)
+                    if len(raw_lines) >= 3 and total_label(block.text)
                     else [block.text]
                 )
                 for line_text in lines_to_check:
@@ -1092,16 +1094,17 @@ class CalculationEngine:
                     if not line_s:
                         continue
                     amounts = parse_amounts(line_s, block_id=block.block_id, page=block.page)
-                    is_total = bool(TOTAL_LABEL_RE.search(line_s))
+                    is_total = total_label(line_s) is not None
 
                     if is_total and amounts and len(run) >= MIN_LINE_ITEMS:
                         check = check_sum([a for a, _ in run], amounts[-1])
                         check.rows = [label for _, label in run]
                         if not check.matches:
                             excerpt = "\n".join(
-                                [label for _, label in run] + [f"{TOTAL_LABEL_RE.search(line_s).group(0)} {amounts[-1].raw}"]
+                                [label for _, label in run] + [f"{total_label(line_s).group(0)} {amounts[-1].raw}"]
                             )
-                            findings.append(self._mismatch_finding(doc, check, block.block_id, block.page, excerpt))
+                            findings.append(self._mismatch_finding(doc, check, block.block_id, block.page, excerpt,
+                                                                   rule_id="CALC.SUM.LINE_ITEMS"))
                         run = []
                         continue
 
@@ -1111,11 +1114,11 @@ class CalculationEngine:
                         findings.append(self._formula_finding(doc, formula, block.block_id, block.page, line_s))
                     if is_total:
                         run = []
-                    elif final is not None:
+                    elif final is not None and ("=" in line_s or amount_closes_line(line_s, final.end)):
                         final.block_id, final.page = block.block_id, block.page
                         run.append((final, " ".join(line_s.split())[:120]))
                     else:
-                        run = []  # 금액 없는 줄이나 최종 금액을 가를 수 없는 줄에서 묶음을 끊는다
+                        run = []  # 금액 없는 줄, 최종 금액을 가를 수 없는 줄, 금액이 문장 성분인 줄에서 묶음을 끊는다
         return findings
 
     def _verify_statement_formulas(self, doc: NormalizedDocument) -> List[Finding]:
@@ -1155,17 +1158,16 @@ class CalculationEngine:
 
     def _verify_block(self, doc: NormalizedDocument, block) -> List[Finding]:
         text = block.text
-        if not TOTAL_LABEL_RE.search(text):
+        if total_label(text) is None:
             return []
         out: List[Finding] = []
         offset = 0
         for section in text.split("\n\n"):
             sec_len = len(section)
-            if TOTAL_LABEL_RE.search(section):
+            total_match = total_label(section)
+            if total_match is not None:
                 amounts = parse_amounts(section, block_id=block.block_id, page=block.page)
                 if len(amounts) >= 3:
-                    total_match = TOTAL_LABEL_RE.search(section)
-                    assert total_match is not None
                     after = [a for a in amounts if a.start >= total_match.start()]
                     before = [a for a in amounts if a.start < total_match.start()]
                     if after and len(before) >= 2:
@@ -1173,7 +1175,8 @@ class CalculationEngine:
                             stated = after[0]
                             check = check_sum(before, stated)
                             if not check.matches:
-                                out.append(self._mismatch_finding(doc, check, block.block_id, block.page, section))
+                                out.append(self._mismatch_finding(doc, check, block.block_id, block.page, section,
+                                                                  rule_id="CALC.SUM.BLOCK_SECTION"))
             offset += sec_len + 2
         return out
 
@@ -1274,7 +1277,8 @@ class CalculationEngine:
                                     )
                                     findings.append(self._mismatch_finding(
                                         doc, chk_net, None, table.get("page"),
-                                        "\n".join(" | ".join(r) for r in cells), label=f"{col_header_name} {row_label}"
+                                        "\n".join(" | ".join(r) for r in cells), label=f"{col_header_name} {row_label}",
+                                        rule_id="CALC.NET_PAY_MISMATCH"
                                     ))
                             # Net pay is a subtraction, not a sum of the preceding subtotals.
                             grand_checked = grand_checked or row is grand
@@ -1291,7 +1295,7 @@ class CalculationEngine:
                                 excerpt = "\n".join(" | ".join(r) for r in cells)
                                 label = "합계" if row is grand else f"{col_header_name} {row_label}"
                                 findings.append(self._mismatch_finding(doc, check, None, table.get("page"), excerpt,
-                                                                       label=label))
+                                                                       label=label, rule_id="CALC.SUM.CELL_TABLE"))
                             grand_checked = grand_checked or row is grand
                         if row is not grand:
                             top.append(final)  # 소계는 위 단계에서 한 항목이 된다
@@ -1335,8 +1339,8 @@ class CalculationEngine:
             rows = [r for r in block.text.splitlines() if r.strip()]
             if len(rows) < 3:
                 continue
-            total_rows = [r for r in rows if TOTAL_LABEL_RE.search(r)]
-            item_rows = [r for r in rows if not TOTAL_LABEL_RE.search(r)]
+            total_rows = [r for r in rows if total_label(r)]
+            item_rows = [r for r in rows if not total_label(r)]
             if not total_rows:
                 continue
             total_amounts = parse_amounts(total_rows[-1], block_id=block.block_id, page=block.page)
@@ -1351,7 +1355,8 @@ class CalculationEngine:
                 continue
             check = check_sum(items, total_amounts[-1])
             if not check.matches:
-                findings.append(self._mismatch_finding(doc, check, block.block_id, block.page, block.text))
+                findings.append(self._mismatch_finding(doc, check, block.block_id, block.page, block.text,
+                                                       rule_id="CALC.SUM.TABLE_TEXT"))
         return findings
 
     @staticmethod
@@ -1376,13 +1381,13 @@ class CalculationEngine:
                    else f"산식의 계산 결과가 기재 수치와 다르다 (차이 {difference:,})"),
             detail=f"{check.detail}. Python 계산엔진으로 검산한 결정론적 결과이다.",
             confidence=confidence_score(features), confidence_features=features, document_id=doc.document_id,
-            block_id=block_id, page=page, engine=ENGINE_NAME, tags=["CALCULATION"],
+            block_id=block_id, page=page, engine=ENGINE_NAME, rule_id="CALC.FORMULA", tags=["CALCULATION"],
             evidence=[Evidence.create(description="산식이 적힌 행", grade=EvidenceGrade.A, document_id=doc.document_id,
                                       block_id=block_id, page=page, excerpt=excerpt[:300])])
 
     @staticmethod
     def _mismatch_finding(doc: NormalizedDocument, check: CalculationCheck, block_id, page, excerpt: str,
-                          label: str = "합계") -> Finding:
+                          label: str = "합계", *, rule_id: str) -> Finding:
         difference = check.stated - check.computed
         rows_used = list(getattr(check, "rows", []) or [f"{a.raw}" for a in check.items])
         snippet_head = " / ".join(line.strip() for line in (excerpt or "").splitlines() if line.strip())[:120]
@@ -1428,6 +1433,7 @@ class CalculationEngine:
             block_id=block_id,
             page=page,
             engine=ENGINE_NAME,
+            rule_id=rule_id,
             tags=["CALCULATION"],
             evidence=[
                 Evidence.create(
@@ -1445,19 +1451,6 @@ class CalculationEngine:
                 ),
             ],
         )
-
-
-# 셀 표의 합계 행 이름. 행 이름 '전체'가 합계 표현이어야 한다('설계비'·'계약금'·'회계감사비'의 '계'는 합계가 아니다).
-_TOTAL_WORD = r"(?:합계|총계|소계|총액|총금액|총합계|지급총액|공제총액|공제합계)(?:액|금액)?"
-TOTAL_CELL_LABEL_RE = re.compile(
-    rf"^(?:[가-힣A-Za-z0-9·ㆍ.,~\-]{{0,10}}?{_TOTAL_WORD}|계|지급계|공제계|실지급액|차인지급액|총수령액)$")
-
-
-def is_total_label(label: str) -> bool:
-    """셀 표 첫 칸이 합계·소계 행 이름인가. 괄호·공백·콜론은 무시한다('합 계', '소계(1)', '1월분 합계')."""
-    compact = re.sub(r"[\s()（）\[\]:：]", "", str(label or ""))
-    compact = re.sub(r"\d+$", "", compact) if not compact.isdigit() else compact
-    return bool(TOTAL_CELL_LABEL_RE.match(compact))
 
 
 def _calculation_scope(finding: Finding) -> tuple:
@@ -1601,6 +1594,7 @@ def _table_grid_findings(doc: NormalizedDocument, existing: Sequence[Finding]) -
                     block_id=block.block_id,
                     bbox=block.bbox,
                     engine=ENGINE_NAME,
+                    rule_id="CALC.TABLE_GRID_COLUMN_SUM",
                     tags=["CALCULATION", "TABLE_GRID"],
                     confidence_features={
                         "rule_id": f"{ENGINE_NAME}:TABLE_GRID_COLUMN_SUM",

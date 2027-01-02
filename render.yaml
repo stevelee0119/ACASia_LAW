@@ -67,6 +67,9 @@ services:
         value: STANDARD
       - key: LV_ALLOW_NETWORK
         value: "1"
+      # 과장·단정 표현의 모델 합의 판정(TK-281). 2027-01-02 사용자 지시로 운영에서 켬.
+      - key: LV_OVERCLAIM_REVIEW_MODE
+        value: "on"
       # Reference source only; corpus contents never enter Git or the Docker image.
       - key: LV_RAG_DRIVE_FOLDER_ID
         sync: false

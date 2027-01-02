@@ -174,6 +174,7 @@ def verify_rag_candidate(
             },
             document_id=document_id,
             engine=ENGINE_NAME,
+            rule_id="RAG.REFERENCE_CONTRADICTION",
             tags=["RAG", "MODEL_CANDIDATE", "HUMAN_REVIEW_REQUIRED", "INTERNAL_REFERENCE_ONLY"],
             advisory_only=True,
             evidence=evidences,
@@ -233,6 +234,7 @@ def verify_rag_candidate(
         },
         document_id=document_id,
         engine=ENGINE_NAME,
+        rule_id="RAG.GROUNDED_CONTRADICTION",
         tags=["RAG", "MODEL_CANDIDATE", "HUMAN_REVIEW_REQUIRED"],
         advisory_only=False,  # 정식 Finding 목록에 등재
         evidence=evidences,
@@ -378,6 +380,7 @@ def verify_model_fact_recalculation(
         },
         document_id=document_id,
         engine=ENGINE_NAME,
+        rule_id="MODEL_REMARK.RECALCULATED_VERIFIED",
         tags=["MODEL_CANDIDATE", "RECALCULATED", "TEMPORAL", "HUMAN_REVIEW_REQUIRED"],
         advisory_only=False,  # 정식 Finding 목록에 등재
         evidence=[

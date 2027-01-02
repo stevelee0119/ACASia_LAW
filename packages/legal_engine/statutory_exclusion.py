@@ -14,7 +14,7 @@ from functools import lru_cache
 from packages.document_engine.reading_text import QUOTE_SPAN_RE
 
 from .legal_rules import _REQUIREMENT_CLAUSE_END_RE
-from .polarity import (ASSERTED, polarity, CLAUSE_BREAK_RE, NEGATION_RE, OPPONENT_REPORT_RE,
+from packages.document_facts.polarity import (ASSERTED, polarity, CLAUSE_BREAK_RE, NEGATION_RE, OPPONENT_REPORT_RE,
                        REPORT_VERB_RE, COURT_SUBJECT_RE, CASE_CITE_RE, CONDITIONAL_LEAD_RE, CONDITIONAL_TAIL_RE)
 
 

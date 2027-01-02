@@ -43,6 +43,26 @@ def _flag(name: str, default: bool) -> bool:
 # 또 PostgreSQL URL을 postgres:// 형식으로 주는데 SQLAlchemy는 이를 인식하지 못하고,
 # postgresql:// 은 기본 드라이버로 psycopg2를 찾는다(본 프로젝트는 psycopg3를 쓴다).
 # 배포처마다 손으로 고치지 않아도 되도록 여기서 정규화한다.
+# ── 규칙 기능 스위치 ──────────────────────────────────────────────────────────────────────────────
+# 규칙을 켜고 끄는 환경 값은 여기에서만 읽는다. Settings 칸과 달리 부를 때마다 환경 값을 읽는다
+# (실행 중에 값을 바꿔 가며 쓰는 시험·점검이 있어, 처음 읽은 값을 붙들어 두면 행동이 달라진다).
+RULE_SWITCHES: Dict[str, str] = {
+    # 이름: 환경 변수. 값이 "1"일 때만 켜진다(기본 끔).
+    "cause_of_action_review": "LV_ENABLE_CAUSE_OF_ACTION_REVIEW",      # 청구원인 요건사실 점검(LV-06)
+    "perception_structure_l1": "LV_ENABLE_PERCEPTION_STRUCTURE_L1",    # 앞 문장 다른 장소 + 다음 문장 직접 지각(TK-151)
+}
+
+
+def rule_switch(name: str) -> bool:
+    """이름 붙은 규칙 스위치가 켜져 있는가. 모르는 이름은 오류다(오타로 조용히 꺼지지 않게)."""
+    return os.environ.get(RULE_SWITCHES[name], "0") == "1"
+
+
+def clause_normalizer_mode() -> str:
+    """단정·부정 판별을 절 정규화기에 맡기는 방식: default · canary · shadow · off."""
+    return (os.getenv("LV_CLAUSE_NORMALIZER_MODE") or "default").strip().lower()
+
+
 def normalize_database_url(url: str) -> str:
     if not url:
         return url

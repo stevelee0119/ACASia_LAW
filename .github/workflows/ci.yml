@@ -22,11 +22,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 2027-01-02(사용자 승인 '자동 검사 줄이기'): 문서만 바꾼 푸시는 전체 시험 두 벌과 Docker 확인을 건너뛰고
+  # 문서를 읽는 시험만 돈다. 문서가 아닌 파일이 하나라도 바뀌었거나, 직전 커밋의 같은 검사가 성공으로 끝나 있지
+  # 않거나, 판단할 수 없으면 전체 검사다(scripts/ci_change_scope.py, tests/test_ci_change_scope.py).
+  changes:
+    name: 변경 범위 판단
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read      # 직전 커밋의 같은 검사 결론을 읽는다
+    outputs:
+      heavy: ${{ steps.scope.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 변경 범위 판단
+        id: scope
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_change_scope.py --check-name "테스트 (SQLite + PostgreSQL/pgvector + Redis)"
+
   # 2026-10-10(사용자 지시): 같은 전체 시험을 SQLite·PostgreSQL로 한 작업에서 차례로 두 번 돌아 16~18분이 걸렸다.
   # 두 단계를 별도 작업으로 나눠 동시에 돌린다. 시험 범위·환경 변수·서비스는 이전 한 작업과 같다.
   # 필수 상태 확인 이름('테스트 (SQLite + PostgreSQL/pgvector + Redis)')은 맨 아래 집계 작업이 그대로 이어받는다.
   test-sqlite:
     name: 테스트 (SQLite + 인프로세스 Worker)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-latest
     # 멈춤(무한 대기)을 잡는 상한. 2026-10-10 20 → 30분(정상 실행이 제한에 가까워 취소된 일이 있었다).
     timeout-minutes: 30
@@ -96,6 +120,8 @@ jobs:
 
   test-postgres:
     name: 테스트 (PostgreSQL/pgvector + Celery 브로커)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -169,23 +195,68 @@ jobs:
         if: ${{ failure() }}
         run: python scripts/ci_failed_tests.py artifacts/pytest-postgres.txt
 
-  # 필수 상태 확인 이름을 유지하는 집계 작업. 두 시험 작업이 모두 성공해야 성공한다(실패·취소·건너뜀은 실패).
+  # 문서만 바꾼 푸시에서 도는 가벼운 검사: 문서를 읽는 시험만 돌린다(목록은 scripts/ci_change_scope.py가 고른다).
+  docs-check:
+    name: 문서 정합 시험
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LV_ALLOW_NETWORK: "0"
+      LV_PSEUDONYM_SECRET: ci-only-not-a-real-secret
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 한국어 OCR 엔진 설치
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng fonts-nanum
+
+      - name: 의존성 설치
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt
+
+      - name: Install test browser
+        run: python -m playwright install --with-deps chromium
+
+      - name: 문서를 읽는 시험
+        shell: bash
+        run: |
+          mapfile -t files < <(python scripts/ci_change_scope.py --list-doc-tests)
+          test "${#files[@]}" -gt 0
+          pytest -p no:cacheprovider -rfE "${files[@]}"
+
+  # 필수 상태 확인 이름을 유지하는 집계 작업. 전체 검사면 두 시험 작업이 모두 성공해야 하고(실패·취소·건너뜀은 실패),
+  # 문서만 바꾼 푸시면 문서 정합 시험이 성공해야 한다. 판단 작업이 값을 내지 못하면 전체 검사로 본다.
   test:
     name: 테스트 (SQLite + PostgreSQL/pgvector + Redis)
-    needs: [test-sqlite, test-postgres]
+    needs: [changes, test-sqlite, test-postgres, docs-check]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: 두 시험 작업 결과 확인
+      - name: 시험 작업 결과 확인
         shell: bash
         run: |
-          echo "SQLite: ${{ needs.test-sqlite.result }} / PostgreSQL: ${{ needs.test-postgres.result }}"
-          test "${{ needs.test-sqlite.result }}" = "success"
-          test "${{ needs.test-postgres.result }}" = "success"
+          echo "범위: heavy=${{ needs.changes.outputs.heavy }} / SQLite: ${{ needs.test-sqlite.result }} / PostgreSQL: ${{ needs.test-postgres.result }} / 문서: ${{ needs.docs-check.result }}"
+          if [ "${{ needs.changes.outputs.heavy }}" = "false" ]; then
+            test "${{ needs.docs-check.result }}" = "success"
+          else
+            test "${{ needs.test-sqlite.result }}" = "success"
+            test "${{ needs.test-postgres.result }}" = "success"
+          fi
 
   docker-ocr:
     name: Docker OCR readiness
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

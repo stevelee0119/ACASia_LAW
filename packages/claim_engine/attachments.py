@@ -24,7 +24,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
 
-from .exhibits import parse_exhibit_label
+from packages.document_facts.exhibits import parse_exhibit_label
 
 ENGINE_NAME = "claim_engine.attachments"
 
@@ -389,7 +389,7 @@ def _missing_notice(doc: NormalizedDocument, missing: List[Dict[str, Any]]) -> F
         detail=("이번 실행에는 증거 파일이 함께 입력되지 않아 첨부 자료와 대조하지 않았다(미제출 상태). 목록: "
                 + "; ".join(listing[:30]) + (f" 외 {len(listing) - 30}건" if len(listing) > 30 else "")
                 + ". 내용 불일치(모순)가 아니며 자료 미제출로 인한 미확인이다. 자료가 없다는 사실만으로 주장이 허위이거나 자료가 위조되었다고 판단하지 않는다."),
-        document_id=doc.document_id, engine=ENGINE_NAME,
+        document_id=doc.document_id, engine=ENGINE_NAME, rule_id="EVI.ATTACHMENTS_NOT_UPLOADED",
         confidence_features={"attachment_status": "NOT_UPLOADED", "missing_items": listing,
                              "rule_id": "EVI.ATTACHMENTS_NOT_UPLOADED", "evidence_state": "NOT_UPLOADED"},
         tags=["EVIDENCE", "ATTACHMENT", "MISSING_EVIDENCE"],
@@ -417,6 +417,7 @@ def _findings(doc: NormalizedDocument, items: List[Dict[str, Any]], hashes: List
             detail=(f"{item['basis']}. 이 자료에 기댄 사실 주장은 미제출로 인하여 검증되지 않은 사실(내용 불일치가 아닌 미제출)로 남는다. "
                     "자료가 없다는 사실만으로 주장이 허위이거나 자료가 위조되었다고 판단하지 않는다."),
             document_id=doc.document_id, page=item.get("page"), engine=ENGINE_NAME,
+            rule_id="EVI.ATTACHMENT_NOT_PROVIDED" if provided else "EVI.ATTACHMENT_REFERENCE_MISSING",
             confidence_features={"attachment_status": item["status"], "linked_claim_ids": item["linked_claim_ids"],
                                  "table_ref": item.get("table_ref"), "row": item.get("row"),
                                  "evidence_state": "NOT_PROVIDED" if provided else "REFERENCE_MISSING"},
@@ -433,7 +434,8 @@ def _findings(doc: NormalizedDocument, items: List[Dict[str, Any]], hashes: List
                 title=f"해시 형식 이상 / 실제 파일과 대조 불가: {check['claimed_value']}",
                 detail=(f"{check['format_note']}. {check['comparison_note']}. 형식 이상은 기재 오류일 수 있으며 "
                         "그것만으로 파일 불일치나 위조를 뜻하지 않는다."),
-                document_id=doc.document_id, engine=ENGINE_NAME, confidence_features=dict(check),
+                document_id=doc.document_id, engine=ENGINE_NAME, rule_id="EVI.HASH_FORMAT_INVALID",
+                confidence_features=dict(check),
                 tags=["EVIDENCE", "HASH"],
                 evidence=[Evidence.create(description="문서의 해시 기재", grade=EvidenceGrade.B,
                                           document_id=doc.document_id, excerpt=check["excerpt"][:300])],
@@ -445,7 +447,8 @@ def _findings(doc: NormalizedDocument, items: List[Dict[str, Any]], hashes: List
                 title=f"기재된 해시와 입력 파일의 SHA-256이 다름: {check.get('related_item') or check['claimed_value']}",
                 detail=("문서에 적힌 해시값과 함께 입력된 파일 바이트의 SHA-256이 다르다. 다른 파일이거나 "
                         "파일이 바뀌었을 수 있다. 원본성·작성자·수집경위는 별도로 확인해야 한다."),
-                document_id=doc.document_id, engine=ENGINE_NAME, confidence_features=dict(check),
+                document_id=doc.document_id, engine=ENGINE_NAME, rule_id="EVI.HASH_MISMATCH",
+                confidence_features=dict(check),
                 tags=["EVIDENCE", "HASH"],
             ))
     return out

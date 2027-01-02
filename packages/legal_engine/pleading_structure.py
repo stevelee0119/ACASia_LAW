@@ -54,7 +54,7 @@ def pleading_structure_findings(doc: NormalizedDocument) -> List[Finding]:
                     "basis": basis, "claims": [a_items[0][:200], b_items[0][:200]]}
         out.append(Finding.create(
             type=FindingType.LEGAL_ARGUMENT_INVALID, status=VerificationStatus.SUSPICIOUS, severity=Severity.MEDIUM,
-            evidence_grade=EvidenceGrade.C,
+            evidence_grade=EvidenceGrade.C, rule_id=features["rule_id"],
             title=f"청구 구조 확인 필요(PLEADING_STRUCTURE_REVIEW): {pair['label']}",
             detail=(f"{pair['explanation']} 청구취지에 두 청구가 주위적·예비적 구분 없이 함께 있다. "
                     "양립할 수 없는 청구를 단순 병합한 것인지, 병합 형태를 법률가가 확인해야 한다. 판정이 아닌 확인 요청이다."),

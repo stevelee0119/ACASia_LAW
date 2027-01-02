@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts.path_guard import INPUT_ROOTS, contained_path  # noqa: E402
 
 DEFECT_STATUSES = {"NOT_FOUND", "CONTRADICTED", "SUSPICIOUS", "INVALID_FORMAT", "INVALID"}
 DEFECT_SEVERITIES = {"MEDIUM", "HIGH", "CRITICAL"}
@@ -204,6 +205,7 @@ def run_pipeline(testset: Path, only: Optional[set] = None) -> Dict[str, Any]:
     from packages.report_engine.exporters import to_payload
     from packages.verification_engine import DocumentInput, ProjectContext, VerificationPipeline
 
+    testset = contained_path(testset, *INPUT_ROOTS)   # 저장소·임시 폴더·사용자 홈 안의 세트만 읽는다
     gt = json.loads((testset / "ground_truth.json").read_text(encoding="utf-8"))
     files = [testset / name for name in selected_documents(gt["documents"], only)]
     documents = [DocumentInput(document_id=doc_key(p.name), path=str(p), filename=p.name, mime_type="application/pdf",
@@ -216,6 +218,7 @@ def run_pipeline(testset: Path, only: Optional[set] = None) -> Dict[str, Any]:
 
 
 def score(result: Dict[str, Any], testset: Path, *, db_available: bool) -> Dict[str, Any]:
+    testset = contained_path(testset, *INPUT_ROOTS)
     gt = json.loads((testset / "ground_truth.json").read_text(encoding="utf-8"))
     spec = json.loads((testset / "match_spec.json").read_text(encoding="utf-8"))["tokens"]
     gt_docs = gt.get("documents") or {}

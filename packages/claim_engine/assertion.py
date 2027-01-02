@@ -131,6 +131,20 @@ def draft_artifact_findings(text: str, *, document_id: Optional[str] = None,
                 confidence=0.9,
                 document_id=document_id, page=page, block_id=block_id,
                 span=(match.start(), match.end()), engine=ENGINE_NAME,
+                # 초안 흔적 꼴(DRAFT_MARKER_PATTERNS의 이름)마다 판단 경로 이름을 따로 준다
+                rule_id={
+                    _SLOT_LABEL: "ASSERT.DRAFT.UNFILLED_SLOT",
+                    "각괄호 작업 메모": "ASSERT.DRAFT.BRACKET_WORK_MEMO",
+                    "각괄호 작성 가이드·AI 메모": "ASSERT.DRAFT.BRACKET_GUIDE_MEMO",
+                    "각괄호 AI 참고 메모": "ASSERT.DRAFT.BRACKET_AI_NOTE",
+                    "검증 필요 메모": "ASSERT.DRAFT.VERIFY_NEEDED_MEMO",
+                    "영문 작업 표지": "ASSERT.DRAFT.TODO_MARKER",
+                    "미기재 자리표시": "ASSERT.DRAFT.MASK_PLACEHOLDER",
+                    "각괄호 자리표시(미기재 항목)": "ASSERT.DRAFT.BRACKET_PLACEHOLDER",
+                    "추후 보완 메모": "ASSERT.DRAFT.LATER_MEMO",
+                    "작성자 주석": "ASSERT.DRAFT.AUTHOR_COMMENT",
+                    "검토 표지": "ASSERT.DRAFT.REVIEW_MARK",
+                }.get(label, "ASSERT.DRAFT.MARKER"),
                 tags=["draft_artifact"],
             ))
     return out
@@ -168,6 +182,7 @@ def uncertainty_findings(text: str, *, unverified_citations: Sequence[Citation] 
             confidence_features={"citation_ids": [c.citation_id for c in touching_citations]},
             document_id=document_id, page=page,
             span=(offset, offset + len(sentence)), engine=ENGINE_NAME,
+            rule_id="ASSERT.UNCERTAINTY_NOT_DISCLOSED",
             evidence=[Evidence.create(description=f"미검증 인용: {touching[0][:120]}",
                                       grade=EvidenceGrade.U)],
             tags=["uncertainty"],
@@ -214,6 +229,10 @@ def overclaim_findings(text: str, *, citations: Sequence[Citation] = (),
             confidence=0.7,
             document_id=document_id, page=page,
             span=(offset, offset + len(sentence)), engine=ENGINE_NAME,
+            # 위 갈래와 같은 순서: 대법원 1건 / 하급심만 / 판례 인용 없음
+            rule_id=("ASSERT.OVERCLAIM.SINGLE_SUPREME_CASE" if supreme
+                     else "ASSERT.OVERCLAIM.LOWER_COURT_ONLY" if lower
+                     else "ASSERT.OVERCLAIM.NO_CASE_CITED"),
             tags=["overclaim"],
         ))
     return out
@@ -238,6 +257,7 @@ def authority_rank_findings(text: str, *, document_id: Optional[str] = None,
             confidence=0.7,
             document_id=document_id, page=page,
             span=(offset, offset + len(sentence)), engine=ENGINE_NAME,
+            rule_id="ASSERT.AUTHORITY_RANK_ERROR",
             tags=["authority_rank"],
         ))
     return out

@@ -25,7 +25,7 @@ from packages.common.schemas import Evidence, Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, sentence_bounds
 
 from .legal_rules import load_rules
-from .polarity import ASSERTED, NEGATED, polarity
+from packages.document_facts.polarity import ASSERTED, NEGATED, polarity
 from .statutory_exclusion import exclusion_clauses
 
 ENGINE_NAME = "legal_engine.claim_review"
@@ -790,6 +790,7 @@ def _to_finding(doc: NormalizedDocument, match: ClaimMatch, reading) -> Finding:
            else Severity.MEDIUM)
     return Finding.create(
         type=kind, status=VerificationStatus(match.status),
+        rule_id=f"CLAIM.{match.claim_type}",
         severity=sev,
         evidence_grade=grade,
         title=f"법리 검토({_TYPE_LABELS[match.claim_type]}): {match.judgment} — '{match.sentence[:70]}'",

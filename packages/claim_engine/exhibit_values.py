@@ -25,7 +25,7 @@ from packages.common.schemas import Block, Evidence, Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, sentence_bounds
 
 from .calculation import parse_amounts
-from .exhibits import parse_exhibits
+from packages.document_facts.exhibits import parse_exhibits
 from .korean_amount import parse_korean_amount
 
 ENGINE_NAME = "claim_engine.exhibit_values"
@@ -462,7 +462,7 @@ def _finding(value: Value, other: Value, label: str, block: Optional[Block], doc
         # 같은 항목인지는 규칙으로 확정하지 못하므로(독립 작성 사례에서 지적 22건 중 2건이 다른 항목) 확인 대상으로 낸다
         status=VerificationStatus.SUSPICIOUS, severity=Severity.LOW if ocr else Severity.MEDIUM, evidence_grade=grade,
         title=title, detail=detail, confidence=0.5 if ocr else 0.7, document_id=doc.document_id, page=page, engine=ENGINE_NAME,
-        block_id=block.block_id if block else None, tags=["EXHIBIT_VALUE"],
+        block_id=block.block_id if block else None, rule_id="EVI.EXHIBIT_VALUE_MISMATCH", tags=["EXHIBIT_VALUE"],
         confidence_features={"deterministic_rule": True, "rule_id": "EVI.EXHIBIT_VALUE_MISMATCH",
                              "defect_code": "EXHIBIT_VALUE_MISMATCH", "exhibit": label, "value_kind": value.kind,
                              "body_value": value.raw, "exhibit_value": other.raw, "differences": title,

@@ -88,6 +88,8 @@ def fill_required_fields(findings: List[Finding], doc: Optional[NormalizedDocume
         if features is None:
             finding.confidence_features = features = {}
         features.setdefault("rule_id", f"{finding.engine or 'engine'}:{finding.type}")
+        if not finding.rule_id:   # 만든 쪽이 경로 이름을 붙이지 않았으면 옛 이름표를 쓴다
+            finding.rule_id = str(features["rule_id"])
 
 
 UNSETTLED = ("NOT_FOUND", "UNVERIFIED")

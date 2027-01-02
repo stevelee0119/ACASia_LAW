@@ -247,6 +247,29 @@ LAW_NAME_PREFIX_NOISE = [
 ]
 
 
+# 띄어 쓴 낱말 가운데 법령명 안에 올 수 없는 것: 부사·접속어·때와 자리를 가리키는 말. 형태소 분석기가 없으므로
+# 닫힌 목록과 부사를 만드는 끝말('-히'·'-처럼'·'-건대')로 가린다. 조사가 붙지 않은 명사('건설기술', '공무원')는
+# 법령명의 일부일 수 있어 여기에 넣지 않는다.
+_ADVERBIAL_WORDS = frozenset((
+    "이미", "다시", "역시", "과연", "비로소", "마침내", "오히려", "결코", "소위", "우선", "먼저", "더욱", "매우",
+    "아직", "이제", "바로", "오직", "무릇", "만약", "만일", "설사", "아마", "모두", "전혀", "항상",
+    "현재", "그중", "이때", "그때", "종전", "종래", "기존", "그간", "그동안", "최근", "금번", "이번", "이후", "이전",
+    "그후", "상기", "본건", "이사건", "이런", "그런", "어떤", "모든", "여러", "다른", "어느",
+))
+_ADVERBIAL_ENDINGS = ("히", "처럼", "건대", "컨대", "부터", "조차", "마저", "달리")
+# '이 사건 취업규칙'의 '사건': 앞에 가리키는 말이 있으면 법령명 밖이다('제주4·3사건'처럼 붙여 쓴 이름은 한 낱말이다).
+_POINTING_WORDS = frozenset(("이", "본", "위", "당해", "해당", "그"))
+
+
+def outside_law_name(token: str, before: str = "") -> bool:
+    """띄어 쓴 이 낱말이 법령명 밖의 말(접속·부사어, 가리키는 말)인지."""
+    if token in LAW_NAME_PREFIX_NOISE or token in _ADVERBIAL_WORDS:
+        return True
+    if len(token) >= 2 and token.endswith(_ADVERBIAL_ENDINGS):
+        return True
+    return token == "사건" and before in _POINTING_WORDS
+
+
 # 공백 없이 법령명에 붙어도 떼어 낼 수 있는 접속·부사어. 한 글자 접두("위", "구", "동")는
 # 법령명 첫 글자와 구별되지 않으므로(예: 위치정보법, 구강보건법, 동물보호법) 띄어 쓴 경우에만 뗀다.
 _GLUED_NOISE = {
@@ -390,7 +413,7 @@ def law_name_suffix(raw: str) -> str:
             # (학교폭력예방 및 대책에 관한 법률). 앞 토큰이 법령명이면 두 법령을 나열한 것이다(형법 및 민법).
             kept.insert(0, token)
             continue
-        if token in LAW_NAME_PREFIX_NOISE:
+        if outside_law_name(token, remaining[index - 1] if index else ""):
             break
         # '…를 당사자로 하는' 연결 구문 특수 보존
         if token == "당사자로" and kept and kept[0] == "하는":
@@ -437,7 +460,7 @@ def _continues_name(token: str) -> bool:
         return False
     return (bool(re.fullmatch(r"[가-힣A-Za-z·]{2,}", token)) and not LAW_KIND_TAIL_RE.search(token)
             and token[-1] not in SENTENCE_TAILS and token[-1] not in JOSA_TAILS
-            and token not in LAW_NAME_PREFIX_NOISE)
+            and not outside_law_name(token))
 
 
 
@@ -453,6 +476,9 @@ def canonical_law_name(raw: str) -> str:
     while changed:
         changed = False
         tokens = name.split()
+        if len(tokens) > 1 and outside_law_name(tokens[0]) and tokens[0] not in LAW_NAME_PREFIX_NOISE:
+            name, changed = " ".join(tokens[1:]), True
+            continue
         for noise in LAW_NAME_PREFIX_NOISE:
             if tokens and tokens[0] == noise and len(tokens) > 1:
                 name = " ".join(tokens[1:])

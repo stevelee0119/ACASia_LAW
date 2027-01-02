@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 import re
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from packages.claim_engine.internal_inconsistency import (
     _CLAUSE_SPLIT_RE,
@@ -32,6 +32,7 @@ from packages.claim_engine.internal_inconsistency import (
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, sentence_bounds
+from packages.document_facts.dates import dated_mentions
 
 ENGINE_NAME = "claim_engine.fact_triples"
 
@@ -235,17 +236,26 @@ def extract_fact_triples(doc: Optional[NormalizedDocument]) -> List[FactTriple]:
                     return
 
         # 절 단위로 분리하여 '작성 -> 발송 -> 도착' 등 다단계 문장을 독립 트리플로 추출
-        clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(sent) if c and c.strip()]
+        # 절마다 그 절에 적힌 날짜를 함께 든다(문장 전체에서 괄호를 따라가야 쉼표로 갈린 괄호도 읽는다).
+        mentions = dated_mentions(sent, pattern=_DATE_RE)
+        clauses: List[Tuple[str, list]] = []
+        cut = 0
+        for boundary in [*_CLAUSE_SPLIT_RE.finditer(sent), None]:
+            end = boundary.start() if boundary else len(sent)
+            if sent[cut:end].strip():
+                clauses.append((sent[cut:end].strip(), [m for m in mentions if cut <= m.start < end and m.iso]))
+            cut = boundary.end() if boundary else end
         if not clauses:
-            clauses = [sent]
+            clauses = [(sent, [m for m in mentions if m.iso])]
 
         prev_target = ""
         prev_subj = "UNSPECIFIED"
         orphan_date: Optional[str] = None
         orphan_amt: Optional[int] = None
 
-        for clause in clauses:
-            stage = next((st for st, pat in _STAGE_PATTERNS if pat.search(clause)), None)
+        for clause, clause_dates in clauses:
+            own_date = next((m.iso for m in clause_dates if not m.bracketed), None)
+            stage, stage_re = next(((st, pat) for st, pat in _STAGE_PATTERNS if pat.search(clause)), (None, None))
             if stage is None:
                 t_cand = _extract_target(clause)
                 if t_cand:
@@ -254,10 +264,9 @@ def extract_fact_triples(doc: Optional[NormalizedDocument]) -> List[FactTriple]:
                 if m_s:
                     prev_subj = m_s.group("subj")
                 # 앞 절에 날짜/금액만 있고 술어가 없으면 다음 절 술어에 임시 보류
-                d_c = _parse_date(clause)
                 a_c = _parse_amount(clause)
-                if d_c:
-                    orphan_date = d_c
+                if own_date:
+                    orphan_date = own_date
                 if a_c:
                     orphan_amt = a_c
                 continue
@@ -276,7 +285,11 @@ def extract_fact_triples(doc: Optional[NormalizedDocument]) -> List[FactTriple]:
             m_ex = _EXHIBIT_RE.search(clause)
             ex_ref = re.sub(r"\s+", "", m_ex.group("ex")) if m_ex else sent_exhibit
 
-            d_iso = _parse_date(clause) or orphan_date
+            # 행위일: 이 절의 괄호 밖 날짜 → 이 단계의 말을 풀이하는 괄호 속 날짜('발송하였고(…)', '발송일(…)')
+            # → 앞 절에서 보류한 날짜. 다른 말을 풀이하는 괄호 속 날짜('지급기한(…)')는 행위일이 아니다.
+            # ('발송일' 꼴은 조사가 이어질 때만 단계 낱말로 읽히므로 조사를 붙여 본다.)
+            glossed = next((m.iso for m in clause_dates if m.bracketed and stage_re.search(m.head + "은")), None)
+            d_iso = own_date or glossed or orphan_date
             amt = _parse_amount(clause) or orphan_amt
             orphan_date = None
             orphan_amt = None
@@ -389,6 +402,7 @@ def verify_fact_triples(
                         "values": [a.date_iso, b.date_iso],
                         "human_review": True,
                     },
+                    rule_id="FACT_TRIPLE.VALUE_CONFLICT",
                     tags=["EVI-INCONS", "FACT_TRIPLE"],
                     evidence=[
                         Evidence.create(
@@ -439,6 +453,7 @@ def verify_fact_triples(
                             "values": [a.amount_krw, b.amount_krw],
                             "human_review": True,
                         },
+                        rule_id="FACT_TRIPLE.AMOUNT_CONFLICT",
                         tags=["EVI-INCONS", "FACT_TRIPLE"],
                         evidence=[
                             Evidence.create(
@@ -503,6 +518,7 @@ def verify_fact_triples(
                         "values": [a.date_iso, b.date_iso],
                         "human_review": True,
                     },
+                    rule_id="FACT_TRIPLE.EXHIBIT_VALUE_CONFLICT",
                     tags=["EVI-INCONS", "FACT_TRIPLE"],
                     evidence=[
                         Evidence.create(
@@ -584,6 +600,7 @@ def verify_fact_triples(
                                     "dates": [e_t.date_iso, l_t.date_iso],
                                     "human_review": True,
                                 },
+                                rule_id="FACT_TRIPLE.STAGE_INVERSION",
                                 tags=["EVI-DATE", "TIMELINE", "FACT_TRIPLE"],
                                 evidence=[
                                     Evidence.create(
@@ -666,6 +683,7 @@ def verify_project_fact_triples(
                         "values": [t1.date_iso, t2.date_iso],
                         "human_review": True,
                     },
+                    rule_id="FACT_TRIPLE.CROSS_DOC_CONFLICT",
                     tags=["EVI-INCONS", "CROSS_DOC", "FACT_TRIPLE"],
                     evidence=[
                         Evidence.create(
@@ -714,6 +732,7 @@ def verify_project_fact_triples(
                             "values": [t1.amount_krw, t2.amount_krw],
                             "human_review": True,
                         },
+                        rule_id="FACT_TRIPLE.CROSS_DOC_AMOUNT_CONFLICT",
                         tags=["EVI-INCONS", "CROSS_DOC", "FACT_TRIPLE"],
                         evidence=[
                             Evidence.create(

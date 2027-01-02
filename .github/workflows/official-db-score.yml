@@ -29,7 +29,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        set: [dev, holdout, sealed_20261008, sealed_20261008b, sealed_20261009, sealed_20261010, sealed_20261025]
+        set: [dev, holdout, sealed_20261008, sealed_20261008b, sealed_20261009, sealed_20261010, sealed_20261025, sealed_20270102]
     env:
       LV_LAW_GO_KR_OC: ${{ secrets.LV_LAW_GO_KR_OC }}
       LV_ALLOW_NETWORK: "1"

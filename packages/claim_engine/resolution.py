@@ -231,6 +231,7 @@ def resolution_findings(result: ResolutionResult, *, asserted_passed: Optional[b
                     f"제외 사유: {reasons}"),
             confidence=0.9,
             document_id=document_id, page=page, engine=ENGINE_NAME,
+            rule_id="FACT.RESOLUTION.NOMINAL_EFFECTIVE_DIFFER",
             evidence=[Evidence.create(description=f"유효표 계산: {result.effective.to_dict()}",
                                       grade=EvidenceGrade.A)],
             tags=["resolution", "vote_count"],
@@ -248,6 +249,7 @@ def resolution_findings(result: ResolutionResult, *, asserted_passed: Optional[b
                         f"{result.rule.basis_citation if result.rule else '미지정'}."),
                 confidence=0.9,
                 document_id=document_id, page=page, engine=ENGINE_NAME,
+                rule_id="FACT.RESOLUTION.QUORUM_NOT_MET",
                 tags=["resolution", "quorum"],
             ))
         elif result.passed is None:
@@ -262,6 +264,7 @@ def resolution_findings(result: ResolutionResult, *, asserted_passed: Optional[b
                            "정관·계약의 정함을 확인해야 한다."),
                 confidence=0.6,
                 document_id=document_id, page=page, engine=ENGINE_NAME,
+                rule_id="FACT.RESOLUTION.QUORUM_UNDETERMINED",
                 tags=["resolution", "quorum", "unverified"],
             ))
     return out
