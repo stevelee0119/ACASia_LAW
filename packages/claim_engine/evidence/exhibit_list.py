@@ -10,6 +10,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from packages.common.schemas import NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, join_separator
 from packages.document_facts.exhibits import parse_exhibits, split_items
+from packages.document_facts.exhibit_zone import (
+    EXHIBIT_LIST_HEADING_RE, HEADING, HEADING_TAIL, ITEM, SUBHEADING, exhibit_line_roles, leading_exhibit,
+)
 
 from .shared import DATE_RE, _EXHIBIT_REF_SENTENCE_RE
 
@@ -167,15 +170,8 @@ def _columns_by_content(cells: List[List[Any]]) -> Dict[str, int]:
 # 목록 줄이 아닌 것: 날짜만 있는 줄, 서명·첨부·당사자 줄, 번호 머리말로 시작하는 새 항목
 _NOT_CONTINUATION_RE = re.compile(r"^\s*(?:(?:19|20)\d{2}\s*\.|첨\s*부|위\s|원\s*고|피\s*고|대\s*리\s*인|귀\s*중|"
                                   r"\d{1,2}\s*[.)]|[가-하]\s*[.)]|[①-⑳]|[■□▶-]|입\s*증\s*방\s*법|증\s*거\s*목\s*록)")
-# 증거 목록 섹션 시작 헤더 (앞의 번호·기호 허용, 제목 뒤 괄호·쌍점 부연 허용, TK-64·TK-66 ReDoS 방지)
-_EXHIBIT_SECTION_HEAD_RE = re.compile(
-    r"^\s*(?:(?:(?:\d{1,2}|[가-하])\s*[.)]|\(\s*(?:\d{1,2}|[가-하])\s*\)|[①-⑳]|\[(?:\s*(?:\d{1,2}|[가-하]))?\s*\]?)\s*){0,3}"
-    r"(?:입\s*증\s*방\s*법|첨\s*부\s*서\s*류|증\s*거\s*목\s*록|소\s*명\s*방\s*법)"
-    r"(?:\s*(?:및|·|,)\s*(?:입\s*증\s*방\s*법|첨\s*부\s*서\s*류|증\s*거\s*목\s*록|소\s*명\s*방\s*법))?"
-    r"(?:\s*\])?"
-    r"(?:\s*\([^\)]*\))*"
-    r"(?:\s*[:：\-–—]\s*.*)?\s*$"
-)
+# 증거 목록 구역의 머리글: 공용 부품의 것 하나를 쓴다(옛 이름은 쓰던 곳을 위해 남긴다)
+_EXHIBIT_SECTION_HEAD_RE = EXHIBIT_LIST_HEADING_RE
 
 
 def _exhibit_lines(doc: NormalizedDocument) -> List[Dict[str, Any]]:
@@ -188,32 +184,43 @@ def _exhibit_lines(doc: NormalizedDocument) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     reading = build_reading_text(doc)
     previous_was_item = False
-    in_exhibit_section = False
+    in_heading_section = False
+    paragraphs = reading.text.split("\n")
+    # 줄의 역할(목록 머리글 / 목록 줄 / 본문 언급 / 소제목)은 공용 부품이 정한다
+    roles = exhibit_line_roles(paragraphs)
 
-    for paragraph_index, paragraph in enumerate(reading.text.split("\n")):
+    for paragraph_index, paragraph in enumerate(paragraphs):
         stripped = paragraph.strip()
         if not stripped:
             continue
 
-        # 입증방법 / 첨부서류 / 증거목록 섹션 진입 감지 (번호 붙은 제목 및 괄호·쌍점 부연 포함, TK-64)
-        if _EXHIBIT_SECTION_HEAD_RE.search(stripped):
-            in_exhibit_section = True
+        role = roles[paragraph_index]
+        if role == HEADING:
+            in_heading_section = True
             previous_was_item = False
             continue
+        if role == HEADING_TAIL:
+            # 문단 끝에 머리글이 붙었다. 이 문단은 본문으로 읽고 다음 문단부터 목록 구역이다
+            in_heading_section = True
+        # 호증으로 시작하는 본문 소제목은 목록 줄이 아니다. 본문 문장(서증을 풀이하는 문장)은 옛 행동대로
+        # 아래에서 가린다 — 목록 없이 문장으로 서증을 늘어놓는 서면이 있어서다.
+        if role == SUBHEADING and not in_heading_section:
+            previous_was_item = False
+            continue
+        # 머리글 아래이거나, 머리글 없이 목록 꼴 줄이 잇따르는 자리면 목록 구역이다
+        in_exhibit_section = in_heading_section or role == ITEM
 
         # 앞머리의 번호/불릿(예: '1. ', '5. ', '- ', '가. ')을 정규화하여 호증 시작 판별
-        bullet_m = re.match(r"^(\d{1,2}\s*[.)]|[-*•·]\s*|[가-하]\s*[.)]|[①-⑳]\s*)", stripped)
-        cand_text = stripped[bullet_m.end():].strip() if bullet_m else stripped
-        cand_refs = parse_exhibits(cand_text[:24]) if cand_text else []
-        is_leading_exhibit = bool(cand_refs and cand_refs[0]["span"][0] == 0)
+        lead = leading_exhibit(stripped)
+        is_leading_exhibit = lead is not None
+        cand_text = lead[1] if lead else stripped
 
         raw_items = split_items(cand_text) if is_leading_exhibit else []
         items = []
         for ref, rest in raw_items:
             rest_s = rest.strip()
             if (
-                not re.match(r"^의\s*\d+", rest_s)
-                and re.match(r"^(?:[이가은는을를에와과도만]|에서|으로|부터|까지|보다)(?:\s|$)", rest_s)
+                re.match(r"^(?:[이가은는을를에와과도만]|에서|으로|부터|까지|보다)(?:\s|$)", rest_s)
                 and (
                     _EXHIBIT_REF_SENTENCE_RE.search(rest_s)
                     or re.search(r"(?:나열되어|기재되어|제출되어|있으며|한다|하였다|였다|된다|되었다)[.,]?\s*$", rest_s)
@@ -254,6 +261,6 @@ def _exhibit_lines(doc: NormalizedDocument) -> List[Dict[str, Any]]:
             tail = rest[found.end():].strip() if found else ""
             rows.append(_row({"id": ref["label"], "name": name, "date": found.group(0) if found else "",
                               "author": tail, "purpose": tail}, ref, table_ref=None, page=None, from_lines=True,
-                             in_section=in_exhibit_section,
+                             in_section=in_exhibit_section, role=role,
                              line_group=(paragraph_index, ref["span"])))
     return rows

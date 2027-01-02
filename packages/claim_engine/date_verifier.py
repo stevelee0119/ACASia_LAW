@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from packages.common.confidence import score as confidence_score
 from packages.common.enums import EvidenceGrade, FindingType, ForensicLevel, Severity, VerificationStatus
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
+from packages.document_facts.exhibit_zone import is_exhibit_list_heading
 
 ENGINE_NAME = "claim_engine.date_verifier"
 
@@ -1959,7 +1960,6 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                                 )
 
     # 5. 동일 주체·동일 대상 결합 기반 사건 일시·기간 선후 역전 검증 (TEMPORAL_EVENT_INVERSION, B/C등급) (R1~R9 전면 반영)
-    EXHIBIT_SECTION_RE = re.compile(r"(?:입증\s*방법|첨부\s*서류|증거\s*목록|서증\s*목록)")
 
     def _emit_temporal_inversion(
         *,
@@ -2044,9 +2044,10 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
             continue
 
         eff_h = _find_effective_heading(text, 0, current_heading)
-        if eff_h and EXHIBIT_SECTION_RE.search(eff_h):
+        # 증거 목록 구역(머리글 아래, 또는 머리글로 시작하는 블록)은 사건 서술이 아니다
+        if eff_h and is_exhibit_list_heading(eff_h):
             continue
-        if EXHIBIT_SECTION_RE.search(text[:60]):
+        if is_exhibit_list_heading(text.split("\n", 1)[0]):
             continue
 
         norm_block = " ".join(text.split())

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text
+from packages.document_facts.exhibit_zone import list_zone_start
 from packages.document_facts.exhibits import parse_exhibits
 
 from .shared import DATE_RE, _PRIOR_SUBMISSION_RE, _finding
@@ -116,12 +117,8 @@ def check_evidence_numbering_mismatches(
                         list_name_by_key[k] = (nm, re.sub(r"\s+", "", nm))
 
     # 본문 텍스트 분리: 입증방법/첨부서류/증거목록 섹션 헤더 이전의 순수 본문만 분리 (목록 내 기재 오인 방지)
-    m_sec = re.search(
-        r"(?:^|\n|[.!?]\s*)\s*(?:(?:(?:\d{1,2}|[가-하])\s*[.)]|\(\s*(?:\d{1,2}|[가-하])\s*\)|[①-⑳]|\[(?:\s*(?:\d{1,2}|[가-하]))?\s*\]?)\s*){0,3}"
-        r"(?:입\s*증\s*방\s*법|첨\s*부\s*서\s*류|증\s*거\s*목\s*록|소\s*명\s*방\s*법)",
-        text,
-    )
-    body_text = text[:m_sec.start()] if m_sec else text
+    zone_start = list_zone_start(text)
+    body_text = text[:zone_start] if zone_start is not None else text
 
     # 3-2. 본문 내 동일 서증명(4자 이상)에 서로 다른 호증 번호가 부여된 경우 (목록 유무와 무관)
     _TITLE_CORE = r"[가-힣A-Za-z0-9]{2,16}(?:계약서|확인서|진술서|영수증|계산서|보고서|내역서|처분서|통지서|결정서|명세서|견적서|판결문|녹취록)"

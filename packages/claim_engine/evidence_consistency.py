@@ -25,6 +25,7 @@ from packages.document_facts.dates import FULL_DATE_RE
 from packages.document_facts.exhibits import exhibit_keys, parse_exhibits, split_items
 
 # 나눈 부품을 다시 들여온다. 이 모듈의 이름으로 쓰던 곳(제품 코드·시험)이 그대로 듣는다.
+from packages.document_facts.exhibit_zone import LOOSE_ITEM, MENTION, mention_name, particle_led, same_exhibit_name
 from .evidence.shared import (  # noqa: F401
     COMPLETION_PREDICATE_RE,
     DATE_RE,
@@ -465,10 +466,18 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
         for r in rows
         if r.get("in_section", not r.get("from_lines", False))
     }
+    # 구역 밖이라도 목록 꼴인 줄(이름씨로 끝나는 호증 줄)이 있는 번호. 그 번호를 서술하는 본문 문장
+    # ('서증명 + 조사 + 서술')은 목록의 줄과 견주지 않는다 — 문장의 나머지는 서증명이 아니다.
+    loose_keys = {(r["party"], r["number"]) for r in rows if r.get("role") == LOOSE_ITEM}
+
+    def is_narrative(r: Dict[str, Any]) -> bool:
+        return r.get("role") == MENTION and bool(mention_name(r.get("name") or ""))
 
     seen: Dict[tuple, List[Dict[str, Any]]] = {}
     for row in rows:
         is_in_section = bool(row.get("in_section", not row.get("from_lines", False)))
+        if is_narrative(row) and (row["party"], row["number"]) in loose_keys:
+            continue
         # 목록 구역이 존재하는 서면에서, 해당 목록 구역에 이미 등록된 번호의 본문 행은 중복 집계에서 제외
         if section_keys and not is_in_section and (row["party"], row["number"]) in section_keys:
             continue
@@ -481,9 +490,8 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
         if not is_in_section:
             name = (row.get("name") or "").strip()
             # 가지번호(예: '의 1', '의 2')는 조사가 아니므로 보존
-            if not re.match(r"^의\s*\d+", name):
-                if re.match(r"^(?:[이가은는을를에와과]|에서|으로|부터|까지|보다)(?:\s|$)", name):
-                    continue
+            if particle_led(name):
+                continue
             # 단순 인용·참조 표기
             if _EXHIBIT_REF_SENTENCE_RE.search(name):
                 continue
@@ -497,6 +505,10 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
         distinct_names = comparison_keys(same)
         distinct_names.discard("")
         if len(distinct_names) < 2 and len(same) >= 2 and all(r.get("name") for r in same):
+            continue
+        # 본문 문장끼리 견줄 때는 문장 전체가 아니라 서증명만 견준다. 같은 서증을 두 번 풀이한 것은 중복이 아니다
+        if all(is_narrative(r) for r in same) \
+                and same_exhibit_name([mention_name(r.get("name") or "") for r in same]):
             continue
         label = f"{party} 제{number}호증" + (f"의 {branch}" if branch else "")
         names = ", ".join(r.get("name") or "(이름 없음)" for r in same)
