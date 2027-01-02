@@ -91,6 +91,7 @@ from packages.legal_engine.internal_citation import (build_clause_index, check_r
 from packages.legal_engine.omission import analyze_omissions, omission_findings
 
 from .checks import FACT_STAGES, FORM_STAGES, CheckContext, run_check_stages
+from .document_run import DocumentRun
 from .environment import preflight
 from .ai_document_detector import create_ai_detector_findings, detect_ai_document, reconcile_model_fact_remarks
 from .ai_residue import residue_findings, scan_residue
@@ -106,6 +107,23 @@ ENGINE_NAME = "verification_engine"
 # 검사 등록부(checks.py)가 이름으로 부르는 함수는 이 모듈의 이름표에서 찾는다. 이 모듈에 들여온 이름이 곧
 # 그 함수다. 쓰이지 않는 import처럼 보이는 위의 검사 함수들을 지우면 등록부가 그 이름을 찾지 못한다.
 CHECK_FUNCTIONS = globals()
+
+# 문서 하나를 검증하는 단계의 순서(VerificationPipeline의 메서드 이름). 순서가 계약이다.
+# 읽기 단계와 검토 단계 사이에는 숨은 지시문 검사·포렌식 검사·격리 판정이 돈다(_run_document에 있다).
+READING_STAGES = ("_stage_parse", "_stage_ocr_quality", "_stage_unreadable")
+REVIEW_STAGES = (
+    "_stage_pii",
+    "_stage_citations",
+    "_stage_semantic",
+    "_stage_claims",
+    "_stage_claim_review",
+    "_stage_argument_validity",
+    "_stage_authorship",
+    "_stage_assertions",
+    "_stage_overclaim",
+    "_stage_form_checks",
+    "_stage_finalize",
+)
 
 # RAG 자동 색인을 차단할 위험 수준 (제7.7장)
 QUARANTINE_SEVERITIES = {Severity.CRITICAL, Severity.HIGH}
@@ -875,6 +893,72 @@ class VerificationPipeline:
         # 0) 정답지(Ground Truth) 파일명 입력 거부
         check_and_reject_ground_truth(document.filename)
 
+        run = DocumentRun(document=document, context=context, pii=pii, emit=emit, base=base, span=span,
+                          manifest=manifest, result=result, source_run_id=source_run_id, run_inputs=run_inputs)
+        # 1) 읽기 단계. 순서는 READING_STAGES에 적혀 있다.
+        for stage_name in READING_STAGES:
+            getattr(self, stage_name)(run)
+        doc = run.doc
+
+        # 2) ADVERSARIAL_SCANNING — 반드시 모든 LLM 호출보다 먼저
+        emit(JobState.ADVERSARIAL_SCANNING, f"{document.filename} 적대적 콘텐츠 검사", base + span * 0.2)
+        with manifest.stage("adversarial_scan", result.findings, unit="블록(숨김 포함)", inputs=len([b for p in doc.pages for b in p.blocks]),
+                            document_id=document.document_id) as stage:
+            adversarial = self.adversarial.scan(doc)
+            result.findings.extend(adversarial.findings)
+            stage.note = ",".join(adversarial.data.get("scanned_layers", []) or []) or None
+        result.engine_data["adversarial"] = adversarial.data
+        self.audit.record(
+            AuditEventType.ADVERSARIAL_SCAN,
+            {"document_id": doc.document_id, "risk": adversarial.data.get("adversarial_risk"),
+             "finding_count": len(adversarial.findings)},
+            project_id=context.project_id,
+            document_id=doc.document_id,
+        )
+
+        # 3) MM-2/MM-3 결정론적 포렌식 + MM-4 참고신호
+        emit(JobState.EXTRACTING, f"{document.filename} 포렌식 검사", base + span * 0.35)
+        forensic_context = ForensicContext(
+            project_case_number=context.case_number,
+            project_court=context.court,
+            project_parties=context.parties,
+            counterparty_document=context.counterparty_document,
+            org_block_reveal=context.org_block_reveal,
+            allow_reveal=self.settings.allow_sealed_reveal,
+            enabled_advisory_signals=context.enabled_advisory_signals,
+            advisory=AdvisoryContext(requested_issues=context.requested_issues or None),
+            source_path=document.path,
+        )
+        with manifest.stage("forensic_scan", result.findings, inputs=len(doc.blocks), unit="블록(숨김 포함)",
+                            document_id=document.document_id):
+            forensic = self.forensic.scan(doc, forensic_context)
+            result.findings.extend(forensic.findings)
+        result.engine_data["forensic"] = {k: v for k, v in forensic.data.items() if k != "llm_safe_summary"}
+        result.engine_data["forensic_llm_safe"] = forensic.data.get("llm_safe_summary", [])
+
+        # 4) 격리 판정 — 의심 문서는 자동 Indexing하지 않는다 (제7.7장)
+        result.quarantined = any(
+            f.severity in QUARANTINE_SEVERITIES
+            and f.meta_message_type == MetaMessageType.MM1_MACHINE_INSTRUCTION
+            for f in result.findings
+        )
+        result.rag_indexable = not result.quarantined
+        if result.quarantined:
+            result.warnings.append(
+                "적대적 콘텐츠가 탐지되어 QUARANTINED 상태이다. Vector Index 자동 등록을 하지 않는다."
+            )
+
+        # 5)~ 검토 단계. 위의 검사(숨은 지시문·포렌식·격리 판정)가 끝난 뒤에만 돈다. 순서는 REVIEW_STAGES에 적혀 있다.
+        for stage_name in REVIEW_STAGES:
+            getattr(self, stage_name)(run)
+        emit(JobState.VERIFYING, f"{document.filename} 문서 분석 완료", base + span)
+        return result
+
+    def _stage_parse(self, run: DocumentRun) -> None:
+        """파일을 읽어 블록으로 만들고, 읽은 쪽 범위를 결과에 적는다."""
+        document, emit, base = run.document, run.emit, run.base
+        span, manifest, result = run.span, run.manifest, run.result
+        from .ground_truth_filter import check_and_reject_ground_truth
         # 1) PARSING
         emit(JobState.PARSING, f"{document.filename} 파싱", base + span * 0.05)
         with manifest.stage("parsing", result.findings, unit="쪽", document_id=document.document_id) as stage:
@@ -915,6 +999,11 @@ class VerificationPipeline:
         result.engine_data["page_coverage"] = doc.structure.get("page_coverage", [])
         result.unverified_items.extend({"kind": "page", "document_id": doc.document_id, **item}
             for item in doc.structure.get("page_coverage", []) if item["status"] in ("UNVERIFIED", "OCR_LOW_QUALITY"))
+        run.doc = doc
+
+    def _stage_ocr_quality(self, run: DocumentRun) -> None:
+        """쪽별 OCR 결과를 실행 기록에 남기고, 품질이 낮은 쪽을 미확인으로 알린다."""
+        document, context, manifest, result, doc = run.document, run.context, run.manifest, run.result, run.doc
         # 쪽별 OCR 품질 미달(추가지시 G2). 읽은 글자로 검사는 하지만 그 쪽에 결함이 없다고 결론 내리지 않는다.
         coverage = doc.structure.get("page_coverage", [])
         low_pages = [item for item in coverage if item["status"] == "OCR_LOW_QUALITY"]
@@ -966,6 +1055,10 @@ class VerificationPipeline:
             project_id=context.project_id,
             document_id=doc.document_id,
         )
+
+    def _stage_unreadable(self, run: DocumentRun) -> None:
+        """본문을 읽지 못한 문서, 지원하지 않는 형식, 파서 이상을 알린다."""
+        document, result, doc = run.document, run.result, run.doc
         # 본문을 한 글자도 읽지 못한 경우. 파싱 자체는 성공했으므로 parse_error가 아니지만,
         # 검증 관점에서는 아무것도 확인하지 못한 것이다. 조용히 넘어가면 모든 위험 축이
         # "문제 없음"으로 보고되어, 검증한 결과 깨끗한 문서와 구별되지 않는다.
@@ -1015,54 +1108,10 @@ class VerificationPipeline:
 
         result.findings.extend(parser_integrity_findings(doc))
 
-        # 2) ADVERSARIAL_SCANNING — 반드시 모든 LLM 호출보다 먼저
-        emit(JobState.ADVERSARIAL_SCANNING, f"{document.filename} 적대적 콘텐츠 검사", base + span * 0.2)
-        with manifest.stage("adversarial_scan", result.findings, unit="블록(숨김 포함)", inputs=len([b for p in doc.pages for b in p.blocks]),
-                            document_id=document.document_id) as stage:
-            adversarial = self.adversarial.scan(doc)
-            result.findings.extend(adversarial.findings)
-            stage.note = ",".join(adversarial.data.get("scanned_layers", []) or []) or None
-        result.engine_data["adversarial"] = adversarial.data
-        self.audit.record(
-            AuditEventType.ADVERSARIAL_SCAN,
-            {"document_id": doc.document_id, "risk": adversarial.data.get("adversarial_risk"),
-             "finding_count": len(adversarial.findings)},
-            project_id=context.project_id,
-            document_id=doc.document_id,
-        )
-
-        # 3) MM-2/MM-3 결정론적 포렌식 + MM-4 참고신호
-        emit(JobState.EXTRACTING, f"{document.filename} 포렌식 검사", base + span * 0.35)
-        forensic_context = ForensicContext(
-            project_case_number=context.case_number,
-            project_court=context.court,
-            project_parties=context.parties,
-            counterparty_document=context.counterparty_document,
-            org_block_reveal=context.org_block_reveal,
-            allow_reveal=self.settings.allow_sealed_reveal,
-            enabled_advisory_signals=context.enabled_advisory_signals,
-            advisory=AdvisoryContext(requested_issues=context.requested_issues or None),
-            source_path=document.path,
-        )
-        with manifest.stage("forensic_scan", result.findings, inputs=len(doc.blocks), unit="블록(숨김 포함)",
-                            document_id=document.document_id):
-            forensic = self.forensic.scan(doc, forensic_context)
-            result.findings.extend(forensic.findings)
-        result.engine_data["forensic"] = {k: v for k, v in forensic.data.items() if k != "llm_safe_summary"}
-        result.engine_data["forensic_llm_safe"] = forensic.data.get("llm_safe_summary", [])
-
-        # 4) 격리 판정 — 의심 문서는 자동 Indexing하지 않는다 (제7.7장)
-        result.quarantined = any(
-            f.severity in QUARANTINE_SEVERITIES
-            and f.meta_message_type == MetaMessageType.MM1_MACHINE_INSTRUCTION
-            for f in result.findings
-        )
-        result.rag_indexable = not result.quarantined
-        if result.quarantined:
-            result.warnings.append(
-                "적대적 콘텐츠가 탐지되어 QUARANTINED 상태이다. Vector Index 자동 등록을 하지 않는다."
-            )
-
+    def _stage_pii(self, run: DocumentRun) -> None:
+        """비식별화와 가림 실패 검사."""
+        document, context, pii, emit, base = run.document, run.context, run.pii, run.emit, run.base
+        span, manifest, result, doc = run.span, run.manifest, run.result, run.doc
         # 5) PII_PROCESSING
         emit(JobState.PII_PROCESSING, f"{document.filename} 비식별화", base + span * 0.5)
         masked = pii.mask_document(doc, policy=context.external_ai_policy)
@@ -1085,6 +1134,10 @@ class VerificationPipeline:
                             document_id=document.document_id, optional=True):
             result.findings.extend(scan_redaction(doc))
 
+    def _stage_citations(self, run: DocumentRun) -> None:
+        """인용 추출, 공식 원문 대조, 관련 근거, 판례 변경, 법령 적용 시점."""
+        document, context, emit, base = run.document, run.context, run.emit, run.base
+        span, manifest, result, doc = run.span, run.manifest, run.result, run.doc
         # 6) VERIFYING — 인용 검증(결정론 우선)
         emit(JobState.VERIFYING, f"{document.filename} 인용 항목 추출", base + span * 0.55)
         with manifest.stage("citation_extraction", [], unit="본문 블록", document_id=document.document_id) as stage:
@@ -1166,6 +1219,12 @@ class VerificationPipeline:
             result.findings.extend(found["findings"])
         if not context.case_date:
             self._promote_inferred_current_statutes(result, citations, found["findings"])
+        run.citations = citations
+
+    def _stage_semantic(self, run: DocumentRun) -> None:
+        """판례 의미·적용 검토(참고 의견)와 출처 조회 기록."""
+        document, context, pii, emit, base = run.document, run.context, run.pii, run.emit, run.base
+        span, manifest, result, doc, citations = run.span, run.manifest, run.result, run.doc, run.citations
         emit(JobState.VERIFYING, f"{document.filename} 판례 의미·적용 검토", base + span * 0.75)
         with manifest.stage("semantic_review", result.findings, inputs=0, unit="검토한 인용", document_id=document.document_id, optional=True) as stage:
             self._semantic_review(result, citations, context, pii, progress=lambda done, total: emit(
@@ -1194,6 +1253,12 @@ class VerificationPipeline:
             for record in result.source_records
         ])
 
+    def _stage_claims(self, run: DocumentRun) -> None:
+        """주장·개체·사건 추출, 첨부 대조, 사실 검사(등록부)."""
+        document, context, emit = run.document, run.context, run.emit
+        base, span, source_run_id = run.base, run.span, run.source_run_id
+        run_inputs, manifest, result = run.run_inputs, run.manifest, run.result
+        doc, citations = run.doc, run.citations
         # 7) Claim / Entity / Event / 계산 검증
         emit(JobState.VERIFYING, f"{document.filename} 주장·사건·금액 분석", base + span * 0.81)
         with manifest.stage("claim_entity_event_extraction", [], unit="본문 블록", document_id=document.document_id) as stage:
@@ -1222,7 +1287,13 @@ class VerificationPipeline:
         check_context = CheckContext(doc=doc, document_id=document.document_id, findings=result.findings,
                                      events=events, attachments=attachments, calculation=self.calculation)
         run_check_stages(FACT_STAGES, check_context, manifest, result.warnings, CHECK_FUNCTIONS)
+        run.claims = claims
+        run.check_context = check_context
 
+    def _stage_claim_review(self, run: DocumentRun) -> None:
+        """모델 입력 가림 준비와 법리 주장 검토."""
+        document, context, pii, manifest = run.document, run.context, run.pii, run.manifest
+        result, doc, citations, claims = run.result, run.doc, run.citations, run.claims
         # 외부 모델에 보내는 본문은 의미·적용 검토와 같은 기준으로 가린다. 문서 속 지시문 구간은 정책과 무관하게
         # 모델 입력에서 뺀다(v6 P3: 격리 문서도 지시문을 뺀 나머지 본문은 검토한다).
         _, instruction_texts = injection_parts(result.findings, doc)
@@ -1248,7 +1319,15 @@ class VerificationPipeline:
             except Exception as exc:  # pragma: no cover - 방어
                 stage.error = type(exc).__name__
                 result.warnings.append(f"법리 주장 검토 경고: {exc}")
+        run.instruction_texts = instruction_texts
+        run.mask_for_models = mask_for_models
 
+    def _stage_argument_validity(self, run: DocumentRun) -> None:
+        """허위·미확인 판례에 기댄 주장의 타당성 검토."""
+        document, context, emit = run.document, run.context, run.emit
+        base, span, manifest = run.base, run.span, run.manifest
+        result, doc, citations = run.result, run.doc, run.citations
+        claims, mask_for_models = run.claims, run.mask_for_models
         # 8) 허위 판례 인용 기반 법률적 주장 타당성 검토 및 AI 임의 생성 대조표 생성
         emit(JobState.VERIFYING, f"{document.filename} 법률 주장 타당성 검토", base + span * 0.85)
         with manifest.stage("argument_validity", result.findings, inputs=len(citations), unit="인용", document_id=document.document_id) as stage:
@@ -1281,6 +1360,11 @@ class VerificationPipeline:
               stage.error = type(e).__name__
               result.warnings.append(f"법률 주장 타당성 검토 경고: {e}")
 
+    def _stage_authorship(self, run: DocumentRun) -> None:
+        """작성 이력, AI 잔재, AI 작성 정황 판별."""
+        document, context, emit, base, span = run.document, run.context, run.emit, run.base, run.span
+        manifest, result, doc = run.manifest, run.result, run.doc
+        instruction_texts, mask_for_models = run.instruction_texts, run.mask_for_models
         # 9) 작성자 분석 및 AI 문서 전체 생성 여부 심층 판별
         emit(JobState.VERIFYING, f"{document.filename} 작성 이력 분석", base + span * 0.9)
         assessment = None
@@ -1332,6 +1416,10 @@ class VerificationPipeline:
               stage.error = type(e).__name__
               result.warnings.append(f"AI 문서 생성 판별 경고: {e}")
 
+    def _stage_assertions(self, run: DocumentRun) -> None:
+        """초안 흔적, 불확실성 미고지, 누락 후보."""
+        document, emit, base, span = run.document, run.emit, run.base, run.span
+        manifest, result, doc, citations = run.manifest, run.result, run.doc, run.citations
         # 10) 명세 v1.0 제1.2장: 초안 흔적, 불확실성 미고지, 과잉 일반화, 출처 위계
         #     확신 표현 자체는 결함이 아니다. 원문을 확보하지 못한 채 그렇게 쓴 것이
         #     결함이므로, 미검증 인용 목록을 함께 넘긴다.
@@ -1361,6 +1449,10 @@ class VerificationPipeline:
               stage.error = type(e).__name__
               result.warnings.append(f"표현·초안흔적 검사 경고: {e}")
 
+    def _stage_overclaim(self, run: DocumentRun) -> None:
+        """과장·단정 표현의 모델 합의 판정(설정으로 켠다)."""
+        document, context, emit, base, span = run.document, run.context, run.emit, run.base, run.span
+        manifest, result, doc, mask_for_models = run.manifest, run.result, run.doc, run.mask_for_models
         # 과장·단정 표현: 모델 둘 이상이 같은 문장을 짚을 때만 확인 대상으로 낸다(TK-281). 기본은 꺼져 있다.
         overclaim_mode = str(getattr(self.settings, "overclaim_review_mode", "off") or "off").strip().lower()
         if overclaim_mode in ("on", "shadow"):
@@ -1388,6 +1480,10 @@ class VerificationPipeline:
                     stage.error = type(exc).__name__
                     result.warnings.append(f"과장·단정 표현 검토 경고: {type(exc).__name__}")
 
+    def _stage_form_checks(self, run: DocumentRun) -> None:
+        """표기 형식 검사(등록부)와 모델의 사실 모순 지적 맞추기."""
+        document, context, manifest = run.document, run.context, run.manifest
+        result, doc, check_context = run.result, run.doc, run.check_context
         for finding in result.findings:
             finding.document_id = finding.document_id or doc.document_id
         # 인용마다 최종 판정 하나, 모든 finding에 필수 필드(v2 Phase 1)
@@ -1411,6 +1507,10 @@ class VerificationPipeline:
                               f"사람 확인 {counts.get('unconfirmed', 0)}건")
             else:
                 stage.skip_reason = "AI 모델의 사실 모순 지적이 없음"
+
+    def _stage_finalize(self, run: DocumentRun) -> None:
+        """근거 그래프, 판정 뒤처리, 평가 차원, 검토 항목."""
+        document, context, result, doc = run.document, run.context, run.result, run.doc
         statuses = {v.get("citation_id"): v.get("status") for v in result.engine_data.get("legal_verdicts", [])}
         graph_mode = str(getattr(get_settings(), "evidence_graph_mode", "shadow") or "shadow").strip().lower()
         active_graph = None
@@ -1448,8 +1548,6 @@ class VerificationPipeline:
         # F2: 통합 검토 항목(review_items) 생성 (단일 판정 및 Finding 누락 0 보장)
         from .review_items import build_document_review_items
         result.review_items = build_document_review_items(result, doc, context)
-        emit(JobState.VERIFYING, f"{document.filename} 문서 분석 완료", base + span)
-        return result
 
     @staticmethod
     def _promote_inferred_current_statutes(result, citations, temporal_findings) -> None:
