@@ -97,7 +97,7 @@ from .ai_document_detector import create_ai_detector_findings, detect_ai_documen
 from .ai_residue import residue_findings, scan_residue
 from .finalize import finalize_document_findings
 from packages.document_engine.reading_text import SPACE_MAP, build_reading_text
-from packages.verification_engine.sanitized_input import injection_parts, strip_injections
+from packages.document_engine.sanitized_input import injection_parts, strip_injections
 from .authorship import analyze_authorship, authorship_findings
 from .manifest import RunManifest, source_fingerprint
 from .scoring import aggregate_scores
@@ -585,7 +585,7 @@ class VerificationPipeline:
                 )
 
         if self.settings.rag_drive_folder_id:
-            from .sanitized_input import sanitized_reading_text
+            from packages.document_engine.sanitized_input import sanitized_reading_text
             # Build priorities only after extraction and injection scanning, across every input document.
             # 문서마다 따로 넘긴다: 한 문서에 관련된 파일이 다른 문서들과 합친 질의에 묻히지 않게 한다.
             issues = "\n".join(context.requested_issues)

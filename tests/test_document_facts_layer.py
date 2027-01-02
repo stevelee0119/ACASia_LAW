@@ -58,3 +58,15 @@ def test_old_names_of_moved_parts_are_the_same_objects():
     assert chronology.is_heading is sections.is_heading and chronology.paragraph_spans is sections.paragraph_spans
     assert classification.document_kind is kinds.document_kind
     assert evidence_consistency.DATE_RE is dates.FULL_DATE_RE
+
+
+def test_document_engine_does_not_call_the_verification_engine():
+    """지시문 구간을 빼는 부품은 문서 읽기 층의 것이다. 문서 읽기 층이 검증 파이프라인을 부르지 않는다."""
+    offenders = sorted(path for path, names in package_imports("document_engine").items() if "verification_engine" in names)
+    assert offenders == []
+
+
+def test_old_name_of_the_sanitized_input_module_is_the_moved_module():
+    import packages.verification_engine.sanitized_input as old
+    from packages.document_engine import sanitized_input
+    assert old is sanitized_input

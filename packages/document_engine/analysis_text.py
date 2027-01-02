@@ -10,7 +10,7 @@ CONTRACT_VERSION = "analysis-text-v1"
 
 
 def analysis_text(doc, findings=(), *, limit=None):
-    from packages.verification_engine.sanitized_input import injection_parts, strip_injections
+    from packages.document_engine.sanitized_input import injection_parts, strip_injections
 
     excluded_ids, instructions = injection_parts(findings, doc)
     table_refs = {b.attributes.get("table_ref") for b in doc.blocks if b.block_type == "table"}
