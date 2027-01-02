@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from packages.common.schemas import NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, join_separator
 from packages.document_facts.exhibits import parse_exhibits, split_items
+from packages.document_facts.dates import delivery_role
 from packages.document_facts.exhibit_zone import (
     EXHIBIT_LIST_HEADING_RE, HEADING, HEADING_TAIL, ITEM, SUBHEADING, exhibit_line_roles, leading_exhibit,
 )
@@ -260,6 +261,7 @@ def _exhibit_lines(doc: NormalizedDocument) -> List[Dict[str, Any]]:
             name = rest[:found.start()].strip() if found else rest
             tail = rest[found.end():].strip() if found else ""
             rows.append(_row({"id": ref["label"], "name": name, "date": found.group(0) if found else "",
+                              "date_role": delivery_role(rest, found.end()) if found else "",
                               "author": tail, "purpose": tail}, ref, table_ref=None, page=None, from_lines=True,
                              in_section=in_exhibit_section, role=role,
                              line_group=(paragraph_index, ref["span"])))

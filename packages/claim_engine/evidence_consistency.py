@@ -308,7 +308,8 @@ def check_exhibits(doc: NormalizedDocument) -> List[Finding]:
         described = f"{row.get('name', '')} {row.get('purpose', '')}"
         # 사건을 기록·증명하는 서증(분석·보고·진술·확인·의료·조서 등)은 그 사건보다 먼저 작성될 수 없다(G5).
         # 사건일은 입증취지·서증명의 날짜, 없으면 본문의 사고·사건 날짜를 쓴다.
-        if EVENT_RECORD_KINDS.search(row.get("name", "")):
+        # 날짜 뒤에 전달 낱말이 붙은 줄('… 발송, … 수령')의 날짜는 보내거나 받은 날이지 작성일이 아니다.
+        if EVENT_RECORD_KINDS.search(row.get("name", "")) and not row.get("date_role"):
             later = [d for d in _all_dates(described) if d > parsed]
             if not later and EVENT_WORDS.search(described):
                 later = [d for d in incident_dates(doc) if d > parsed]
