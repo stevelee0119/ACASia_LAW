@@ -3,7 +3,8 @@ name: 완전 온라인 채점
 # 공식 법령·판례 DB와 AI 모델 3종을 모두 켠 채점(TK-282). 유료 모델을 부르므로 자동으로 돌지 않는다.
 # 실행: Actions → "완전 온라인 채점" → Run workflow, 또는 커밋 메시지에 [online-score] (제품 코드를 다른 커밋 것으로
 # 바꿔 재려면 [online-score <커밋>]). PR 필수 검사가 아니다. 모델 응답은 실행마다 달라 추이 지표로만 쓴다.
-# 덧붙일 수 있는 표시: [only dev,holdout] 그 세트만, [with overclaim] 과장·단정 모델 판정(TK-281)을 켬.
+# 덧붙일 수 있는 표시: [only dev,holdout] 그 세트만, [without overclaim] 과장·단정 모델 판정(TK-281)을 끔.
+# 과장·단정 모델 판정은 운영과 같게 켠 채로 잰다(2027-01-02 사용자 지시). 끈 값은 같은 실행에서 그 지적만 빼고 다시 채점해 함께 낸다.
 on:
   workflow_dispatch:
     inputs:
@@ -18,8 +19,8 @@ on:
       overclaim:
         description: "과장·단정 모델 판정"
         type: choice
-        options: ["off", "on", "shadow"]
-        default: "off"
+        options: ["on", "off", "shadow"]
+        default: "on"
       probe:
         description: "공식 DB 연결 진단만 실행(모델 호출·비용 없음)"
         type: choice
@@ -83,8 +84,8 @@ jobs:
             echo "SKIP=1" >> "$GITHUB_ENV"
             echo "$SET_NAME: 이번 실행의 대상이 아님" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          mode="$INPUT_OVERCLAIM"
-          if printf '%s' "$HEAD_MESSAGE" | grep -q '\[with overclaim\]'; then mode="on"; fi
+          mode="${INPUT_OVERCLAIM:-on}"
+          if printf '%s' "$HEAD_MESSAGE" | grep -q '\[without overclaim\]'; then mode="off"; fi
           case "$mode" in on|shadow) echo "LV_OVERCLAIM_REVIEW_MODE=$mode" >> "$GITHUB_ENV" ;; esac
       - uses: actions/checkout@v7
         if: env.SKIP != '1'
