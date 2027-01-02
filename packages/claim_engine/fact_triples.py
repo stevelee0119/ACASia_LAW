@@ -287,8 +287,8 @@ def extract_fact_triples(doc: Optional[NormalizedDocument]) -> List[FactTriple]:
 
             # 행위일: 이 절의 괄호 밖 날짜 → 이 단계의 말을 풀이하는 괄호 속 날짜('발송하였고(…)', '발송일(…)')
             # → 앞 절에서 보류한 날짜. 다른 말을 풀이하는 괄호 속 날짜('지급기한(…)')는 행위일이 아니다.
-            glossed = next((m.iso for m in clause_dates if m.bracketed
-                            and (stage_re.search(m.head) or stage_re.search(m.head + "은"))), None)
+            # ('발송일' 꼴은 조사가 이어질 때만 단계 낱말로 읽히므로 조사를 붙여 본다.)
+            glossed = next((m.iso for m in clause_dates if m.bracketed and stage_re.search(m.head + "은")), None)
             d_iso = own_date or glossed or orphan_date
             amt = _parse_amount(clause) or orphan_amt
             orphan_date = None

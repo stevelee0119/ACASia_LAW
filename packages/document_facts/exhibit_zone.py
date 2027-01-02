@@ -62,7 +62,7 @@ _SENTENCE_END_RE = re.compile(
 # 호증 이름 바로 뒤에 조사가 붙어 문장 성분이 된 꼴(가지번호 '의 1'은 조사가 아니다)
 _PARTICLE_LEAD_RE = re.compile(r"^(?:[이가은는을를에와과도만]|에서|에는|에도|으로|부터|까지|보다)(?:\s|$)")
 # 이름 끝에 붙어 그 뒤의 날짜가 다른 절의 것임을 알리는 조사
-_NAME_PARTICLE_END_RE = re.compile(r"(?:에는|에도|에서는|에서|에|은|는|을|를)$")
+_NAME_PARTICLE_ENDS = ("에는", "에도", "에서는", "에서", "에", "은", "는", "을", "를")
 # 목록 줄로 보기에는 긴 줄(이름·작성일·작성자·입증취지까지 적은 줄도 이 안에 든다)
 _ITEM_MAX = 160
 # 머리글 없이 목록 구역으로 볼 잇따른 목록 꼴 줄의 수
@@ -122,7 +122,7 @@ def _name_then_date(rest: str) -> bool:
     if not name or len(name) > 30 or particle_led(name):
         return False
     # 이름 마디 어디에도 조사가 붙지 않아야 한다('거래명세서를 보면 2026. 3. 2.'는 서술 문장이다)
-    return not any(_NAME_PARTICLE_END_RE.search(word) for word in name.split())
+    return not any(word.endswith(_NAME_PARTICLE_ENDS) for word in name.split())
 
 
 def _list_shaped(line: str) -> bool:
