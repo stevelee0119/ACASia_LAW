@@ -378,6 +378,13 @@ def main() -> int:
     if args.out:
         args.out.write_text(json.dumps(card, ensure_ascii=False, indent=1), encoding="utf-8")
     print(render(card))
+    try:  # 어느 규칙의 오탐인지 — 규칙 이름과 수만(정답·글은 적지 않는다)
+        from scripts.rule_scorecard import false_positive_line
+
+        if card.get("status", "MEASURED") == "MEASURED":
+            print(false_positive_line(result, testset))
+    except Exception as exc:
+        print(f"  - 확인 오탐을 낸 규칙: 집계 실패({type(exc).__name__})")
     return 0
 
 

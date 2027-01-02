@@ -93,6 +93,14 @@ def classify(result: Dict[str, Any], testset: Path) -> Dict[str, Dict[str, int]]
     return {rule: dict(row) for rule, row in out.items()}
 
 
+def false_positive_line(result: Dict[str, Any], testset: Path) -> str:
+    """확인 오탐을 낸 규칙과 건수 한 줄(채점 도구의 요약에 붙인다). 규칙 이름과 수만 적는다."""
+    rows = {rule: row["확인 오탐"] for rule, row in classify(result, testset).items() if row["확인 오탐"]}
+    if not rows:
+        return "  - 확인 오탐을 낸 규칙: 없음"
+    return "  - 확인 오탐을 낸 규칙: " + ", ".join(f"{rule} {count}" for rule, count in sorted(rows.items()))
+
+
 def without(result: Dict[str, Any], rule: str) -> Dict[str, Any]:
     trimmed = copy.copy(result)
     trimmed["documents"] = [dict(d, findings=[f for f in d.get("findings") or [] if rule_of(f) != rule])
