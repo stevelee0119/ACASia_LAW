@@ -18,6 +18,7 @@ import time
 
 from filelock import FileLock, Timeout
 
+from packages.common.upload_scan import scan_upload
 from packages.common.config import REPO_ROOT
 from .drive import DriveClient, EXPORTS, FOLDER, ReferenceError, access_problem, revision, valid_id
 from .extract import EXTRACTOR_VERSION
@@ -355,8 +356,6 @@ def build_isolated_extract_env(
 
 
 def isolated_extract(data, filename, mime, *, directory, timeout, continuation=None, ocr_fallback_config: dict | None = None):
-    from apps.api.security import scan_upload
-
     # MIME and signature take precedence over cosmetic names such as "x.pdf copy".
     if data.lstrip().startswith(b"%PDF"):
         filename, mime = "reference.pdf", "application/pdf"
