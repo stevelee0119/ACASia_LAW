@@ -80,6 +80,7 @@ class PrivilegeGate:
                     confidence_features=features,
                     document_id=findings[0].document_id if findings else None,
                     engine="forensic_engine.privilege",
+                    rule_id="FORENSIC.PRIVILEGE",
                     meta_message_type=MetaMessageType.MM2_RESIDUAL,
                     forensic_level=ForensicLevel.NOTABLE,
                     tags=["MM-2", "PRIVILEGE_EXPOSURE_RISK"],

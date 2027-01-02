@@ -89,7 +89,8 @@ def calendar_date_findings(doc: NormalizedDocument, existing: Iterable[Finding] 
                 detail=f"문서가 적은 '{written}'은 달력에 없는 날짜다. 오기인지 원본을 확인해야 한다." + note,
                 confidence={EvidenceGrade.A: 0.95, EvidenceGrade.B: 0.75}.get(grade, 0.5), confidence_features=features,
                 document_id=doc.document_id, page=blocks[0].page if blocks else None,
-                block_id=blocks[0].block_id if blocks else None, engine=ENGINE_NAME, tags=["DATE", "CALENDAR"],
+                block_id=blocks[0].block_id if blocks else None, engine=ENGINE_NAME, rule_id="DATE.NOT_ON_CALENDAR",
+                tags=["DATE", "CALENDAR"],
                 evidence=[Evidence.create(description="날짜 기재", grade=grade, document_id=doc.document_id,
                                           page=blocks[0].page if blocks else None, excerpt=context[:200])]))
     return out

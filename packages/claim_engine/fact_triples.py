@@ -389,6 +389,7 @@ def verify_fact_triples(
                         "values": [a.date_iso, b.date_iso],
                         "human_review": True,
                     },
+                    rule_id="FACT_TRIPLE.VALUE_CONFLICT",
                     tags=["EVI-INCONS", "FACT_TRIPLE"],
                     evidence=[
                         Evidence.create(
@@ -439,6 +440,7 @@ def verify_fact_triples(
                             "values": [a.amount_krw, b.amount_krw],
                             "human_review": True,
                         },
+                        rule_id="FACT_TRIPLE.AMOUNT_CONFLICT",
                         tags=["EVI-INCONS", "FACT_TRIPLE"],
                         evidence=[
                             Evidence.create(
@@ -503,6 +505,7 @@ def verify_fact_triples(
                         "values": [a.date_iso, b.date_iso],
                         "human_review": True,
                     },
+                    rule_id="FACT_TRIPLE.EXHIBIT_VALUE_CONFLICT",
                     tags=["EVI-INCONS", "FACT_TRIPLE"],
                     evidence=[
                         Evidence.create(
@@ -584,6 +587,7 @@ def verify_fact_triples(
                                     "dates": [e_t.date_iso, l_t.date_iso],
                                     "human_review": True,
                                 },
+                                rule_id="FACT_TRIPLE.STAGE_INVERSION",
                                 tags=["EVI-DATE", "TIMELINE", "FACT_TRIPLE"],
                                 evidence=[
                                     Evidence.create(
@@ -666,6 +670,7 @@ def verify_project_fact_triples(
                         "values": [t1.date_iso, t2.date_iso],
                         "human_review": True,
                     },
+                    rule_id="FACT_TRIPLE.CROSS_DOC_CONFLICT",
                     tags=["EVI-INCONS", "CROSS_DOC", "FACT_TRIPLE"],
                     evidence=[
                         Evidence.create(
@@ -714,6 +719,7 @@ def verify_project_fact_triples(
                             "values": [t1.amount_krw, t2.amount_krw],
                             "human_review": True,
                         },
+                        rule_id="FACT_TRIPLE.CROSS_DOC_AMOUNT_CONFLICT",
                         tags=["EVI-INCONS", "CROSS_DOC", "FACT_TRIPLE"],
                         evidence=[
                             Evidence.create(

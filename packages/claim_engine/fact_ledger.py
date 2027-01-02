@@ -218,6 +218,7 @@ class FactLedger:
                 page=fact.page,
                 block_id=fact.block_id,
                 engine=ENGINE_NAME,
+                rule_id="FACT.LEDGER.UNSOURCED",
                 tags=["fact_ledger", "unsupported"],
             ))
 
@@ -241,6 +242,7 @@ class FactLedger:
                     grade=EvidenceGrade.B,
                 )],
                 engine=ENGINE_NAME,
+                rule_id="FACT.LEDGER.CONFLICT_IGNORED",
                 tags=["conflict_set", conflict.conflict_id],
             ))
         return out

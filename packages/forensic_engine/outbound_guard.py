@@ -90,6 +90,7 @@ def inspect_outbound(doc: NormalizedDocument, findings: List[Finding]) -> Outbou
                 confidence_features=features,
                 document_id=doc.document_id,
                 engine="forensic_engine.outbound",
+                rule_id="FORENSIC.OUTBOUND",
                 forensic_level=ForensicLevel.SUSPICIOUS,
                 tags=["OUTBOUND"],
             )

@@ -130,7 +130,8 @@ def _finding(doc: NormalizedDocument, formula: Formula, stated: Decimal, compute
         detail=(f"{parts} = {computed:,}원이나 표에는 {stated:,}원으로 적혀 있다. 근거 관계: {formula.basis}. "
                 "표의 모든 금액 열이 이 산식의 항으로 설명될 때만 적용한 결정론적 검산이다."),
         confidence=confidence_score(features), confidence_features=features, document_id=doc.document_id,
-        page=table.get("page"), engine=ENGINE_NAME, tags=["CALCULATION", "FORMULA_GRAPH"],
+        page=table.get("page"), engine=ENGINE_NAME, rule_id=f"CALC.FORMULA_GRAPH.{formula.name}",
+        tags=["CALCULATION", "FORMULA_GRAPH"],
         evidence=[Evidence.create(description="산식이 성립하지 않는 표의 행·열", grade=EvidenceGrade.A,
                                   document_id=doc.document_id, page=table.get("page"), excerpt=excerpt[:300])])
 

@@ -326,7 +326,7 @@ def _finding(doc: NormalizedDocument, rule: Dict[str, Any], claim: str, sources:
             explanation += dynamic_calc
 
     return Finding.create(
-        type=kind, status=VerificationStatus(status_value),
+        type=kind, status=VerificationStatus(status_value), rule_id=rule["rule_id"],
         severity=Severity.HIGH if grade in ("A", "B") and not rule.get("human_review") else Severity.MEDIUM,
         evidence_grade=GRADES.get(grade, EvidenceGrade.C),
         title=f"법리 검토: {verdict} — '{claim[:70]}'" + (" (사람 판단 필요)" if rule.get("human_review") else ""),

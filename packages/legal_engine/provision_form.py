@@ -34,7 +34,7 @@ def provision_form_findings(doc: NormalizedDocument) -> List[Finding]:
                     "form_code": violation["code"], "certainty": violation["certainty"], "basis": BASIS,
                     "human_review": not impossible}
         out.append(Finding.create(
-            type=FindingType.LAW_CITATION_ERROR,
+            type=FindingType.LAW_CITATION_ERROR, rule_id=violation["rule_id"],
             status=VerificationStatus.CONTRADICTED if impossible else VerificationStatus.SUSPICIOUS,
             severity=Severity.HIGH if impossible else Severity.MEDIUM, evidence_grade=grade,
             title=(f"조문 표기 형식 오류: {violation['raw']}" if impossible

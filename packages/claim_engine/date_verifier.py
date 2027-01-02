@@ -1638,6 +1638,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                             block_id=block.block_id,
                             page=block.page,
                             engine=ENGINE_NAME,
+                            rule_id="DATE.WEEKDAY_MISMATCH",
                             tags=["TIMELINE", "DATE-WEEKDAY", "CALENDAR"],
                             evidence=[
                                 Evidence.create(
@@ -1698,6 +1699,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                             block_id=block.block_id,
                             page=block.page,
                             engine=ENGINE_NAME,
+                            rule_id="DATE.INVALID",
                             tags=["TIMELINE", "DATE-INVALID", "CALENDAR"],
                             evidence=[
                                 Evidence.create(
@@ -1754,6 +1756,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                             block_id=block.block_id,
                             page=block.page,
                             engine=ENGINE_NAME,
+                            rule_id="DATE.INVALID_FEB29",
                             tags=["TIMELINE", "DATE-INVALID", "CALENDAR"],
                             evidence=[
                                 Evidence.create(
@@ -1794,6 +1797,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                         confidence_features={"deterministic_rule": True, "rule_id": "claim_engine.date_verifier:DAYS_RANGE_MISMATCH",
                                              "from_date": str(fd), "to_date": str(td), "stated_days": stated, "inclusive_days": inclusive},
                         document_id=doc.document_id, block_id=block.block_id, page=block.page, engine=ENGINE_NAME,
+                        rule_id="DATE.DAYS_RANGE_MISMATCH",
                         tags=["TIMELINE", "DAYS", "CALCULATION"],
                         evidence=[Evidence.create(description="기간 일수 기재", grade=EvidenceGrade.A, document_id=doc.document_id,
                                                   block_id=block.block_id, page=block.page, excerpt=m.group(0), supports=True)],
@@ -1854,6 +1858,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                             block_id=block.block_id,
                             page=block.page,
                             engine=ENGINE_NAME,
+                            rule_id="DATE.DAYS_ELAPSED_MISMATCH",
                             tags=["TIMELINE", "DAYS", "CALCULATION"],
                             evidence=[
                                 Evidence.create(
@@ -1937,6 +1942,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                                         block_id=window_blocks[0].block_id,
                                         page=window_blocks[0].page,
                                         engine=ENGINE_NAME,
+                                        rule_id="DATE.INVERSION_EVENT_AFTER_SEND",
                                         tags=["TIMELINE", "DATE-INVERSION", "TEMPORAL"],
                                         evidence=[
                                             Evidence.create(
@@ -2013,6 +2019,7 @@ def verify_dates_in_document(doc: NormalizedDocument) -> List[Finding]:
                 block_id=block_obj.block_id,
                 page=block_obj.page,
                 engine=ENGINE_NAME,
+                rule_id=f"DATE.ORDER.{rule_sub_id}",
                 tags=["TIMELINE", "DATE-INVERSION", "TEMPORAL"],
                 evidence=[
                     Evidence.create(

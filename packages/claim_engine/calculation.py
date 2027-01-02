@@ -948,7 +948,8 @@ class CalculationEngine:
                 detail=("비율 열을 금액 열로 다시 계산했다(세부 합산 " + f"{computed:,}원). " + "; ".join((wrong + derived)[:6])
                         + (f". 비율은 기재 합계 {stated:,}원 기준으로 맞으므로 원인은 합계 칸이다." if derived and not wrong else "")),
                 confidence=confidence_score(features), confidence_features=features, document_id=doc.document_id,
-                page=table.get("page"), engine=ENGINE_NAME, tags=["CALCULATION", "PERCENT"],
+                page=table.get("page"), engine=ENGINE_NAME, rule_id="CALC.PERCENT_MISMATCH",
+                tags=["CALCULATION", "PERCENT"],
                 evidence=evidences))
         return out
 
@@ -1044,6 +1045,7 @@ class CalculationEngine:
                     block_id=block.block_id,
                     page=block.page,
                     engine=ENGINE_NAME,
+                    rule_id="CALC.SENTENCE_PERCENT_MISMATCH",
                     tags=["CALCULATION", "PERCENT"],
                     evidence=[
                         Evidence.create(
@@ -1101,7 +1103,8 @@ class CalculationEngine:
                             excerpt = "\n".join(
                                 [label for _, label in run] + [f"{TOTAL_LABEL_RE.search(line_s).group(0)} {amounts[-1].raw}"]
                             )
-                            findings.append(self._mismatch_finding(doc, check, block.block_id, block.page, excerpt))
+                            findings.append(self._mismatch_finding(doc, check, block.block_id, block.page, excerpt,
+                                                                   rule_id="CALC.SUM.LINE_ITEMS"))
                         run = []
                         continue
 
@@ -1173,7 +1176,8 @@ class CalculationEngine:
                             stated = after[0]
                             check = check_sum(before, stated)
                             if not check.matches:
-                                out.append(self._mismatch_finding(doc, check, block.block_id, block.page, section))
+                                out.append(self._mismatch_finding(doc, check, block.block_id, block.page, section,
+                                                                  rule_id="CALC.SUM.BLOCK_SECTION"))
             offset += sec_len + 2
         return out
 
@@ -1274,7 +1278,8 @@ class CalculationEngine:
                                     )
                                     findings.append(self._mismatch_finding(
                                         doc, chk_net, None, table.get("page"),
-                                        "\n".join(" | ".join(r) for r in cells), label=f"{col_header_name} {row_label}"
+                                        "\n".join(" | ".join(r) for r in cells), label=f"{col_header_name} {row_label}",
+                                        rule_id="CALC.NET_PAY_MISMATCH"
                                     ))
                             # Net pay is a subtraction, not a sum of the preceding subtotals.
                             grand_checked = grand_checked or row is grand
@@ -1291,7 +1296,7 @@ class CalculationEngine:
                                 excerpt = "\n".join(" | ".join(r) for r in cells)
                                 label = "합계" if row is grand else f"{col_header_name} {row_label}"
                                 findings.append(self._mismatch_finding(doc, check, None, table.get("page"), excerpt,
-                                                                       label=label))
+                                                                       label=label, rule_id="CALC.SUM.CELL_TABLE"))
                             grand_checked = grand_checked or row is grand
                         if row is not grand:
                             top.append(final)  # 소계는 위 단계에서 한 항목이 된다
@@ -1351,7 +1356,8 @@ class CalculationEngine:
                 continue
             check = check_sum(items, total_amounts[-1])
             if not check.matches:
-                findings.append(self._mismatch_finding(doc, check, block.block_id, block.page, block.text))
+                findings.append(self._mismatch_finding(doc, check, block.block_id, block.page, block.text,
+                                                       rule_id="CALC.SUM.TABLE_TEXT"))
         return findings
 
     @staticmethod
@@ -1376,13 +1382,13 @@ class CalculationEngine:
                    else f"산식의 계산 결과가 기재 수치와 다르다 (차이 {difference:,})"),
             detail=f"{check.detail}. Python 계산엔진으로 검산한 결정론적 결과이다.",
             confidence=confidence_score(features), confidence_features=features, document_id=doc.document_id,
-            block_id=block_id, page=page, engine=ENGINE_NAME, tags=["CALCULATION"],
+            block_id=block_id, page=page, engine=ENGINE_NAME, rule_id="CALC.FORMULA", tags=["CALCULATION"],
             evidence=[Evidence.create(description="산식이 적힌 행", grade=EvidenceGrade.A, document_id=doc.document_id,
                                       block_id=block_id, page=page, excerpt=excerpt[:300])])
 
     @staticmethod
     def _mismatch_finding(doc: NormalizedDocument, check: CalculationCheck, block_id, page, excerpt: str,
-                          label: str = "합계") -> Finding:
+                          label: str = "합계", *, rule_id: str) -> Finding:
         difference = check.stated - check.computed
         rows_used = list(getattr(check, "rows", []) or [f"{a.raw}" for a in check.items])
         snippet_head = " / ".join(line.strip() for line in (excerpt or "").splitlines() if line.strip())[:120]
@@ -1428,6 +1434,7 @@ class CalculationEngine:
             block_id=block_id,
             page=page,
             engine=ENGINE_NAME,
+            rule_id=rule_id,
             tags=["CALCULATION"],
             evidence=[
                 Evidence.create(
@@ -1601,6 +1608,7 @@ def _table_grid_findings(doc: NormalizedDocument, existing: Sequence[Finding]) -
                     block_id=block.block_id,
                     bbox=block.bbox,
                     engine=ENGINE_NAME,
+                    rule_id="CALC.TABLE_GRID_COLUMN_SUM",
                     tags=["CALCULATION", "TABLE_GRID"],
                     confidence_features={
                         "rule_id": f"{ENGINE_NAME}:TABLE_GRID_COLUMN_SUM",

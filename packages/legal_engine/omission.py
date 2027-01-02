@@ -187,6 +187,7 @@ def omission_findings(reports: Sequence[OmissionReport], *,
             status=VerificationStatus.UNVERIFIED,
             severity=severity,
             evidence_grade=EvidenceGrade.C,
+            rule_id="OMIT.CHECKLIST_ITEM_NOT_REVIEWED",
             title=f"검토되지 않은 항목이 있다: {report.issue}",
             detail=(f"문서에서 확인되지 않은 항목: {listed}."
                     + (f" 참조 조문: {', '.join(references)}." if references else "")

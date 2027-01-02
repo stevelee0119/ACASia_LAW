@@ -15,11 +15,11 @@
 """
 from __future__ import annotations
 
-import os
 import re
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from packages.common.config import rule_switch
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, join_separator, sentence_bounds
@@ -614,14 +614,17 @@ def _exhibit_lines(doc: NormalizedDocument) -> List[Dict[str, Any]]:
 
 
 def _finding(doc: NormalizedDocument, kind: FindingType, grade: EvidenceGrade, severity: Severity, title: str,
-             detail: str, excerpt: str = "", *, page: Optional[int] = None, features: Optional[Dict] = None,
+             detail: str, excerpt: str = "", *, rule_id: str = "", page: Optional[int] = None,
+             features: Optional[Dict] = None,
              status: VerificationStatus = VerificationStatus.CONTRADICTED) -> Finding:
     features = {"deterministic_rule": True, "rule_id": f"EVI.{kind}", **(features or {})}
+    # rule_id를 주지 않은 호출(시험이 얼려 둔 옛 원문 등)은 옛 이름표를 경로 이름으로 쓴다
+    rule_id = rule_id or str(features["rule_id"])
     return Finding.create(
         type=kind, status=status, severity=severity, evidence_grade=grade, title=title, detail=detail,
         confidence=0.9 if grade == EvidenceGrade.A else 0.7 if grade == EvidenceGrade.B else 0.5,
         confidence_features=features, document_id=doc.document_id, page=page, engine=ENGINE_NAME,
-        tags=["EVIDENCE"],
+        rule_id=rule_id, tags=["EVIDENCE"],
         evidence=[Evidence.create(description="문서 기재", grade=grade, document_id=doc.document_id, page=page,
                                   excerpt=excerpt[:300])] if excerpt else [])
 
@@ -640,6 +643,7 @@ def check_exhibits(doc: NormalizedDocument) -> List[Finding]:
                                 f"증거 작성일이 달력에 없는 날짜다: {where} 작성일 {invalid}",
                                 "달력에 없는 날짜이므로 그 날짜로는 문서가 작성될 수 없다. 오기인지 원본을 확인해야 한다.",
                                 f"{where} | {row.get('date')}", page=row.get("page"),
+                                rule_id="EVI.EVIDENCE_DATE_INVALID",
                                 features={"exhibit": row["label"], "written_date": invalid}))
             continue
         if parsed is None:
@@ -650,6 +654,7 @@ def check_exhibits(doc: NormalizedDocument) -> List[Finding]:
                                 f"(서면 작성일 {_k(filed)})",
                                 "서면을 작성·제출한 시점에는 존재할 수 없는 문서를 증거로 적었다.",
                                 f"{where} | {row.get('date')}", page=row.get("page"),
+                                rule_id="EVI.EVIDENCE_TIMELINE_INVERSION.AFTER_FILING",
                                 features={"exhibit": row["label"], "written": parsed.isoformat(),
                                           "filed": filed.isoformat()}))
             continue
@@ -667,6 +672,7 @@ def check_exhibits(doc: NormalizedDocument) -> List[Finding]:
                                     f"{_k(parsed)}, 대상 {_k(event)}",
                                     "입증하려는 사건이 일어나기 전에 그 사건을 기록·증명한 문서가 작성되었다고 적혀 있다.",
                                     f"{where} | {row.get('date')} | {row.get('purpose')}", page=row.get("page"),
+                                    rule_id="EVI.EVIDENCE_TIMELINE_INVERSION.BEFORE_EVENT",
                                     features={"exhibit": row["label"], "written": parsed.isoformat(),
                                               "event": event.isoformat()}))
         if MEDICAL_KINDS.search(row.get("name", "")) and row.get("purpose") and not MEDICAL_TERMS.search(row["purpose"]):
@@ -675,6 +681,7 @@ def check_exhibits(doc: NormalizedDocument) -> List[Finding]:
                                 "의료 문서로 의료와 무관한 사실을 입증하려 한다. 증명력은 법원이 판단하므로 사람이 확인한다.",
                                 f"{where} | {row.get('purpose')}", page=row.get("page"),
                                 status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.EVIDENCE_PURPOSE_MISMATCH",
                                 features={"exhibit": row["label"], "human_review": True}))
     out.extend(_numbering(doc, rows))
     out.extend(_attached_originals(doc, rows))
@@ -1614,6 +1621,11 @@ def check_evidence_overreach(
                     f"{label} {name} | {scope_text[:120]}",
                     page=row.get("page"),
                     status=status,
+                    rule_id={"일방통지": "EVI.EXHIBIT_OVERREACH.NOTICE", "견적계획": "EVI.EXHIBIT_OVERREACH.ESTIMATE",
+                             "명의식별": "EVI.EXHIBIT_OVERREACH.IDENTIFIER", "진단상태": "EVI.EXHIBIT_OVERREACH.DIAGNOSTIC",
+                             "영상사진": "EVI.EXHIBIT_OVERREACH.PHOTO", "영수입금": "EVI.EXHIBIT_OVERREACH.RECEIPT",
+                             "진술확인": "EVI.EXHIBIT_OVERREACH.STATEMENT", "내부품의": "EVI.EXHIBIT_OVERREACH.INTERNAL_DOC",
+                             }.get(matched_cat, "EVI.EXHIBIT_OVERREACH.OTHER"),
                     features={
                         "exhibit": label,
                         "category": cat_tag,
@@ -1691,6 +1703,12 @@ def check_evidence_overreach(
                         f"'{evi_word}'의 객관적 증명 범위를 넘어 '{desc_summary}' 사실까지 직접 증명된다고 주장하고 있다.",
                         sent_in[:240],
                         status=VerificationStatus.SUSPICIOUS,
+                        rule_id={"PHOTO_OVERREACH": "EVI.INLINE_OVERREACH.PHOTO", "RECEIPT_OVERREACH": "EVI.INLINE_OVERREACH.RECEIPT",
+                                 "IDENTIFIER_OVERREACH": "EVI.INLINE_OVERREACH.IDENTIFIER",
+                                 "NOTICE_OVERREACH": "EVI.INLINE_OVERREACH.NOTICE",
+                                 "INTERNAL_DOC_OVERREACH": "EVI.INLINE_OVERREACH.INTERNAL_DOC",
+                                 "STATEMENT_OVERREACH": "EVI.INLINE_OVERREACH.STATEMENT",
+                                 }.get(cat_tag, "EVI.INLINE_OVERREACH.OTHER"),
                         features={
                             "exhibit": evi_word,
                             "category": cat_tag,
@@ -1742,6 +1760,7 @@ def _attached_amounts(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> Li
                                 f"{original[0].raw}" + (" (자릿수 뒤바뀜 의심)" if transposed else ""),
                                 "같은 파일 안의 증거목록과 첨부 원문 사본이 금액을 다르게 적었다. 원본을 확인해야 한다.",
                                 f"{where} | 목록: {listed[0].raw} | 원문: {original[0].raw}", page=row.get("page"),
+                                rule_id="EVI.LIST_AMOUNT_MISMATCH",
                                 features={"rule_id": "EVI.LIST_AMOUNT_MISMATCH", "defect_code": "LIST_AMOUNT_MISMATCH",
                                           "exhibit": row["label"], "list_amount": str(listed[0].value),
                                           "original_amounts": [str(a.value) for a in original[:5]],
@@ -1795,6 +1814,7 @@ def _attached_originals(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> 
                                     f"원문 '{issuers[0]}'",
                                     "같은 파일 안의 증거목록과 첨부 원문이 발급기관을 다르게 적었다. 원본을 확인해야 한다.",
                                     f"{where} | 목록: {author} | 원문: {issuers[0]}", page=row.get("page"),
+                                    rule_id="EVI.LIST_ISSUER_MISMATCH",
                                     features={"exhibit": row["label"], "list_author": author,
                                               "original_issuer": issuers[0]}))
             break
@@ -1883,6 +1903,7 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
                             f"같은 호증 번호가 두 번 쓰였다: {label} — {names}",
                             "증거 목록에서 한 번호를 서로 다른 증거에 두 번 붙였다. 어느 증거를 가리키는지 "
                             "특정할 수 없으므로 번호를 바로잡아야 한다.", f"{label}: {names}",
+                            rule_id="EVI.EVIDENCE_NUMBER_DUPLICATE",
                             features={"rule_id": "EVI.EVIDENCE_NUMBER_DUPLICATE",
                                       "defect_code": "EVIDENCE_NUMBER_DUPLICATE", "exhibit": label,
                                       "names": [r.get("name") for r in same]}))
@@ -1905,6 +1926,7 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
                                 f"가지번호가 비어 있다: {labels} 결번",
                                 "같은 호증의 가지번호가 1부터 이어지지 않는다. 누락된 증거가 있는지 확인해야 한다.",
                                 ", ".join(f"{party} 제{number}호증의 {b}" for b in sorted(present)),
+                                rule_id="EVI.EVIDENCE_NUMBERING_GAP",
                                 features={"party": party, "number": number, "missing_branches": missing}))
     # 당사자별 결번 판정: 목록 구역이 있으면 구역 번호로만, 구역 최소 번호부터 결번 산출 (TK-67)
     has_any_section = any(r.get("in_section", not r.get("from_lines", False)) for r in rows)
@@ -1941,6 +1963,7 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
                                 f"호증 번호가 비어 있다: {party} 제{', '.join(map(str, gaps))}호증 결번",
                                 "증거 목록의 번호가 연속하지 않는다. 누락된 증거가 있는지 확인해야 한다.",
                                 full_exc,
+                                rule_id="EVI.EVIDENCE_NUMBERING_GAP",
                                 features=gap_features))
     text = build_reading_text(doc).text
     # 목록 밖 인용에서 뺄 것(E1): 목록이 N번부터 시작하면 그보다 작은 번호(앞 서면에서 낸 호증),
@@ -1973,6 +1996,7 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
         out.append(_finding(doc, FindingType.EVIDENCE_LIST_MISMATCH, EvidenceGrade.B, Severity.MEDIUM,
                             f"본문이 언급한 가지번호가 증거 목록에 없다: {labels}",
                             "본문에서 입증 근거로 든 가지번호 호증이 증거 목록의 같은 호증 가지번호에 없다.", labels,
+                            rule_id="EVI.BRANCH_REFERENCE_MISSING",
                             features={"rule_id": "EVI.BRANCH_REFERENCE_MISSING", "defect_code": "BRANCH_REFERENCE_MISSING",
                                       "missing_from_list": [f"{p} 제{n}호증의 {b}" for p, n, b in branch_missing]}))
     if missing:
@@ -1980,6 +2004,7 @@ def _numbering(doc: NormalizedDocument, rows: List[Dict[str, Any]]) -> List[Find
         out.append(_finding(doc, FindingType.EVIDENCE_LIST_MISMATCH, EvidenceGrade.B, Severity.MEDIUM,
                             f"본문이 언급한 증거가 증거 목록에 없다: {labels}",
                             "본문에서 입증 근거로 든 호증이 증거 목록에 없다.", labels,
+                            rule_id="EVI.EVIDENCE_LIST_MISMATCH",
                             features={"missing_from_list": [f"{p} 제{n}호증" for p, n in missing]}))
     return out
 
@@ -2030,7 +2055,9 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                             "소장 작성자란에 서명 생략이 기재되어 있다. 제출본의 기명날인을 확인해야 한다. 진술서의 서명 누락이나 위조 판정이 아니다."
                             if pleading else "진술인의 서명·날인이 생략되어 작성 명의를 확인할 수 없다.",
                             text[max(0, m.start() - 40):m.end() + 20],
-                            status=VerificationStatus.UNVERIFIED if pleading else VerificationStatus.CONTRADICTED))
+                            status=VerificationStatus.UNVERIFIED if pleading else VerificationStatus.CONTRADICTED,
+                            rule_id=("EVI.EVIDENCE_FORM_DEFECT.PLEADING_SIGNATURE_CHECK" if pleading
+                                     else "EVI.EVIDENCE_FORM_DEFECT.STATEMENT_SIGNATURE_OMITTED")))
     statement_start = _statement_start(doc, text)
     proximity: List[str] = []
     distance: List[str] = []
@@ -2109,6 +2136,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                 "같은 문장에서 보거나 듣지 못했다고 하면서 그 사실을 확실하다고 한다. "
                                 "진술의 신빙성은 사람이 판단한다.",
                                 shown, status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.BEYOND_PERCEPTION",
                                 features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION"}))
         else:
             pattern = perception_conflict(sentence)
@@ -2119,6 +2147,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                     "같은 문장에서 지각할 수 없었던 조건을 밝히면서 직접 지각한 것처럼 진술한다. "
                                     "진술의 신빙성은 사람이 판단한다.",
                                     shown, status=VerificationStatus.SUSPICIOUS,
+                                    rule_id="EVI.BEYOND_PERCEPTION_STRUCTURE",
                                     features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION_STRUCTURE",
                                               "pattern": pattern}))
             elif (
@@ -2138,6 +2167,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                     "직접 지각했거나 확실하다고 단정하고 있다. 진술의 신빙성은 사람이 판단한다.",
                                     f"{prev_limit_shown} / {shown}",
                                     status=VerificationStatus.SUSPICIOUS,
+                                    rule_id="EVI.BEYOND_PERCEPTION_ADJACENT",
                                     features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION_ADJACENT"}))
             elif (
                 re.search(r"(?:뇌파\s*(?:분석|검사|측정)|거짓말\s*탐지기|폴리그래프|관상|사주|점술|최면\s*진술)", sentence)
@@ -2151,6 +2181,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                     "뇌파·거짓말탐지기 등 내심 의사를 직접·과학적으로 증명할 수 없는 수단으로 주관적 의도가 명백히 입증되었다고 단정하고 있다.",
                                     shown,
                                     status=VerificationStatus.SUSPICIOUS,
+                                    rule_id="EVI.BEYOND_PERCEPTION_IMPOSSIBLE_PROOF",
                                     features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION_IMPOSSIBLE_PROOF"}))
         if has_limit and not has_cert_or_perc and not is_opp_quote:
             prev_limit_idx = sent_idx
@@ -2171,6 +2202,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                 "진술서 등 일방 작성 문서에서 객관적 외형 사실에 대한 설명 없이 상대방의 내심이나 "
                                 "고의·의도를 직접 단정하고 있다. 증명력 범위는 사람이 확인한다.",
                                 shown, status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.INNER_STATE_OVERCLAIM",
                                 features={"human_review": True, "rule_id": "EVI.INNER_STATE_OVERCLAIM"}))
         sent_idx += 1
         if statement_start is not None and start >= statement_start:
@@ -2183,6 +2215,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                             "진술 내부 모순: 가까이 있었다는 진술과 떨어져 있었다는 진술이 함께 있다",
                             "같은 진술서 안에서 진술인의 위치를 서로 다르게 적었다. 어느 쪽이 맞는지 사람이 확인한다.",
                             f"{proximity[0]} ↔ {distance[0]}",
+                            rule_id="EVI.STATEMENT_LOCATION_CONFLICT",
                             features={"rule_id": "EVI.STATEMENT_LOCATION_CONFLICT",
                                       "statements": [proximity[0][:200], distance[0][:200]]}))
     for fields in _statement_fields(text):
@@ -2195,6 +2228,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                         f"증거 목록의 작성자와 첨부 문서의 성명이 다르다({row['label']}): {conflict}",
                                         "같은 호증의 작성자를 증거 목록과 첨부 문서가 서로 다른 사람으로 적었다(성이 다름).",
                                         f"목록: {row.get('author')} / 첨부: 성명 {fields['name']}",
+                                        rule_id="EVI.PERSON_NAME_MISMATCH",
                                         features={"rule_id": "EVI.PERSON_NAME_MISMATCH", "exhibit": row["label"],
                                                   "listed": row.get("author"), "stated": fields["name"]}))
                     continue
@@ -2217,6 +2251,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                     + "; ".join(differences),
                                     "증거 목록의 작성자 기재와 진술서의 소속·계급 기재가 서로 다르다.",
                                     f"목록: {row.get('author')} / 진술서: {fields['raw']}",
+                                    rule_id="EVI.EVIDENCE_PERSON_INCONSISTENT",
                                     features={"exhibit": row["label"], "differences": differences}))
     return out
 
@@ -2375,6 +2410,7 @@ def check_evidence_numbering_mismatches(
                     f"같은 서증명 '{bt}'에 대해 본문에서 {l1}과 {l2}로 서로 다른 번호를 기재하였다.",
                     f"{l1} {bt} ↔ {l2} {bt} — {c1} / {c2}",
                     status=VerificationStatus.SUSPICIOUS,
+                    rule_id="EVI.EXHIBIT_NUMBER_NAME_MISMATCH_BODY",
                     features={
                         "rule_id": "EVI.EXHIBIT_NUMBER_NAME_MISMATCH_BODY",
                         "defect_code": "EXHIBIT_NUMBER_NAME_MISMATCH",
@@ -2406,6 +2442,7 @@ def check_evidence_numbering_mismatches(
                     f"같은 호증 번호가 두 번 쓰였다: {p_lbl} — {n1}, {n2}",
                     "서증 목록에 같은 호증 번호를 서로 다른 증거에 중복 부여하였다.",
                     p_ctx,
+                    rule_id="EVI.EVIDENCE_NUMBER_DUPLICATE",
                     features={
                         "rule_id": "EVI.EVIDENCE_NUMBER_DUPLICATE",
                         "defect_code": "EVIDENCE_NUMBER_DUPLICATE",
@@ -2457,6 +2494,7 @@ def check_evidence_numbering_mismatches(
                                 f"증거 목록에 포함되지 않은 {lbl}이 본문에 원용되었다.",
                                 sentence.strip()[:200],
                                 status=VerificationStatus.CONTRADICTED if has_completion else VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.EVIDENCE_REFERENCE_MISSING",
                                 features={
                                     "rule_id": "EVI.EVIDENCE_REFERENCE_MISSING",
                                     "defect_code": "EVIDENCE_REFERENCE_MISSING",
@@ -2499,6 +2537,7 @@ def check_evidence_numbering_mismatches(
                                 f"연속 제출 선언 내 중간 호증이 목록에서 누락되었다: {missing_lbl}",
                                 f"{p1} 제{n1}호증부터 제{n2}호증까지 연속 제출을 선언하였으나 중간의 {missing_lbl}이 목록에 없다.",
                                 excerpt or missing_lbl,
+                                rule_id="EVI.CONTINUOUS_RANGE_GAP",
                                 features={
                                     "rule_id": "EVI.CONTINUOUS_RANGE_GAP",
                                     "defect_code": "CONTINUOUS_RANGE_GAP",
@@ -2536,6 +2575,7 @@ def check_evidence_numbering_mismatches(
                                 f"연속 제출 선언 내 중간 호증이 목록에서 누락되었다: {m_lbl}",
                                 f"연속 번호 제출을 선언하였으나 목록에서 {m_lbl}이 빠져 있다.",
                                 kw_excerpt or m_lbl,
+                                rule_id="EVI.CONTINUOUS_RANGE_GAP",
                                 features={
                                     "rule_id": "EVI.CONTINUOUS_RANGE_GAP",
                                     "defect_code": "CONTINUOUS_RANGE_GAP",
@@ -2611,6 +2651,7 @@ def check_evidence_numbering_mismatches(
                                 f"같은 서증명 '{l_name}'에 대해 본문에서는 {lbl}, 증거목록에서는 {list_lbl}으로 서로 다른 번호를 기재하였다.",
                                 f"본문: {lbl} {l_name} ↔ 목록: {list_lbl} {l_name}",
                                 status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.EXHIBIT_NUMBER_NAME_MISMATCH",
                                 features={
                                     "rule_id": "EVI.EXHIBIT_NUMBER_NAME_MISMATCH",
                                     "defect_code": "EXHIBIT_NUMBER_NAME_MISMATCH",
@@ -2709,6 +2750,7 @@ def check_evidence_numbering_mismatches(
                             f"같은 서증명 '{l_name}'에 대해 본문에서는 {lbl}, 증거목록에서는 {list_lbl}으로 서로 다른 번호를 기재하였다.",
                             f"본문: {nm_clean} {lbl} ↔ 목록: {list_lbl} {l_name}",
                             status=VerificationStatus.SUSPICIOUS,
+                            rule_id="EVI.EXHIBIT_NUMBER_NAME_MISMATCH",
                             features={
                                 "rule_id": "EVI.EXHIBIT_NUMBER_NAME_MISMATCH",
                                 "defect_code": "EXHIBIT_NUMBER_NAME_MISMATCH",
@@ -2746,6 +2788,7 @@ def check_evidence_numbering_mismatches(
                                 f"증거 목록 선언 개수({declared_cnt}개)와 실제 서증 수({actual_cnt}개)가 일치하지 않는다",
                                 f"증거 목록에서 총 {declared_cnt}개 제출을 선언하였으나 실제 목록에는 {actual_cnt}개만 기재되었다.",
                                 excerpt or f"선언 {declared_cnt}개 ↔ 실제 {actual_cnt}개",
+                                rule_id="EVI.EXHIBIT_COUNT_MISMATCH",
                                 features={
                                     "rule_id": "EVI.EXHIBIT_COUNT_MISMATCH",
                                     "defect_code": "EXHIBIT_COUNT_MISMATCH",
@@ -2897,6 +2940,7 @@ def check_evidence_form_defects(
                     f"{lbl}의 증거목록에 실제 내용 없이 자리표시 또는 첨부 예정 표기만 기재된 형식적 흠결이 있다.",
                     f"{lbl} {r_name}"[:250],
                     status=VerificationStatus.SUSPICIOUS,
+                    rule_id="EVI.EXHIBIT_PLACEHOLDER_ONLY",
                     features={
                         "rule_id": "EVI.EXHIBIT_PLACEHOLDER_ONLY",
                         "defect_code": "EXHIBIT_PLACEHOLDER_ONLY",
@@ -3089,6 +3133,7 @@ def check_evidence_form_defects(
                         detail,
                         sentence[:250],
                         status=status,
+                        rule_id=rule_id,
                         features={
                             "rule_id": rule_id,
                             "defect_code": dcode,
@@ -3255,6 +3300,7 @@ def check_evidence_form_structure(doc: NormalizedDocument, exhibits: Sequence[Di
                             f"서증 형식 결함: 외국어 문서 번역문 미첨부 — {lbl}",
                             "국어 아닌 문자로 된 서증에 번역문이 붙어 있지 않다(민사소송법 제277조, 민사소송규칙 제106조 제2항).",
                             f"{lbl} {name}"[:250], status=VerificationStatus.SUSPICIOUS,
+                            rule_id="EVI.TRANSLATION_MISSING",
                             features={"rule_id": "EVI.TRANSLATION_MISSING", "defect_code": "TRANSLATION_MISSING", "exhibit": lbl}))
     # G2 자기 입증방법의 부호 불일치(규칙 107조 2항)
     if author_party in ("원고", "피고") and rows:
@@ -3266,6 +3312,7 @@ def check_evidence_form_structure(doc: NormalizedDocument, exhibits: Sequence[Di
                                 f"{author_party}가 낸 서면의 입증방법 서증이 모두 상대방 부호로 적혀 있다(민사소송규칙 제107조 제2항).",
                                 "; ".join(f"{r.get('party')} 제{r.get('number')}호증" for r in rows)[:250],
                                 status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.PARTY_MARK_MISMATCH",
                                 features={"rule_id": "EVI.PARTY_MARK_MISMATCH", "defect_code": "PARTY_MARK_MISMATCH"}))
     # G3 진술·확인 문서의 서명·작성일 공란(법 358조, 규칙 105조 1항)
     lines = [ln for b in blocks for ln in (b.text or "").splitlines()]
@@ -3276,6 +3323,7 @@ def check_evidence_form_structure(doc: NormalizedDocument, exhibits: Sequence[Di
                                 "서증 형식 결함: 진술·확인 문서의 작성자 서명 또는 작성일 공란",
                                 "작성 명의인의 서명·날인 또는 작성일 칸이 비어 있어 진정성립 추정(민사소송법 제358조)을 받지 못한다.",
                                 " / ".join(blank)[:250], status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.SIGNATURE_DATE_BLANK",
                                 features={"rule_id": "EVI.SIGNATURE_DATE_BLANK", "defect_code": "SIGNATURE_DATE_BLANK"}))
     # G4 형식 요소 부재·불능 자인 + 증명 주장(양보 구조)
     text = build_reading_text(doc, blocks).text
@@ -3307,6 +3355,7 @@ def check_evidence_form_structure(doc: NormalizedDocument, exhibits: Sequence[Di
                                 f"서증 형식 결함: 형식 요소 부재를 자인하며 증명력 주장 — {l}",
                                 f"{l}의 작성 명의·작성일·원본·판독 가능성 가운데 하나가 없거나 불능임을 스스로 밝히면서 그 서증으로 증명된다고 한다.",
                                 sent.strip()[:250], status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.FORM_ELEMENT_ADMITTED",
                                 features={"rule_id": "EVI.FORM_ELEMENT_ADMITTED", "defect_code": "FORM_ELEMENT_ADMITTED", "exhibit": l}))
 
     # G5 인라인 자료·별첨·사본의 형식 요소 결여/미첨부 자인 + 원용 (C등급, SUSPICIOUS)
@@ -3333,6 +3382,7 @@ def check_evidence_form_structure(doc: NormalizedDocument, exhibits: Sequence[Di
                 f"서증 형식 결함: 자료 형식 결여 또는 미첨부 자인 — {m_lbl}",
                 f"'{m_lbl}'에 관하여 원본·판독성·작성 명의 등 형식 요소의 결여나 미첨부를 스스로 드러내면서 증거로 원용하고 있다.",
                 sent[:250], status=VerificationStatus.SUSPICIOUS,
+                rule_id="EVI.INLINE_FORM_DEFECT",
                 features={"rule_id": "EVI.INLINE_FORM_DEFECT", "defect_code": "INLINE_FORM_DEFECT", "exhibit": m_lbl, "human_review": True},
             ))
     return out
@@ -3422,7 +3472,7 @@ _L3_EXCUSE_RE = re.compile(r"약정|간주|본다고|보기로|상법\s?제53조
 # ('당시 저는 편의점 앞에 있었습니다. 그때 … 직접 보았습니다')을 다른 장소 체재로 단정하는 오탐이 많아 재설계 전까지 기본으로 끈다.
 # 같은 문장 안 규칙(perception_conflict, 0.17.0 배포분)과 L2·L3는 그대로 돈다. 재설계·시험용으로만 켠다.
 def _l1_enabled() -> bool:
-    return os.environ.get("LV_ENABLE_PERCEPTION_STRUCTURE_L1", "0") == "1"
+    return rule_switch("perception_structure_l1")
 
 
 _L1_EXPLICIT_ABSENCE_RE = re.compile(
@@ -3467,6 +3517,7 @@ def check_reasoning_structure(doc: NormalizedDocument) -> List[Finding]:
                     f"지각할 수 없던 조건과 직접 지각 주장이 함께 있다: {_PERCEPTION_PATTERNS.get(p_kind, p_kind)}",
                     "같은 문장에서 지각 불가능한 조건을 밝히면서 직접 지각했다고 서술한다. 진술 신빙성을 확인해야 한다.",
                     shown, status=VerificationStatus.SUSPICIOUS,
+                    rule_id="EVI.BEYOND_PERCEPTION_STRUCTURE",
                     features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION_STRUCTURE", "pattern": p_kind},
                 ))
         # L1 (일반 체재는 플래그 활성 시, 명시적 부재·불능은 상시 적용)
@@ -3505,6 +3556,7 @@ def check_reasoning_structure(doc: NormalizedDocument) -> List[Finding]:
                                  else "같은 문장에서 같은 때 현장에 없거나 다른 곳에 있었다고 하면서") + " 직접 지각했다고 진술한다. 진술의 신빙성은 사람이 판단한다.",
                                 ((" ".join(prev.split()) + " / " + shown) if pair[2].endswith("PREV_SENTENCE") else shown)[:250],
                                 status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.BEYOND_PERCEPTION_STRUCTURE",
                                 features={"human_review": True, "rule_id": "EVI.BEYOND_PERCEPTION_STRUCTURE", "pattern": pair[2]}))
         # L2
         c = _L2_CAUSE_RE.search(sent)
@@ -3515,6 +3567,7 @@ def check_reasoning_structure(doc: NormalizedDocument) -> List[Finding]:
                                 "논리 비약: 한 번의 사실을 근거로 늘 그렇다고 단정한다",
                                 "한 차례 있었던 일을 근거로 반복·상습을 단정한다. 반복 사실의 근거가 따로 있는지 사람이 확인한다.",
                                 shown, status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.SINGLE_TO_ALWAYS",
                                 features={"human_review": True, "rule_id": "EVI.SINGLE_TO_ALWAYS"}))
         # L3
         c = _L2_CAUSE_RE.search(sent)
@@ -3524,6 +3577,7 @@ def check_reasoning_structure(doc: NormalizedDocument) -> List[Finding]:
                                 "논리 비약: 답·이의가 없었다는 이유만으로 동의·승낙을 추론한다",
                                 "청약의 상대방에게는 원칙적으로 회답 의무가 없어 침묵만으로 승낙이 되지 않는다(대법원 1999. 1. 29. 선고 98다48903 판결, 상법 제53조가 적용되는 경우는 예외). 간주 약정 등 근거가 있는지 사람이 확인한다.",
                                 shown, status=VerificationStatus.SUSPICIOUS,
+                                rule_id="EVI.SILENCE_AS_CONSENT",
                                 features={"human_review": True, "rule_id": "EVI.SILENCE_AS_CONSENT"}))
         prev = sent
     return out
@@ -4065,6 +4119,7 @@ def cross_document_copies(documents: Iterable[NormalizedDocument]) -> List[Findi
                     "진술인 명의의 문서에 대리인 서면 등 다른 문서의 문장이 그대로 있으면 대필·작출을 "
                     "의심할 단서가 된다. 작성 경위는 사람이 확인한다.",
                     matched[0][0], status=VerificationStatus.SUSPICIOUS,
+                    rule_id="EVI.CROSS_DOC_COPY",
                     features={"other_document_id": other_id, "similarity": matched[0][2],
                               "pairs": [{"statement": a[:200], "other": b[:200], "similarity": s}
                                         for a, b, s in matched[:5]]}
@@ -4081,6 +4136,8 @@ def cross_document_copies(documents: Iterable[NormalizedDocument]) -> List[Findi
                     "소장·준비서면 등 소송 대리 서면 또는 증거설명서에 사실경위서 등 원본 서증의 본문 문단이 인용 표시 없이 "
                     "그대로 복제되어 기재되었습니다. 서증 기재와 일치하는 변론인지 또는 단순 통복제인지 사람이 확인해야 합니다.",
                     matched[0][0], status=VerificationStatus.SUSPICIOUS,
+                    rule_id=("EVI.COPY_FACT_CONFIRMATION" if other_kind == DOC_KIND_FACT_CONFIRMATION
+                             else "EVI.COPY_EVIDENCE_ORIGINAL"),
                     features={"other_document_id": other_id, "similarity": matched[0][2],
                               "sources": [{"document_id": owner.document_id}],
                               # 기존 사실경위서 결과의 값은 그대로 두고, 새로 넓힌 원문 종류만 구분해 적는다(TK-76 E).
@@ -4155,6 +4212,7 @@ def cross_document_copies(documents: Iterable[NormalizedDocument]) -> List[Findi
                         "소송서면과 서증·증거설명서 사이에 인용 표기 없이 동일한 서술 문장이 반복 기재되어 있다. "
                         "통복제 또는 대필 여부를 사람이 확인한다.",
                         matched_po[0][0], status=VerificationStatus.SUSPICIOUS,
+                        rule_id="EVI.COPY_OTHER_PLEADING",
                         features={
                             "other_document_id": target_doc.document_id,
                             "similarity": matched_po[0][2],

@@ -984,7 +984,8 @@ def _fact_remark_finding(doc: NormalizedDocument, reason: str, category: str) ->
                 "결정론 엔진의 재계산 결과와 대조한다."),
         confidence=0.4, confidence_features={"category": category, "model_remark": reason,
                                              "rule_id": f"MODEL.FACT_REMARK.{category}"},
-        document_id=doc.document_id, engine=ENGINE_NAME, tags=["MODEL_REMARK", category], advisory_only=True)
+        document_id=doc.document_id, engine=ENGINE_NAME, rule_id=f"MODEL.FACT_REMARK.{category}",
+        tags=["MODEL_REMARK", category], advisory_only=True)
 
 
 # 모델 지적과 결정론 판정을 잇는 값 표지: 날짜(YYYY. M. D.), 원 단위 금액, 법령 조문(○○법 제N조).
@@ -1219,6 +1220,7 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
                 confidence_features=features,
                 document_id=doc.document_id,
                 engine=ENGINE_NAME,
+                rule_id="AIDOC.FULL_GENERATION",
                 tags=["AUTHORSHIP", "AI_DETECTION"],
                 evidence=[
                     Evidence.create(
@@ -1248,6 +1250,7 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
                 confidence_features=features,
                 document_id=doc.document_id,
                 engine=ENGINE_NAME,
+                rule_id="AIDOC.PARTIAL_GENERATION",
                 tags=["AUTHORSHIP", "AI_DETECTION"],
                 evidence=partial_ev,
             )
@@ -1269,6 +1272,7 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
                 confidence_features=features,
                 document_id=doc.document_id,
                 engine=ENGINE_NAME,
+                rule_id="AIDOC.UNCERTAIN_MODEL_LEAN",
                 advisory_only=True,
                 tags=["AUTHORSHIP", "AI_DETECTION"],
             )
@@ -1307,6 +1311,7 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
                                  "corroborated_by_objective_residue": elevated,
                                  "objective_residue_categories": sorted(objective_cats)},
             document_id=doc.document_id, engine=ENGINE_NAME,
+            rule_id=f"AIGEN.{residue['category']}",
             tags=["AUTHORSHIP", "AI_RESIDUE", residue["category"]],
             evidence=[Evidence.create(description=f"{residue['label']} 발췌",
                                       grade=EvidenceGrade.B if elevated else EvidenceGrade.C,
@@ -1355,6 +1360,7 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
                 },
                 document_id=doc.document_id,
                 engine=ENGINE_NAME,
+                rule_id="AIDOC.OBJECTIVE_RESIDUE_CLUSTER",
                 tags=["AUTHORSHIP", "AI_DETECTION", "AI_RESIDUE"],
                 evidence=cluster_ev,
             )
@@ -1382,6 +1388,7 @@ def create_ai_detector_findings(doc: NormalizedDocument, result: AIDetectorResul
                 page=evidence.page,
                 bbox=block.bbox if block else None,
                 engine=ENGINE_NAME,
+                rule_id="AIDOC.SUSPICIOUS_EXCERPT",
                 tags=["AUTHORSHIP", "AUTHORSHIP_SIGNAL"],
                 evidence=[evidence],
             )

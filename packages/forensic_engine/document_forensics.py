@@ -53,6 +53,7 @@ def _finding(
     level: ForensicLevel = ForensicLevel.NOTABLE,
     page: Optional[int] = None,
     features: Optional[Dict[str, Any]] = None,
+    rule_id: str,
 ) -> Finding:
     feats = {"deterministic_rule": True, "forensic_signal": 1, **(features or {})}
     return Finding.create(
@@ -67,6 +68,7 @@ def _finding(
         document_id=doc.document_id,
         page=page,
         engine=ENGINE_NAME,
+        rule_id=rule_id,
         forensic_level=level,
         tags=["FORENSIC"],
         evidence=[Evidence.create(description=title, grade=grade, document_id=doc.document_id, page=page)],
@@ -97,6 +99,7 @@ def _metadata_timeline(doc: NormalizedDocument) -> List[Finding]:
                 f"생성 {created.isoformat()} / 수정 {modified.isoformat()}. 시스템 시각 오차나 도구 특성으로도 발생한다.",
                 grade=EvidenceGrade.A,
                 features={"created": created.isoformat(), "modified": modified.isoformat()},
+                rule_id="FORENSIC.DOC.CREATED_AFTER_MODIFIED",
             )
         )
     producer = str(doc.metadata.get("Producer") or "")
@@ -110,6 +113,7 @@ def _metadata_timeline(doc: NormalizedDocument) -> List[Finding]:
                 "Creator와 Producer가 다른 도구로 기록되어 있다",
                 f"Creator={creator[:80]} / Producer={producer[:80]}. 변환·재저장 과정에서 흔히 발생한다.",
                 level=ForensicLevel.BENIGN,
+                rule_id="FORENSIC.DOC.CREATOR_PRODUCER_MISMATCH",
             )
         )
     return out
@@ -136,6 +140,7 @@ def _page_structure(doc: NormalizedDocument) -> List[Finding]:
                     grade=EvidenceGrade.A,
                     page=outliers[0],
                     features={"outlier_pages": outliers},
+                    rule_id="FORENSIC.DOC.PAGE_SIZE_OUTLIER",
                 )
             )
 
@@ -155,6 +160,7 @@ def _page_structure(doc: NormalizedDocument) -> List[Finding]:
                     grade=EvidenceGrade.A,
                     page=odd[0],
                     features={"outlier_pages": odd},
+                    rule_id="FORENSIC.DOC.PAGE_FONT_OUTLIER",
                 )
             )
     return out
@@ -177,6 +183,7 @@ def _signature(doc: NormalizedDocument) -> List[Finding]:
                 grade=EvidenceGrade.C,
                 level=ForensicLevel.SUSPICIOUS,
                 features={"incremental_updates": incremental},
+                rule_id="FORENSIC.DOC.MODIFIED_AFTER_SIGNATURE",
             )
         )
     else:
@@ -189,6 +196,7 @@ def _signature(doc: NormalizedDocument) -> List[Finding]:
                 "서명 값의 암호학적 검증은 별도 서명 검증 모듈에서 수행한다. 현재는 존재 사실만 기록한다.",
                 grade=EvidenceGrade.A,
                 level=ForensicLevel.BENIGN,
+                rule_id="FORENSIC.DOC.SIGNATURE_FIELD_PRESENT",
             )
         )
     return out
@@ -209,6 +217,7 @@ def _image_forensics(doc: NormalizedDocument) -> List[Finding]:
                 f"이미지 해상도가 낮다({dpi[0]}dpi)",
                 "저해상도는 OCR 정확도와 세부 판독에 영향을 준다.",
                 level=ForensicLevel.BENIGN,
+                rule_id="FORENSIC.DOC.LOW_IMAGE_DPI",
             )
         )
     exif = doc.structure.get("exif") or {}
@@ -221,6 +230,7 @@ def _image_forensics(doc: NormalizedDocument) -> List[Finding]:
                 "이미지에 EXIF가 없다",
                 "메신저·캡처·재저장 과정에서 흔히 제거된다. 그 자체로 조작 근거가 되지 않는다.",
                 level=ForensicLevel.BENIGN,
+                rule_id="FORENSIC.DOC.EXIF_MISSING",
             )
         )
     return out

@@ -620,6 +620,8 @@ def _make_incons_finding(
     excerpt: str,
     page: int,
     features: Dict[str, Any],
+    *,
+    rule_id: str,
 ) -> Finding:
     """Finding 규격에 부합하는 일관된 모순 Finding 객체를 생성한다."""
     evidence_list = []
@@ -644,6 +646,7 @@ def _make_incons_finding(
         document_id=doc.document_id,
         page=page,
         engine=ENGINE_NAME,
+        rule_id=rule_id,
         tags=["EVIDENCE"],
         evidence=evidence_list,
     )
@@ -996,6 +999,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
                     detail=detail,
                     excerpt=excerpt,
                     page=first.page,
+                    rule_id="EVI.INCONS_INTERNAL_AMOUNT",
                     features={
                         "rule_id": "EVI.INCONS_INTERNAL_AMOUNT",
                         "inconsistency_type": "AMOUNT",
@@ -1034,6 +1038,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
                     detail=detail,
                     excerpt=excerpt,
                     page=first.page,
+                    rule_id="EVI.INCONS_INTERNAL_DATE",
                     features={
                         "rule_id": "EVI.INCONS_INTERNAL_DATE",
                         "inconsistency_type": "DATE",
@@ -1071,6 +1076,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
                     detail=detail,
                     excerpt=excerpt,
                     page=first.page,
+                    rule_id="EVI.INCONS_INTERNAL_ROLE",
                     features={
                         "rule_id": "EVI.INCONS_INTERNAL_ROLE",
                         "inconsistency_type": "ROLE",
@@ -1110,6 +1116,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
                     detail=detail,
                     excerpt=excerpt,
                     page=first.page,
+                    rule_id="EVI.INCONS_INTERNAL_CLAUSE",
                     features={
                         "rule_id": "EVI.INCONS_INTERNAL_CLAUSE",
                         "inconsistency_type": "CLAUSE_CONTRADICTION",
@@ -1147,6 +1154,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
                     detail=detail,
                     excerpt=excerpt,
                     page=first.page,
+                    rule_id="EVI.INCONS_LOC_EXCLUSIVE",
                     features={
                         "rule_id": "EVI.INCONS_LOC_EXCLUSIVE",
                         "inconsistency_type": "LOCATION",
@@ -1185,6 +1193,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
                     detail=detail,
                     excerpt=f"[{s.page}쪽] {s.sentence[:150]} (서증 기재: {doc_author})",
                     page=s.page,
+                    rule_id="EVI.INCONS_SIGNER_DOC_MISMATCH",
                     features={
                         "rule_id": "EVI.INCONS_SIGNER_DOC_MISMATCH",
                         "inconsistency_type": "SIGNER",
@@ -1220,6 +1229,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
                     detail=detail,
                     excerpt=excerpt,
                     page=first.page,
+                    rule_id="EVI.INCONS_SIGNER_INTERNAL",
                     features={
                         "rule_id": "EVI.INCONS_SIGNER_INTERNAL",
                         "inconsistency_type": "SIGNER",
@@ -1258,6 +1268,7 @@ def check_internal_inconsistency(doc: NormalizedDocument) -> List[Finding]:
                         detail=detail,
                         excerpt=excerpt,
                         page=first.page,
+                        rule_id="EVI.INCONS_INTERNAL_QUANTITY",
                         features={
                             "rule_id": "EVI.INCONS_INTERNAL_QUANTITY",
                             "inconsistency_type": "QUANTITY",
@@ -1985,6 +1996,7 @@ def _check_same_event_datetime_inconsistency(
                     detail=detail,
                     excerpt=excerpt,
                     page=slot_b.page,
+                    rule_id="EVI.INCONS_SAME_EVENT_DATETIME",
                     features={
                         "rule_id": "EVI.INCONS_SAME_EVENT_DATETIME",
                         "inconsistency_type": "SAME_EVENT_DATETIME",
@@ -2134,6 +2146,7 @@ def _check_anchored_scalar_inconsistency(
                 detail=f"문서 내 동일 항목 '{anchor}'에 대해 서로 다른 값({first_val} vs {second_val})이 기재되어 모순된다.",
                 excerpt=f"[{first_pg}쪽] {first_sent[:110]} ↔ [{second_pg}쪽] {second_sent[:110]}",
                 page=second_pg,
+                rule_id="EVI.INCONS_INTERNAL_ANCHOR",
                 features={
                     "rule_id": "EVI.INCONS_INTERNAL_ANCHOR",
                     "inconsistency_type": f"ANCHOR_{kind}",

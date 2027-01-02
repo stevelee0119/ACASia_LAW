@@ -531,7 +531,7 @@ def review_temporal_application(citation, versions: List[Dict[str, Any]], refere
     detail = " ".join(x for x in (base_detail, basis_note, *(f"{b}." for b in legal_basis),
                                   "어느 버전이 사건에 적용되는지는 법률 판단이므로 결론을 내리지 않는다.") if x)
     return Finding.create(
-        type=FindingType.TEMPORAL_LAW_MISMATCH, status=status, severity=severity,
+        type=FindingType.TEMPORAL_LAW_MISMATCH, status=status, severity=severity, rule_id=rule,
         evidence_grade=EvidenceGrade.A if status == VerificationStatus.CONTRADICTED else EvidenceGrade.B,
         title=f"법령 적용 시점 검토: {citation.raw_text} — {title_tail}", detail=detail,
         confidence=0.85 if status == VerificationStatus.CONTRADICTED else 0.6, confidence_features=features,
@@ -915,6 +915,7 @@ def review_declared_amendments(text: str, reference: Dict[str, Any], *, criminal
             basis = CIVIL_TIME_BASIS
         findings.append(Finding.create(
             type=FindingType.TEMPORAL_LAW_MISMATCH, status=status, severity=severity, evidence_grade=grade,
+            rule_id="TEMPORAL.POST_OFFENSE_AMENDMENT_RELIANCE",
             title=(f"법령 적용 시점 검토: {label} — 시행일 {effective}이 기준일({date_label}, "
                    f"{REFERENCE_KINDS.get(reference.get('kind'), '입력 기준일')}) 뒤인데 {tail} (RETROACTIVE_APPLICATION_ERROR)"),
             detail=" ".join(_sentence(x) for x in (

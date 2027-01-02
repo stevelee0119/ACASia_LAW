@@ -117,6 +117,7 @@ def check_cause_of_action_elements(doc: NormalizedDocument) -> List[Finding]:
                     status=VerificationStatus.SUSPICIOUS,
                     severity=Severity.MEDIUM if len(missing_elements) >= 2 else Severity.LOW,
                     evidence_grade=EvidenceGrade.B,
+                    rule_id=features["rule_id"],
                     title=f"청구원인 요건사실 주장 누락 점검({rule['name']}): [{missing_str}] 보완 필요",
                     detail=(
                         f"서면에서 '{rule['name']}'을 주장하고 있으나, 소송실무상 필수 요건사실 중 "

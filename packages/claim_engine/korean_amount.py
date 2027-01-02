@@ -184,7 +184,7 @@ def words_digits_mismatches(doc: NormalizedDocument) -> List[Finding]:
             detail=(f"{h_prefix}같은 자리에 병기한 한글 금액 '{words.strip()}'은 {word_value:,}원이고 숫자 금액은 {digit_value:,}원이다"
                     f"(차이 {digit_value - word_value:,}원). 어느 쪽이 맞는지는 문서만으로 알 수 없으므로 원본을 확인해야 한다."),
             confidence=0.95, confidence_features=features, document_id=doc.document_id, engine=ENGINE_NAME,
-            tags=["CALCULATION", "AMOUNT"],
+            rule_id="AMOUNT.WORDS_MISMATCH", tags=["CALCULATION", "AMOUNT"],
             evidence=[Evidence.create(description=f"{h_prefix}한글·숫자 병기".strip(), grade=EvidenceGrade.A, document_id=doc.document_id,
                                       excerpt=excerpt[:200])]))
     return out

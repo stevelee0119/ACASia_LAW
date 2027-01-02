@@ -161,6 +161,7 @@ def quote_findings(checks: Sequence[QuoteCheck], *, document_id: Optional[str] =
             detail += f"\n원문에는 있으나 인용문에 빠진 한정 표현: {terms}. 생략으로 취지가 달라질 수 있다."
         out.append(Finding.create(
             type=finding_type,
+            rule_id="QUOTE.DIRECT_QUOTE_MISMATCH" if critical else "QUOTE.ELLIPSIS_REVIEW",
             status=check.status,
             severity=Severity.CRITICAL if critical else Severity.MEDIUM,
             evidence_grade=EvidenceGrade.A,

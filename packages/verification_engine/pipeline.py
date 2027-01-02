@@ -11,7 +11,6 @@ QUEUED → PARSING → ADVERSARIAL_SCANNING → OCR/EXTRACTING → PII_PROCESSIN
 from __future__ import annotations
 
 import asyncio
-import os
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -84,14 +83,14 @@ from packages.legal_engine.pleading_structure import (
     check_cause_of_action_elements,
     pleading_structure_findings,
 )
-from packages.claim_engine.korean_amount import words_digits_mismatches
-from packages.legal_engine.legal_rules import review_legal_rules
 from packages.claim_engine.cross_document_entities import verify_cross_document_entities
+from packages.legal_engine.legal_rules import review_legal_rules
 from packages.legal_engine.claim_review import provision_texts, review_claims
 from packages.legal_engine.internal_citation import (build_clause_index, check_references,
                                                     internal_citation_findings)
 from packages.legal_engine.omission import analyze_omissions, omission_findings
 
+from .checks import FACT_STAGES, FORM_STAGES, CheckContext, run_check_stages
 from .environment import preflight
 from .ai_document_detector import create_ai_detector_findings, detect_ai_document, reconcile_model_fact_remarks
 from .ai_residue import residue_findings, scan_residue
@@ -103,6 +102,10 @@ from .manifest import RunManifest, source_fingerprint
 from .scoring import aggregate_scores
 
 ENGINE_NAME = "verification_engine"
+
+# 검사 등록부(checks.py)가 이름으로 부르는 함수는 이 모듈의 이름표에서 찾는다. 이 모듈에 들여온 이름이 곧
+# 그 함수다. 쓰이지 않는 import처럼 보이는 위의 검사 함수들을 지우면 등록부가 그 이름을 찾지 못한다.
+CHECK_FUNCTIONS = globals()
 
 # RAG 자동 색인을 차단할 위험 수준 (제7.7장)
 QUARANTINE_SEVERITIES = {Severity.CRITICAL, Severity.HIGH}
@@ -954,7 +957,8 @@ class VerificationPipeline:
                 confidence=0.9, confidence_features={"pages": [item["page"] for item in low_pages],
                                                      "ocr_quality": {str(i["page"]): i.get("ocr_quality") for i in low_pages},
                                                      **({"ocr_fallback": fb_features} if fb_features else {})},
-                document_id=doc.document_id, engine=ENGINE_NAME, tags=["UNVERIFIED", "OCR_QUALITY"]))
+                document_id=doc.document_id, engine=ENGINE_NAME, rule_id="PARSE.OCR_LOW_QUALITY",
+                tags=["UNVERIFIED", "OCR_QUALITY"]))
         self.audit.record(
             AuditEventType.OCR if doc.structure.get("scanned_pdf") else AuditEventType.UPLOAD,
             {"document_id": doc.document_id, "parser": doc.parser_name, "sha256": doc.sha256,
@@ -980,6 +984,7 @@ class VerificationPipeline:
                     ),
                     document_id=doc.document_id,
                     engine=ENGINE_NAME,
+                    rule_id="PARSE.BODY_UNREADABLE",
                     tags=["UNVERIFIED"],
                 )
             )
@@ -999,6 +1004,8 @@ class VerificationPipeline:
                     detail="; ".join(doc.parse_warnings) or "파서를 적용할 수 없다.",
                     document_id=doc.document_id,
                     engine=ENGINE_NAME,
+                    rule_id=("PARSE.UNSUPPORTED_FORMAT" if doc.structure.get("unsupported_format")
+                             else "PARSE.PARSER_FAILED"),
                     tags=["UNVERIFIED"],
                 )
             )
@@ -1211,46 +1218,10 @@ class VerificationPipeline:
         result.claims = [c.to_dict() for c in claims]
         result.entities = [e.to_dict() for e in entities]
         result.events = [e.to_dict() for e in events]
-        with manifest.stage("arithmetic", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록(표 포함)",
-                            document_id=document.document_id, optional=True):
-            result.findings.extend(self.calculation.verify_document(doc))
-            # 한글·숫자 병기 금액 대조(v4 P4)
-            result.findings.extend(words_digits_mismatches(doc))
-        # 날짜 구간 일수·기간 경과 만료일 재계산(추가지시 G5)
-        with manifest.stage("period_recalculation", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(check_periods(doc))
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"기간 재계산 경고: {exc}")
-        with manifest.stage("timeline", result.findings, inputs=len(events), unit="사건(날짜)", document_id=document.document_id, optional=True):
-            result.findings.extend(analyze_timeline(events))
-            result.findings.extend(verify_dates_in_document(doc))
-            result.findings.extend(verify_vote_counts(doc))
-        # 법리 규칙 검토: 공식 원문 근거로 청구취지·주장의 형태를 점검한다(v2 Phase 6).
-        with manifest.stage("legal_rules", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(review_legal_rules(doc))
-                # 청구 구조: 전제가 반대인 청구의 단순 병합 여부 확인 요청(대립쌍 표, v6 P11)
-                result.findings.extend(pleading_structure_findings(doc))
-                # 청구원인 요건사실 점검 (LV-06, 개발/검증 플래그 하에서 활성화)
-                if os.environ.get("LV_ENABLE_CAUSE_OF_ACTION_REVIEW", "0") == "1":
-                    result.findings.extend(check_cause_of_action_elements(doc))
-                # 판례 취지·조문 인용문은 공식 원문 대조(verifier·source_review)와 의미 검토가 맡는다. 특정 사건번호·조문
-                # 원문을 코드에 넣어 두고 대조하던 정적 규칙(precedent_verifier)은 하드코딩이라 제거했다(v6 P0-2·3).
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"법리 규칙 검토 경고: {exc}")
-        # 증거 정합성: 호증 목록의 작성일·결번·인적사항, 진술서 형식(v2 R9)
-        with manifest.stage("evidence_consistency", result.findings, inputs=len(attachments.get("items", [])),
-                            unit="증거·첨부 항목", document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(check_evidence_consistency(doc))
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"증거 정합성 점검 경고: {exc}")
+        # 금액·기간·날짜·법리 규칙·증거 정합성 검사. 순서와 단계 이름, 오류 처리는 등록부(checks.py)에 있다.
+        check_context = CheckContext(doc=doc, document_id=document.document_id, findings=result.findings,
+                                     events=events, attachments=attachments, calculation=self.calculation)
+        run_check_stages(FACT_STAGES, check_context, manifest, result.warnings, CHECK_FUNCTIONS)
 
         # 외부 모델에 보내는 본문은 의미·적용 검토와 같은 기준으로 가린다. 문서 속 지시문 구간은 정책과 무관하게
         # 모델 입력에서 뺀다(v6 P3: 격리 문서도 지시문을 뺀 나머지 본문은 검토한다).
@@ -1420,22 +1391,9 @@ class VerificationPipeline:
         for finding in result.findings:
             finding.document_id = finding.document_id or doc.document_id
         # 인용마다 최종 판정 하나, 모든 finding에 필수 필드(v2 Phase 1)
-        # 본문의 달력에 없는 날짜(v5 3-8). 인용·증거표가 이미 판정한 날짜는 빼고, OCR 글자는 숫자 보정·신뢰도 반영.
-        with manifest.stage("calendar_dates", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(calendar_date_findings(doc, result.findings))
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"날짜 형식 검사 경고: {exc}")
-        # 법령 조문 표기 형식(0번 조문·항/목의 가지번호). 공식 조회 없이 알 수 있는 형식만 본다.
-        with manifest.stage("provision_form", result.findings, inputs=len(doc.body_blocks()), unit="본문 블록",
-                            document_id=document.document_id) as stage:
-            try:
-                result.findings.extend(provision_form_findings(doc))
-            except Exception as exc:  # pragma: no cover - 방어
-                stage.error = type(exc).__name__
-                result.warnings.append(f"조문 표기 형식 검사 경고: {exc}")
+        # 달력에 없는 날짜·조문 표기 형식. 앞 단계에서 나온 지적을 읽으므로 지금의 지적 목록을 넘긴다.
+        check_context.findings = result.findings
+        run_check_stages(FORM_STAGES, check_context, manifest, result.warnings, CHECK_FUNCTIONS)
         # AI 판별 모델의 사실 모순 지적을 결정론 재계산 결과와 맞춘다(추가지시 J2 및 TK-09).
         with manifest.stage("model_fact_reconcile", [], unit="모델의 사실 모순 지적", document_id=document.document_id) as stage:
             remarks = [f for f in result.findings if f.type == FindingType.MODEL_FACT_REMARK]
@@ -2359,7 +2317,8 @@ def parser_integrity_findings(doc) -> List[Finding]:
             confidence=0.9, confidence_features={"deterministic_rule": True, "defect_code": "MALFORMED_PDF",
                                                  "rule_id": "PARSE.MALFORMED_PDF", "problems": problems,
                                                  "parser_chain": doc.structure.get("parser_chain")},
-            document_id=doc.document_id, engine=ENGINE_NAME, tags=["PARSER", "MALFORMED_PDF"]))
+            document_id=doc.document_id, engine=ENGINE_NAME, rule_id="PARSE.MALFORMED_PDF",
+            tags=["PARSER", "MALFORMED_PDF"]))
     for item in doc.structure.get("parser_disagreement") or []:
         out.append(Finding.create(
             type=FindingType.PARSE_ERROR, status=VerificationStatus.SUSPICIOUS, severity=Severity.LOW,
@@ -2369,7 +2328,8 @@ def parser_integrity_findings(doc) -> List[Finding]:
                     f"{item['overlap']:.0%}. 글자층 손상이나 조작일 수 있으므로 화면과 대조해야 한다."),
             confidence=0.6, confidence_features={"deterministic_rule": True, "defect_code": "PARSER_DISAGREEMENT",
                                                  "rule_id": "PARSE.PARSER_DISAGREEMENT", **item},
-            document_id=doc.document_id, page=item["page"], engine=ENGINE_NAME, tags=["PARSER"]))
+            document_id=doc.document_id, page=item["page"], engine=ENGINE_NAME,
+            rule_id="PARSE.PARSER_DISAGREEMENT", tags=["PARSER"]))
     return out
 
 

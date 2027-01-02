@@ -72,6 +72,7 @@ def scan_redaction(doc: NormalizedDocument) -> List[Finding]:
                 block_id=covered[0]["block_id"],
                 bbox=BBox(*covered[0]["bbox"]),
                 engine=ENGINE_NAME,
+                rule_id="FORENSIC.REDACTION",
                 meta_message_type=MetaMessageType.MM2_RESIDUAL,
                 forensic_level=ForensicLevel.CRITICAL,
                 sealed_excerpt="\n".join(c["text"] for c in covered)[:2000],

@@ -24,13 +24,13 @@ def date_context(as_of=None, incident_date=None, current_date=None):
             "advisory_only": True}
 
 
-def _mismatch(verdict, title, detail, excerpt):
+def _mismatch(verdict, title, detail, excerpt, *, rule_id: str):
     citation = verdict.citation
     ids = [r.source_record_id for r in verdict.source_records]
     verdict.findings.append(Finding.create(
         type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.CONTRADICTED,
         severity=Severity.MEDIUM, evidence_grade=EvidenceGrade.A,
-        title=title, detail=detail, document_id=citation.document_id,
+        title=title, detail=detail, rule_id=rule_id, document_id=citation.document_id,
         block_id=citation.block_id, page=citation.page, span=citation.span,
         engine="legal_engine", source_record_ids=ids, tags=["LEGAL", "SOURCE_TEXT"],
         evidence=[Evidence.create(description="조회한 공식 버전의 원문", grade=EvidenceGrade.A,
@@ -134,7 +134,8 @@ def verify_statute_source(verifier, citation, *, as_of=None, incident_date=None,
         else:
             # An unresolved alias (including a failed detail parse) is not a nonexistent law.
             verdict.notes.append("법령 약칭 후보를 확인하지 못했다. 정식명칭·조회 상태를 확인해야 한다")
-            verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], retried.source_record))
+            verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], retried.source_record,
+                                                                 rule_id="LAW.UNVERIFIED_ALIAS_UNRESOLVED"))
             return verdict
     inferred = None
     if response.ok and (response.message or "").startswith("EXACT_LAW_NOT_FOUND:") and not alias \
@@ -143,7 +144,8 @@ def verify_statute_source(verifier, citation, *, as_of=None, incident_date=None,
         inferred, retried = _infer_abbreviation(verifier, verdict, citation, as_of, current_date)
         if inferred is not None and retried is None:
             # 후보는 골랐으나 그 법령의 연혁·전문 조회를 마치지 못했다: 부존재가 아니라 미확인이다.
-            verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], None))
+            verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], None,
+                                                                 rule_id="LAW.UNVERIFIED_ABBREVIATION_CANDIDATE_LOOKUP"))
             return verdict
         if inferred is not None:
             inferred["original"] = response
@@ -153,7 +155,8 @@ def verify_statute_source(verifier, citation, *, as_of=None, incident_date=None,
         return verdict
     if not response.ok or not response.complete or len(response.records) != 1:
         verdict.notes.append(response.message or "완전한 시행법 연혁과 전문을 확보하지 못했다")
-        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], response.source_record))
+        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], response.source_record,
+                                                             rule_id="LAW.UNVERIFIED_STATUTE_LOOKUP_INCOMPLETE"))
         return verdict
     official = response.records[0]
     verdict.official_record = official
@@ -243,7 +246,7 @@ def verify_statute_source(verifier, citation, *, as_of=None, incident_date=None,
             verdict.status = VerificationStatus.CONTRADICTED
             _mismatch(verdict, "지정 조항호목의 공식 원문과 인용문 불일치",
                       "조회한 시행 버전의 해당 조항호목에 대한 문언 대조 결과이다. 사건 적용 결론은 아니다.",
-                      provision["text"])
+                      provision["text"], rule_id="LAW.PROVISION_QUOTE_MISMATCH")
         elif level != "VERIFIED":
             verdict.notes.append("직접 인용문은 해당 조항호목 원문 대조가 더 필요하다")
     else:
@@ -314,6 +317,7 @@ def _offense_name_check(verdict, official, provision):
     verdict.findings.append(Finding.create(
         type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.SUSPICIOUS, severity=Severity.MEDIUM,
         evidence_grade=EvidenceGrade.A,
+        rule_id="LEGAL.OFFENSE_NAME_VS_ARTICLE_TITLE",
         title=f"조문 제목과 서면이 적은 죄명이 다르다: {compared} — 서면 '{named.group('name')}죄' / 조문 제목 '{title}'",
         detail=(f"조회한 시행 버전의 {compared} 제목은 '{title}'이다. 서면은 이 조문을 '{named.group('name')}죄'의 근거로 적었다. "
                 + (f"같은 법에서 제목에 '{'·'.join(stems)}'이(가) 든 조문: {', '.join(others)}. " if others else "")
@@ -375,6 +379,8 @@ def _compare_asserted_content(verdict, provision):
         verdict.findings.append(Finding.create(
             type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.CONTRADICTED,
             severity=Severity.HIGH, evidence_grade=EvidenceGrade.A if exact_version else EvidenceGrade.B,
+            rule_id=("LAW.STATUTORY_MISQUOTATION" if outcome.get("basis") == "STATUTORY_MISQUOTATION"
+                     else "LAW.STATUTORY_APPLICATION_CONFLICT"),
             title=f"조문 취지·준용 규정과 상충되는 주장이다: {compared}",
             detail=(f"비교 대상 조문: {compared}. 문서의 주장: '{claim}'. "
                     f"사유: {outcome.get('reason', '')}. "
@@ -398,6 +404,7 @@ def _compare_asserted_content(verdict, provision):
     verdict.findings.append(Finding.create(
         type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.CONTRADICTED,
         severity=Severity.HIGH, evidence_grade=EvidenceGrade.A if exact_version else EvidenceGrade.B,
+        rule_id="LAW.PROVISION_NUMERIC_MISMATCH",
         title=f"조문 본문과 수치가 다르다: {compared} ({pairs})",
         detail=(f"비교 대상 조문: {compared}. 문서가 이 조문의 내용으로 적은 기간·비율이 조회한 시행 버전의 조문 본문과 다르다. "
                 + ("" if exact_version else "기준일이 없어 현행(조회) 버전과 비교했다. 사건 당시 시행 버전이 다르면 "
@@ -423,6 +430,7 @@ def _modality_finding(verdict, provision, claim, modality, compared, ids, exact_
     return Finding.create(
         type=FindingType.LEGAL_ARGUMENT_INVALID, status=VerificationStatus.CONTRADICTED, severity=Severity.HIGH,
         evidence_grade=EvidenceGrade.A if exact_version else EvidenceGrade.B,
+        rule_id=f"CLAIM.{kind}",
         title=f"{heading}: {compared} — 문서 {modality['claimed']} / 조문 {modality['official']}",
         detail=(f"비교 대상 조문: {compared}. 문서는 '{modality['act']}'을(를) {modality['claimed']}로 적었으나 조회한 조문 본문은 "
                 f"{modality['official']}로 정한다. 재량과 의무의 차이는 처분의 위법성 판단 등 결론을 바꿀 수 있다. "
@@ -577,6 +585,7 @@ def _law_absent(verdict, response, verifier=None):
         verdict.findings.append(Finding.create(
             type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.PARTIALLY_VERIFIED,
             severity=Severity.INFO, evidence_grade=EvidenceGrade.B,
+            rule_id="LAW.FOUND_IN_USER_REFERENCES",
             title=f"사용자 참고자료 대조 대상 규범: {citation.law_name}",
             detail=f"공식 법령 목록에 없는 규범이나, 읽은 참고자료 「{matched_ref}」와 제목이 일치하여 참고자료 원문 대조 대상으로 분류함.",
             document_id=citation.document_id, block_id=citation.block_id, page=citation.page, span=citation.span,
@@ -602,6 +611,7 @@ def _law_absent(verdict, response, verifier=None):
         verdict.findings.append(Finding.create(
             type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.NOT_FOUND, severity=Severity.LOW,
             evidence_grade=EvidenceGrade.B,
+            rule_id="LAW.NOT_IN_STATUTE_LIST_INTERNAL_RULE",
             title=f"법령 목록에서 찾지 못한 규범(내부 규정·지침 가능): {citation.law_name}",
             detail=("국가법령정보 법령 목록에서 같은 이름의 법령을 찾지 못했다(조회 범위 내 미발견). "
                     + (f"비슷한 이름: {', '.join(candidates)}. " if candidates else "")
@@ -644,6 +654,7 @@ def _law_absent(verdict, response, verifier=None):
         verdict.findings.append(Finding.create(
             type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.UNVERIFIED, severity=Severity.MEDIUM,
             evidence_grade=EvidenceGrade.C,
+            rule_id="LAW.ABBREVIATION_UNRESOLVED",
             title=f"약칭으로 보이나 정식 법령을 확정하지 못함: {citation.law_name}",
             detail=detail,
             document_id=citation.document_id, block_id=citation.block_id, page=citation.page, span=citation.span,
@@ -660,6 +671,7 @@ def _law_absent(verdict, response, verifier=None):
     verdict.findings.append(Finding.create(
         type=FindingType.STATUTE_NONEXISTENT, status=VerificationStatus.NOT_FOUND, severity=Severity.CRITICAL,
         evidence_grade=EvidenceGrade.B,
+        rule_id="LAW.NOT_FOUND_LAW",
         title=f"법령 목록에서 찾지 못한 법령(NOT_FOUND_LAW): {citation.law_name}",
         detail=("국가법령정보 법령 목록에서 같은 이름의 법령을 찾지 못했다(조회 범위 내 미발견, 부존재 확정 아님). "
                 + (f"비슷한 이름: {', '.join(candidates)}. " if candidates else "비슷한 이름의 법령도 없다. ")
@@ -717,7 +729,8 @@ def _admin_rule_lookup(verdict, verifier) -> bool:
         verdict.status = VerificationStatus.UNVERIFIED
         verdict.levels.update(existence="UNVERIFIED", article="UNVERIFIED", provision="UNVERIFIED")
         verdict.notes.append(listed.message or "행정규칙 공식 목록 검색을 완료하지 못했다")
-        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], listed.source_record))
+        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], listed.source_record,
+                                                             rule_id="LAW.UNVERIFIED_ADMIN_RULE_LIST_INCOMPLETE"))
         return True
     same = [r for r in listed.records if _same_rule_name(citation.law_name, r.get("rule_name"))]
     if not same:
@@ -773,7 +786,8 @@ def _ordinance_lookup(verdict, verifier, law_candidates):
         verdict.notes.append(f"「{citation.law_name}」은(는) 자치법규 형태라 법령 목록에 없는 것이 정상이다. "
                              "자치법규 목록 조회를 완료하지 못해 존재 여부를 확인하지 못했다")
         verdict.findings.append(verifier._unverified_finding(
-            citation, verdict.notes[-1], response.source_record if response is not None else None))
+            citation, verdict.notes[-1], response.source_record if response is not None else None,
+            rule_id="LAW.UNVERIFIED_ORDINANCE_LOOKUP_INCOMPLETE"))
         return
     records = response.records
     if records and all(r.get("match") == "exact" for r in records) and len(records) == 1:
@@ -799,6 +813,7 @@ def _ordinance_lookup(verdict, verifier, law_candidates):
                 verdict.findings.append(Finding.create(
                     type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.NOT_FOUND, severity=Severity.HIGH,
                     evidence_grade=EvidenceGrade.B,
+                    rule_id="LAW.ORDINANCE_ARTICLE_NOT_FOUND",
                     title=f"자치법규 현행 본문에 없는 조문: {citation.law_name} 제{citation.article}조",
                     detail=(f"자치법규 목록에서 확인한 「{record.get('ordinance_name')}」의 현행 본문 조문 {len(articles)}개에 "
                             f"제{citation.article}조가 없다. 개정 전 조문이었는지는 확인하지 않았다."),
@@ -824,6 +839,7 @@ def _ordinance_lookup(verdict, verifier, law_candidates):
     verdict.findings.append(Finding.create(
         type=FindingType.STATUTE_NONEXISTENT, status=VerificationStatus.NOT_FOUND, severity=Severity.HIGH,
         evidence_grade=EvidenceGrade.B,
+        rule_id="LAW.ORDINANCE_NOT_FOUND",
         title=f"자치법규 목록에서 찾지 못한 조례: {citation.law_name}",
         detail=("국가법령정보 자치법규 목록에서 같은 이름(지자체 이름을 뺀 이름 끝 일치 포함)의 자치법규를 찾지 못했다"
                 "(조회 범위 내 미발견, 부존재 확정 아님). 지자체명·조례명 오기, 폐지 여부를 원문으로 확인해야 한다."),
@@ -859,6 +875,7 @@ def _article_absent(verdict, official, provision, as_of):
     verdict.findings.append(Finding.create(
         type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.NOT_FOUND,
         severity=Severity.HIGH, evidence_grade=EvidenceGrade.A,
+        rule_id="LAW.ARTICLE_NOT_IN_STATUTE",
         title=f"조회한 시행 버전의 전체 조문에서 해당 조문을 찾지 못함: {compared}",
         detail=(f"법령은 공식 기록으로 확인했다. {scope}를 모두 대조했으나 {compared}에 해당하는 제{citation.article}조는 없다. "
                 f"({basis} 기준) 조문 번호 오기, 다른 시행 버전의 조문, 부칙 조항일 수 있으므로 "
@@ -913,6 +930,7 @@ def verify_decision_source(verifier, citation):
     matches = [r for r in matches if r not in others]
     if not matches:
         _authority_not_found(verdict, "법제처 법령해석례" if interpretation else "행정심판 재결례",
+                             rule_id="LAW.INTERPRETATION_NOT_FOUND" if interpretation else "LAW.ADMIN_APPEAL_NOT_FOUND",
                              nearby="같은 번호의 기록은 다른 위원회 것이다: " + ", ".join(
                                  str(r.get("court")) for r in others[:3]) if others else "")
         return verdict
@@ -941,6 +959,7 @@ def verify_decision_source(verifier, citation):
         ids = [r.source_record_id for r in verdict.source_records]
         verdict.findings.append(Finding.create(
             type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.PARTIALLY_VERIFIED, severity=Severity.INFO,
+            rule_id="LAW.DECISION_AGENCY_NAME_CHECK",
             evidence_grade=EvidenceGrade.B, title=f"재결기관 표기 확인: {citation.raw_text}", detail=note + ".",
             document_id=citation.document_id, block_id=citation.block_id, page=citation.page, span=citation.span,
             engine="legal_engine", source_record_ids=ids, tags=["LEGAL", "PUBLIC_AUTHORITY"],
@@ -957,7 +976,8 @@ def verify_decision_source(verifier, citation):
         verdict.status = VerificationStatus.CONTRADICTED
         description = "; ".join(f"{field}: 문서 {doc} / 공식 {off}" for field, doc, off in mismatches)
         verdict.notes.append(description)
-        _mismatch(verdict, "해석례·재결례 번호·일자 등이 공식 기록과 다름", description, official["full_text"])
+        _mismatch(verdict, "해석례·재결례 번호·일자 등이 공식 기록과 다름", description, official["full_text"],
+                  rule_id="LAW.DECISION_METADATA_MISMATCH")
     if citation.quoted_text:
         level, ratio = verifier._compare_quote(citation.quoted_text, official["full_text"])
         verdict.levels["quote"] = level
@@ -965,12 +985,13 @@ def verify_decision_source(verifier, citation):
         if level == "CONTRADICTED":
             verdict.status = VerificationStatus.CONTRADICTED
             _mismatch(verdict, "해석례·재결례 공식 전문과 인용문 불일치",
-                      "공식 전문 문언 대조이며 사건 적용 결론은 아니다.", official["full_text"])
+                      "공식 전문 문언 대조이며 사건 적용 결론은 아니다.", official["full_text"],
+                      rule_id="LAW.DECISION_QUOTE_MISMATCH")
     verdict.notes.append("해석례·재결례의 존재·전문 확인과 사건 적용 가능성 판단은 별도이다")
     return verdict
 
 
-def _authority_not_found(verdict, label, *, numbered=True, nearby=""):
+def _authority_not_found(verdict, label, *, rule_id: str, numbered=True, nearby=""):
     """공식 목록을 끝까지 읽고도 같은 번호가 없을 때. 수록 범위 밖일 수 있어 부존재로 단정하지 않는다.
 
     DB가 모든 재결·해석을 싣지 않으므로 판례 미발견(CASE_NOT_FOUND)과 달리 문서 차단·AI 작성 판별의 근거로 쓰지 않는
@@ -989,6 +1010,7 @@ def _authority_not_found(verdict, label, *, numbered=True, nearby=""):
         verdict.levels["existence"] = "NOT_FOUND"
     verdict.findings.append(Finding.create(
         type=FindingType.LAW_CITATION_ERROR, status=verdict.status, severity=Severity.MEDIUM if numbered else Severity.INFO,
+        rule_id=rule_id,
         evidence_grade=EvidenceGrade.B, title=f"조회 범위 내에서 찾지 못한 재결례·해석례 인용: {citation.raw_text}",
         detail=(f"국가법령정보 {label} DB에서 번호 '{citation.case_number}'와 같은 기록을 찾지 못했다. DB가 모든 재결·해석을 싣는 것은 "
                 "아니므로 부존재로 단정하지 않는다. 번호·일자 오기 여부와 원문을 확인해야 한다."
@@ -1020,13 +1042,13 @@ def _verify_public_authority(verifier, verdict, source):
         if matches:
             break
     if not matches:
-        _authority_not_found(verdict, source.label, numbered=source.numbered)
+        _authority_not_found(verdict, source.label, rule_id="LAW.PUBLIC_AUTHORITY_NOT_FOUND", numbered=source.numbered)
         return verdict
     same_day = [r for r in matches if r["decision_date"] == citation.decision_date]
     if (source.dated or len(matches) > 1) and citation.decision_date and not same_day and all(r["decision_date"] for r in matches):
         # 부서 문서번호는 해마다 되풀이된다. 날짜가 다르면 그 회신을 찾은 것도, 틀린 것으로 확인한 것도 아니다.
         days = ", ".join(sorted({r["decision_date"] for r in matches})[:3])
-        _authority_not_found(verdict, source.label, numbered=source.numbered,
+        _authority_not_found(verdict, source.label, rule_id="LAW.PUBLIC_AUTHORITY_DATE_NOT_MATCHED", numbered=source.numbered,
                              nearby=f"같은 번호의 기록은 일자가 다르다: {days}")
         return verdict
     matches = same_day or matches
@@ -1053,7 +1075,8 @@ def _verify_public_authority(verifier, verdict, source):
         verdict.levels["metadata"] = "CONTRADICTED"
         description = "; ".join(f"{field}: 문서 {doc} / 공식 {off}" for field, doc, off in mismatches)
         verdict.notes.append(description)
-        _mismatch(verdict, "해석례·재결례 번호·일자 등이 공식 기록과 다름", description, official.get("full_text") or official["case_name"])
+        _mismatch(verdict, "해석례·재결례 번호·일자 등이 공식 기록과 다름", description, official.get("full_text") or official["case_name"],
+                  rule_id="LAW.PUBLIC_AUTHORITY_METADATA_MISMATCH")
     verdict.notes.append(f"{source.label}에서 존재를 확인했다. 취지·사건 적용 가능성은 별도로 확인해야 한다")
     return verdict
 
@@ -1124,7 +1147,8 @@ def verify_admin_rule_source(verifier, citation):
     fetch = getattr(verifier.registry.law, "fetch_admin_rule", None)
     if search is None or fetch is None:
         verdict.notes.append("행정규칙 공식 조회 경로가 지원되지 않아 확인하지 못했다")
-        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1]))
+        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1],
+                                                             rule_id="LAW.UNVERIFIED_ADMIN_RULE_LOOKUP_UNSUPPORTED"))
         return verdict
     agency = attrs.get("issuing_agency")
     kind = attrs.get("rule_kind")
@@ -1134,7 +1158,8 @@ def verify_admin_rule_source(verifier, citation):
     verdict.source_records.extend(response.source_records)
     if not response.ok or not response.complete:
         verdict.notes.append(response.message or "행정규칙 공식 목록 검색을 완료하지 못했다")
-        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], response.source_record))
+        verdict.findings.append(verifier._unverified_finding(citation, verdict.notes[-1], response.source_record,
+                                                             rule_id="LAW.UNVERIFIED_ADMIN_RULE_SEARCH_INCOMPLETE"))
         return verdict
     from packages.source_adapters.law_go_kr import _same_law_name
 
@@ -1174,6 +1199,7 @@ def verify_admin_rule_source(verifier, citation):
             verdict.findings.append(Finding.create(
                 type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.PARTIALLY_VERIFIED,
                 severity=Severity.INFO, evidence_grade=EvidenceGrade.B,
+                rule_id="LAW.ADMIN_RULE_FOUND_IN_USER_REFERENCES",
                 title=f"사용자 참고자료 대조 대상 행정규칙: {alias or name or citation.raw_text}",
                 detail=f"공식 행정규칙 목록에서 확인되지 않았으나, 읽은 참고자료 「{matched_ref}」와 제목이 일치하여 참고자료 원문 대조 대상으로 분류함.",
                 document_id=citation.document_id, block_id=citation.block_id, page=citation.page, span=citation.span,
@@ -1192,6 +1218,7 @@ def verify_admin_rule_source(verifier, citation):
         verdict.findings.append(Finding.create(
             type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.NOT_FOUND,
             severity=Severity.MEDIUM, evidence_grade=EvidenceGrade.B,
+            rule_id="LAW.ADMIN_RULE_NOT_FOUND",
             title=f"조회 범위 내에서 찾지 못한 행정규칙 인용: {citation.raw_text}",
             detail=verdict.notes[-1], document_id=citation.document_id, block_id=citation.block_id,
             page=citation.page, span=citation.span, engine="legal_engine", source_record_ids=ids,
@@ -1226,7 +1253,8 @@ def verify_admin_rule_source(verifier, citation):
     if mismatches:
         description = "; ".join(f"{f}: 문서 {d} / 공식 {o}" for f, d, o in mismatches)
         verdict.notes.append(description)
-        _mismatch(verdict, "행정규칙 식별정보 불일치", description, str(official.get("full_text") or "")[:300])
+        _mismatch(verdict, "행정규칙 식별정보 불일치", description, str(official.get("full_text") or "")[:300],
+                  rule_id="LAW.ADMIN_RULE_IDENTITY_MISMATCH")
     complete = bool(detail.ok and detail.complete and official.get("articles") is not None)
     if citation.article:
         if not complete:
@@ -1337,6 +1365,7 @@ def _abbreviation_inferred(verdict, candidate, provision_status):
     verdict.findings.append(Finding.create(
         type=FindingType.LAW_CITATION_ERROR, status=VerificationStatus.PARTIALLY_VERIFIED, severity=Severity.LOW,
         evidence_grade=EvidenceGrade.B,
+        rule_id="LAW.ABBREVIATION_INFERRED",
         title=f"비공식 약칭으로 적힌 법령(추정: {candidate['law_name']}): {citation.law_name}",
         detail=(f"공식 법령 목록에 '{citation.law_name}'이라는 이름은 없다. 공식 목록을 조회한 후보 {count}개 중 "
                 f"우선 후보 「{candidate['law_name']}」(법령 ID {candidate['law_id']})로 추정했다. {phrase}. "

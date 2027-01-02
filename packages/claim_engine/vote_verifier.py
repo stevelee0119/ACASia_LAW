@@ -91,6 +91,7 @@ def verify_vote_counts(doc: NormalizedDocument) -> List[Finding]:
                         block_id=block.block_id,
                         page=block.page,
                         engine=ENGINE_NAME,
+                        rule_id="VOTE.COUNT_EXCEEDED",
                         tags=["FACT", "COUNT", "VOTE_CONTRADICTION", "ARITHMETIC"],
                         evidence=[
                             Evidence.create(

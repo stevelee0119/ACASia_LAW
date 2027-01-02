@@ -317,7 +317,7 @@ def digit_transposition(a: str, b: str) -> bool:
 
 
 def _finding(kind: str, scope: str, title: str, detail: str, members: List[Dict[str, Any]], grade: EvidenceGrade,
-             status: VerificationStatus, names: Dict[str, str], **extra: Any) -> Finding:
+             status: VerificationStatus, names: Dict[str, str], *, rule_id: str, **extra: Any) -> Finding:
     docs = list(dict.fromkeys(m["document_id"] for m in members))
     return Finding.create(
         type=FindingType.CROSS_DOCUMENT_CONTRADICTION, status=status,
@@ -326,8 +326,8 @@ def _finding(kind: str, scope: str, title: str, detail: str, members: List[Dict[
         confidence_features={"deterministic_rule": True, "rule_id": f"FACT.{kind}", "defect_code": DEFECT_CODE,
                              "scope": scope, "documents": docs, "facts": members[:10], "differences": title,
                              "sources": [{"document_id": d} for d in docs], **extra},
-        document_id=docs[0], engine=ENGINE_NAME, tags=["CROSS_DOCUMENT" if scope == "CROSS_DOCUMENT" else "IN_DOCUMENT",
-                                                       "FACT_STORE"],
+        document_id=docs[0], engine=ENGINE_NAME, rule_id=rule_id,
+        tags=["CROSS_DOCUMENT" if scope == "CROSS_DOCUMENT" else "IN_DOCUMENT", "FACT_STORE"],
         evidence=[Evidence.create(description=f"{names.get(m['document_id'], m['document_id'])} {m['segment']}의 기재",
                                   grade=grade, document_id=m["document_id"], excerpt=m["excerpt"])
                   for m in members[:6]])
@@ -355,7 +355,7 @@ def _in_document(store: List[Dict[str, Any]], names: Dict[str, str]) -> List[Fin
                 out.append(_finding("INJURY_SIDE", "IN_DOCUMENT", f"같은 문서 안에서 {part}의 좌·우가 다르다: {label}",
                                     f"한 문서 안에서 {part} 부위를 서로 반대쪽으로 적었다(본문과 첨부 사본의 대조 포함). 어느 기재가 "
                                     "맞는지 원본으로 확인해야 한다.", members, EvidenceGrade.B,
-                                    VerificationStatus.CONTRADICTED, names))
+                                    VerificationStatus.CONTRADICTED, names, rule_id="FACT.INJURY_SIDE"))
         # 같은 역할(원고 등)의 가명 표기가 다르다. 당사자가 여럿이라고 밝힌 역할은 보지 않는다.
         for role in dict.fromkeys(f["key"] for f in facts if f["attribute"] == "party_name"):
             members = [f for f in facts if f["attribute"] == "party_name" and f["key"] == role]
@@ -367,7 +367,7 @@ def _in_document(store: List[Dict[str, Any]], names: Dict[str, str]) -> List[Fin
                 out.append(_finding("PARTY_NAME", "IN_DOCUMENT", f"같은 문서 안에서 {role} 성명 표기가 다르다: {label}",
                                     f"한 문서 안에서 {role}을(를) 서로 다른 성명으로 적었다. 당사자가 여럿이라는 기재가 없으므로 "
                                     "표기 오류인지 확인해야 한다.", members, EvidenceGrade.B,
-                                    VerificationStatus.CONTRADICTED, names, names_found=dict(counts)))
+                                    VerificationStatus.CONTRADICTED, names, names_found=dict(counts), rule_id="FACT.PARTY_NAME"))
     return out
 
 
@@ -386,7 +386,7 @@ def _cross_document(group: List[str], store: List[Dict[str, Any]], names: Dict[s
             label = ", ".join(f"{names[d]} {v}측" for d, v in single.items())
             out.append(_finding("INJURY_SIDE", "CROSS_DOCUMENT", f"문서마다 {part}의 좌·우가 다르다: {label}",
                                 f"같은 사건 문서에서 {part} 부위를 서로 반대쪽으로 적었다. 어느 기재가 맞는지 원본(진료기록 등)으로 "
-                                "확인해야 한다.", members, EvidenceGrade.B, VerificationStatus.CONTRADICTED, names))
+                                "확인해야 한다.", members, EvidenceGrade.B, VerificationStatus.CONTRADICTED, names, rule_id="FACT.INJURY_SIDE"))
 
     incidents: Dict[str, Set[str]] = {}
     for f in facts:
@@ -398,7 +398,7 @@ def _cross_document(group: List[str], store: List[Dict[str, Any]], names: Dict[s
         label = ", ".join(f"{names[d]} {v}" for d, v in single.items())
         out.append(_finding("INCIDENT_DATE", "CROSS_DOCUMENT", f"문서마다 사고일(사건일)이 다르다: {label}",
                             "같은 사건 문서가 사고·사건이 일어난 날을 서로 다르게 적었다.", members, EvidenceGrade.B,
-                            VerificationStatus.CONTRADICTED, names))
+                            VerificationStatus.CONTRADICTED, names, rule_id="FACT.INCIDENT_DATE"))
 
     amounts: Dict[str, Dict[str, Any]] = {}
     for f in facts:
@@ -416,7 +416,7 @@ def _cross_document(group: List[str], store: List[Dict[str, Any]], names: Dict[s
                                 ("같은 숫자의 자리만 바뀐 금액이다. 기재 오류일 가능성이 있어 확인해야 한다. " if transposed else "")
                                 + "청구취지 변경(확장·감축)인지, 기재 오류인지 사람이 확인한다.",
                                 list(amounts.values()), EvidenceGrade.C, VerificationStatus.SUSPICIOUS, names,
-                                digit_transposition=transposed))
+                                digit_transposition=transposed, rule_id="FACT.CLAIM_AMOUNT"))
 
     # 같은 의미의 금액(피해액·편취금·변제액·합의금)이 문서마다 다르다(v5 3-4). 한 문서에 같은 묶음의 금액이 여럿이면
     # (분할 변제 등) 그 문서는 비교하지 않는다.
@@ -438,7 +438,7 @@ def _cross_document(group: List[str], store: List[Dict[str, Any]], names: Dict[s
                                 "어느 기재가 맞는지 원본으로 확인해야 한다.", members,
                                 EvidenceGrade.B if transposed else EvidenceGrade.C,
                                 VerificationStatus.CONTRADICTED if transposed else VerificationStatus.SUSPICIOUS, names,
-                                digit_transposition=transposed))
+                                digit_transposition=transposed, rule_id="FACT.CONTEXT_AMOUNT"))
     out.extend(_statement_vs_claim(facts, names, "CROSS_DOCUMENT"))
 
     roles: Dict[str, Dict[str, Counter]] = {}
@@ -452,7 +452,7 @@ def _cross_document(group: List[str], store: List[Dict[str, Any]], names: Dict[s
             label = ", ".join(f"{names[d]} {v}" for d, v in main.items())
             out.append(_finding("PARTY_NAME", "CROSS_DOCUMENT", f"문서마다 {role} 성명 표기가 다르다: {label}",
                                 f"같은 사건 문서가 {role}을(를) 서로 다른 성명으로 적었다.", members, EvidenceGrade.B,
-                                VerificationStatus.CONTRADICTED, names))
+                                VerificationStatus.CONTRADICTED, names, rule_id="FACT.PARTY_NAME"))
     return out
 
 
@@ -475,7 +475,7 @@ def _statement_vs_claim(facts: List[Dict[str, Any]], names: Dict[str, str], scop
                                 "없으면 기재 오류인지 사람이 확인한다.", [total, claim],
                                 EvidenceGrade.B if transposed else EvidenceGrade.C,
                                 VerificationStatus.CONTRADICTED if transposed else VerificationStatus.SUSPICIOUS, names,
-                                digit_transposition=transposed))
+                                digit_transposition=transposed, rule_id="FACT.STATEMENT_TOTAL"))
             break
     return out
 

@@ -790,6 +790,7 @@ def _to_finding(doc: NormalizedDocument, match: ClaimMatch, reading) -> Finding:
            else Severity.MEDIUM)
     return Finding.create(
         type=kind, status=VerificationStatus(match.status),
+        rule_id=f"CLAIM.{match.claim_type}",
         severity=sev,
         evidence_grade=grade,
         title=f"법리 검토({_TYPE_LABELS[match.claim_type]}): {match.judgment} — '{match.sentence[:70]}'",

@@ -131,6 +131,8 @@ def analyze_timeline(events: list[Event]) -> list[Finding]:
                     detail=f"{review[1]} {rule}" if review else rule,
                     document_id=second.document_id, block_id=second.block_id, page=second.page,
                     engine=ENGINE_NAME, advisory_only=True, tags=["TIMELINE", "CONTEXT_REQUIRED"],
+                    # 순서 규칙(ORDER_RULES)마다, 그리고 보충한 연도가 의심되는 경우를 따로 센다
+                    rule_id=f"TIMELINE.{'YEAR_DOUBT' if year_doubt else 'ORDER'}.{second_kind}_BEFORE_{first_kind}",
                     confidence_features={"identity": list(_identity(first)), "rule": rule,
                                          "sources": [_location(first), _location(second)],
                                          "extraction_confidence_is_probability": False,
@@ -196,6 +198,7 @@ def cross_document_contradictions(events_by_document: dict[str, list[Event]]) ->
                     if identified else "불일치 후보입니다. 같은 사건·당사자·개별 행위인지 먼저 확인하세요."),
                 engine=ENGINE_NAME, document_id=second.document_id, block_id=second.block_id, page=second.page,
                 advisory_only=True, tags=["CROSS_DOCUMENT", "ASSERTION_CONFLICT" if identified else "IDENTITY_UNCERTAIN"],
+                rule_id="XDOC.EVENT_VALUE_CONFLICT" if identified else "XDOC.EVENT_CONFLICT_CANDIDATE",
                 confidence_features={"comparison_scope": "EXPLICIT_EVENT" if identified else "CANDIDATE",
                                      "differences": differences, "sources": [_location(first), _location(second)],
                                      "evidence_relationship": "UNASSESSED"},

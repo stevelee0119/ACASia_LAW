@@ -284,6 +284,9 @@ class Finding:
     evidence: List[Evidence] = field(default_factory=list)
     source_record_ids: List[str] = field(default_factory=list)
     engine: str = ""
+    rule_id: str = ""
+    """이 지적을 낸 판단 경로의 이름(한 경로에 이름 하나). 규칙별 성적을 세는 기준이다.
+    `confidence_features["rule_id"]`는 옛 이름표로 남아 있고, 여러 경로가 한 이름을 나눠 쓰기도 한다."""
     meta_message_type: Optional[MetaMessageType] = None
     forensic_level: Optional[ForensicLevel] = None
     adversarial_class: Optional[AdversarialClass] = None
@@ -332,6 +335,7 @@ class Finding:
             "bbox": self.bbox.as_tuple() if self.bbox else None,
             "span": list(self.span) if self.span else None,
             "engine": self.engine,
+            "rule_id": self.rule_id or str((self.confidence_features or {}).get("rule_id") or ""),
             "meta_message_type": str(self.meta_message_type) if self.meta_message_type else None,
             "forensic_level": str(self.forensic_level) if self.forensic_level else None,
             "adversarial_class": str(self.adversarial_class) if self.adversarial_class else None,

@@ -121,6 +121,7 @@ def _fabrication_finding(c: Any, doc: Any) -> Finding:
         status=VerificationStatus.SUSPICIOUS,
         severity=Severity.HIGH,
         evidence_grade=EvidenceGrade.B,
+        rule_id="ARG.IMPOSSIBLE_CASE_NUMBER",
         title=f"성립할 수 없는 사건번호에 근거한 법률 주장: {c.raw_text}",
         detail=("사건번호의 연도 또는 사건부호가 실재할 수 없는 값입니다. 공식 DB 수록 여부와 "
                 "무관하게 그 표기로는 사건이 존재할 수 없습니다. 법률 인용 오류이며 작성 주체의 "
@@ -888,6 +889,7 @@ async def verify_argument_validity(
                         status=VerificationStatus.PARTIALLY_VERIFIED,
                         severity=Severity.INFO,
                         evidence_grade=EvidenceGrade.C,
+                        rule_id="ARG.REPORTED_OPPONENT_QUOTE",
                         title=f"상대방 원용 인용 참고(반박 문맥): {c.raw_text}",
                         detail=legal_reason,
                         confidence=confidence_score(feats),
@@ -906,6 +908,9 @@ async def verify_argument_validity(
                         status=finding_status,
                         severity=finding_severity,
                         evidence_grade=EvidenceGrade.B if (contradiction or distinguishable) else EvidenceGrade.C,
+                        rule_id=("ARG.CITATION_CONTRADICTION" if contradiction
+                                 else "ARG.APPLICATION_DIFFERENCE" if distinguishable
+                                 else "ARG.CITATION_MISMATCH" if mismatch else "ARG.UNCONFIRMED_AUTHORITY"),
                         title=finding_title,
                         detail=legal_reason,
                         confidence=confidence_score(feats),

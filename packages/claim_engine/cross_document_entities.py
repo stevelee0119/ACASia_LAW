@@ -189,8 +189,8 @@ def _annotate(doc: NormalizedDocument, entities: Dict[str, List[Dict[str, Any]]]
             item["modality"] = modality(sentence, end - left)
 
 
-def _xdoc_finding(key: str, by_doc: Dict[str, List[Dict[str, Any]]], *, bound: Optional[Dict[str, Any]] = None
-                  ) -> Finding:
+def _xdoc_finding(key: str, by_doc: Dict[str, List[Dict[str, Any]]], *, bound: Optional[Dict[str, Any]] = None,
+                  rule_id: str) -> Finding:
     """문서 간 차이 finding. bound가 있으면 같은 사건·같은 당사자의 확정 서술 모순(CONTRADICTED, B)."""
     details_list = []
     for items in by_doc.values():
@@ -224,7 +224,8 @@ def _xdoc_finding(key: str, by_doc: Dict[str, List[Dict[str, Any]]], *, bound: O
         type=FindingType.CROSS_DOCUMENT_CONTRADICTION, status=status,
         severity=Severity.HIGH if bound else Severity.MEDIUM, evidence_grade=grade, advisory_only=not bound,
         title=title, detail=detail, confidence=confidence_score(features), confidence_features=features,
-        document_id=next(iter(by_doc)), engine=ENGINE_NAME, tags=["FACT", "CROSS_DOCUMENT", "XDOC", key],
+        document_id=next(iter(by_doc)), engine=ENGINE_NAME, rule_id=rule_id,
+        tags=["FACT", "CROSS_DOCUMENT", "XDOC", key],
         evidence=evidence_items)
 
 
@@ -293,7 +294,9 @@ def verify_cross_document_entities(docs: List[NormalizedDocument]) -> List[Findi
                                   "shared_case_numbers": sorted(shared), "binding": "PARTY_IDENTITY_AND_CASE",
                                   "rule_id": "XDOC.PARTY_FACT_CONFLICT"}
                                  if shared and single and identity is not None else None)
-                        findings.append(_xdoc_finding(key, by_doc, bound=bound))
+                        findings.append(_xdoc_finding(
+                            key, by_doc, bound=bound,
+                            rule_id="XDOC.PARTY_FACT_CONFLICT" if bound else "XDOC.PARTY_FACT_UNCONFIRMED"))
                         reported = subject_reported = True
             if reported:
                 continue
@@ -302,7 +305,7 @@ def verify_cross_document_entities(docs: List[NormalizedDocument]) -> List[Findi
                 continue
             by_doc = _group_by_doc(items)
             if _differs(by_doc):
-                findings.append(_xdoc_finding(key, by_doc))
+                findings.append(_xdoc_finding(key, by_doc, rule_id="XDOC.UNATTRIBUTED_VALUE_DIFFERENCE"))
     findings.extend(_verify_anchored(docs, groups))
     return findings
 
@@ -399,7 +402,8 @@ def _anchored_finding(label: str, attr: str, by_doc: Dict[str, List[Dict[str, An
         detail=(f"같은 사건 문서들이 '{label}'의 '{attr}'를 서로 다르게 적었다: {details}. "
                 "정정·예비적 주장·기준 시점·가정·상대방 주장 문장은 비교에서 뺐다. 어느 쪽이 맞는지는 원본 증거로 확인해야 한다."),
         confidence=confidence_score(features), confidence_features=features, document_id=next(iter(by_doc)),
-        engine=ENGINE_NAME, tags=["FACT", "CROSS_DOCUMENT", "XDOC", "ANCHORED", attr], evidence=evidence)
+        engine=ENGINE_NAME, rule_id="XDOC.ANCHORED_ATTRIBUTE",
+        tags=["FACT", "CROSS_DOCUMENT", "XDOC", "ANCHORED", attr], evidence=evidence)
 
 
 def _verify_anchored(docs: List[NormalizedDocument], groups: List[List[str]]) -> List[Finding]:

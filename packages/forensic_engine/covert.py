@@ -46,6 +46,7 @@ def _finding(
     sealed: str = "",
     features: Dict[str, Any] | None = None,
     tags: List[str] | None = None,
+    rule_id: str,
 ) -> Finding:
     feats = {"deterministic_rule": True, "forensic_signal": 1, **(features or {})}
     return Finding.create(
@@ -59,6 +60,7 @@ def _finding(
         confidence_features=feats,
         document_id=doc.document_id,
         engine=ENGINE_NAME,
+        rule_id=rule_id,
         meta_message_type=MetaMessageType.MM3_COVERT_CHANNEL,
         forensic_level=level,
         sealed_excerpt=sealed or None,
@@ -97,6 +99,7 @@ def scan_covert(doc: NormalizedDocument) -> List[Finding]:
                 sealed=f"분포={dict(counter)} 비트열(앞 64)={pattern_bits}",
                 features={"zero_width_count": len(zw_chars), "distinct_kinds": len(counter)},
                 tags=["COVERT_CHANNEL"],
+                rule_id="FORENSIC.COVERT.ZERO_WIDTH_CANARY",
             )
         )
 
@@ -120,6 +123,7 @@ def scan_covert(doc: NormalizedDocument) -> List[Finding]:
                     level=ForensicLevel.NOTABLE,
                     sealed=str(sorted(rare)[:20]),
                     features={"rare_font_sizes": len(rare)},
+                    rule_id="FORENSIC.COVERT.FONT_SIZE_FINGERPRINT",
                 )
             )
 
@@ -141,6 +145,7 @@ def scan_covert(doc: NormalizedDocument) -> List[Finding]:
                 sealed="\n".join(tracking + hidden_urls)[:1500],
                 features={"tracking_url_count": len(tracking), "hidden_url_count": len(hidden_urls)},
                 tags=["NO_NETWORK_ACCESS"],
+                rule_id="FORENSIC.COVERT.TRACKING_URL",
             )
         )
 
@@ -155,6 +160,7 @@ def scan_covert(doc: NormalizedDocument) -> List[Finding]:
                 "16진수 16자 이상 또는 UUID 형태의 문자열은 배포 대상별 식별자로 쓰일 수 있다는 참고정보이다. "
                 "단독으로 추적·유출을 뜻하지 않는다.",
                 level=ForensicLevel.BENIGN,
+                rule_id="FORENSIC.COVERT.FILENAME_IDENTIFIER",
             )
         )
 
@@ -170,6 +176,7 @@ def scan_covert(doc: NormalizedDocument) -> List[Finding]:
                 f"LSB 1의 비율 {lsb.get('ones_ratio')}. 스테가노그래피 가능성이 있는 관찰사실이며 단독으로 확정하지 않는다.",
                 level=ForensicLevel.NOTABLE,
                 features={"lsb_ones_ratio": lsb.get("ones_ratio")},
+                rule_id="FORENSIC.COVERT.LSB_STEGANOGRAPHY",
             )
         )
 
@@ -185,6 +192,7 @@ def scan_covert(doc: NormalizedDocument) -> List[Finding]:
                 level=ForensicLevel.NOTABLE,
                 sealed=str(doc.structure["qr_candidates"])[:1000],
                 tags=["NO_NETWORK_ACCESS"],
+                rule_id="FORENSIC.COVERT.QR_BARCODE",
             )
         )
     return out

@@ -289,6 +289,7 @@ def overclaim_findings(doc: NormalizedDocument, review: OverclaimReview, finding
             evidence_grade=EvidenceGrade.C, title=f"근거의 범위를 넘는 단정으로 보이는 문장: {KIND_TEXT[kind]}",
             detail=detail, confidence=0.75 if agreeing >= 3 else 0.6, document_id=doc.document_id,
             block_id=item["block_id"], page=item["page"], span=item["span"], engine=ENGINE_NAME,
+            rule_id=RULE_ID,
             tags=["OVERCLAIM_REVIEW", "MODEL_CONSENSUS"],
             confidence_features={"rule_id": RULE_ID, "deterministic_rule": False, "defect_code": "OVERCLAIM_MODEL_CONSENSUS",
                                  "agreeing_models": agreeing, "answering_models": answering, "kinds": item["kinds"],

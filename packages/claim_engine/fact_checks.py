@@ -61,12 +61,12 @@ def _span(a: date, b: date) -> str:
     return (f"{years}년 " if years else "") + (f"{rest}개월" if rest or not years else "").strip()
 
 
-def _finding(doc: NormalizedDocument, title: str, detail: str, excerpt: str, features) -> Finding:
+def _finding(doc: NormalizedDocument, title: str, detail: str, excerpt: str, features, *, rule_id: str) -> Finding:
     return Finding.create(
         type=FindingType.ARITHMETIC_MISMATCH, status=VerificationStatus.CONTRADICTED, severity=Severity.HIGH,
         evidence_grade=EvidenceGrade.A, title=title, detail=detail + " 달력으로 다시 계산한 결정론적 결과이다.",
         confidence=0.9, confidence_features={"deterministic_rule": True, "arithmetic_proof": True, **features},
-        document_id=doc.document_id, engine=ENGINE_NAME, tags=["CALCULATION", "PERIOD"],
+        document_id=doc.document_id, engine=ENGINE_NAME, rule_id=rule_id, tags=["CALCULATION", "PERIOD"],
         evidence=[Evidence.create(description="문서의 기간 기재", grade=EvidenceGrade.A, document_id=doc.document_id,
                                   excerpt=excerpt[:300])])
 
@@ -91,7 +91,8 @@ def check_periods(doc: NormalizedDocument) -> List[Finding]:
                               "exclusive": exclusive,
                               "stated_claim": f"{excerpt} (서면 주장 일수: {n}일)",
                               "lawful_calculation": f"{_k(a)}부터 {_k(b)}까지의 정당한 일수는 초일 산입 시 {inclusive}일, 초일 불산입 시 {exclusive}일입니다.",
-                              "verification_needed": "계약서·처분통지서 등에서 기산일·종료일 날짜와 초일 산입 약정(민법 제157조 예외) 여부를 확인해야 합니다."}))
+                              "verification_needed": "계약서·처분통지서 등에서 기산일·종료일 날짜와 초일 산입 약정(민법 제157조 예외) 여부를 확인해야 합니다."},
+                    rule_id="CALC.DATE_RANGE_DAYS"))
             continue
         earliest = add_period(a, n, unit) - timedelta(days=1)  # 초일 산입 시 만료일
         if b < earliest:
@@ -106,7 +107,8 @@ def check_periods(doc: NormalizedDocument) -> List[Finding]:
                               f"{_k(a)}부터 {_k(b)}까지의 실제 역수 기간은 {_span(a, b)}이며, "
                               f"{n}{unit} 만료일은 {_k(earliest)}(초일 산입) 또는 {_k(earliest + timedelta(days=1))}(초일 불산입)입니다."
                           ),
-                          "verification_needed": "실제 기산일·기준일 날짜와 기간 단위가 원본 계약·처분서와 일치하는지 확인해야 합니다."}))
+                          "verification_needed": "실제 기산일·기준일 날짜와 기간 단위가 원본 계약·처분서와 일치하는지 확인해야 합니다."},
+                rule_id="CALC.PERIOD_SPAN"))
     for m in ELAPSED_RE.finditer(text):
         if m.start() in seen or m.group("approx"):
             continue
@@ -128,7 +130,8 @@ def check_periods(doc: NormalizedDocument) -> List[Finding]:
                               f"민법 제157조·제160조에 따른 {_k(a)}부터 {n}{unit}의 정당한 만료일은 "
                               f"{_k(expiry_excl)}(초일 불산입) 또는 {_k(expiry_incl)}(초일 산입)이므로 {_k(b)}에는 아직 기간이 경과하지 않았습니다."
                           ),
-                          "verification_needed": "기산일·초일 산입 여부 및 적용 법령의 기간 계산 기준을 원본 자료로 확인해야 합니다."}))
+                          "verification_needed": "기산일·초일 산입 여부 및 적용 법령의 기간 계산 기준을 원본 자료로 확인해야 합니다."},
+                rule_id="CALC.ELAPSED_EXPIRY"))
             continue
         after = text[m.end():m.end() + 30]
         if b > expiry_excl and EXPIRY_CLAIM_RE.search(after) and not NOT_EXPIRY_RE.search(after):
@@ -143,5 +146,6 @@ def check_periods(doc: NormalizedDocument) -> List[Finding]:
                               f"민법 제157조·제160조 역수 계산에 따른 {_k(a)}부터 {n}{unit}의 정당한 만료일은 "
                               f"{_k(expiry_excl)}(초일 불산입) 또는 {_k(expiry_incl)}(초일 산입)입니다."
                           ),
-                          "verification_needed": "기산일, 초일 산입 여부 및 말일 공휴일 연장(민법 제161조) 또는 중단·정지 사유 여부를 확인해야 합니다."}))
+                          "verification_needed": "기산일, 초일 산입 여부 및 말일 공휴일 연장(민법 제161조) 또는 중단·정지 사유 여부를 확인해야 합니다."},
+                rule_id="CALC.EXPIRY_DATE"))
     return out
