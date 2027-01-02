@@ -59,6 +59,7 @@ from packages.legal_engine import LegalVerifier, extract_citations, verify_argum
 from packages.claim_engine.attachments import analyze_attachments
 from packages.claim_engine.classification import link_claim_evidence
 from packages.legal_engine.components import affected_by_unavailable
+from packages.legal_engine.norm_kind import official_source_expected
 from packages.legal_engine.reference_dates import reference_date_candidates
 from packages.legal_engine.temporal_review import (criminal_context, document_reference_date, official_versions,
                                                    reference_for, review_declared_amendments,
@@ -1433,7 +1434,9 @@ class VerificationPipeline:
                                 if v.get("status") in ("NOT_FOUND", "UNVERIFIED")}
               unverified_ids |= {item.get("citation_id") for item in result.unverified_items
                                  if item.get("kind") == "citation" and item.get("status") == "UNVERIFIED"}
-              unverified_citations = [c for c in citations if c.citation_id in unverified_ids]
+              # 원문이 공식 DB에 있을 규범만 본다. 회사·당사자의 규정은 공식 DB에 없는 것이 정상이고 근거는 서증이다.
+              unverified_citations = [c for c in citations
+                                      if c.citation_id in unverified_ids and official_source_expected(c)]
               # 인용 원문(raw_text)은 NBSP를 일반 공백으로 바꾼 읽기 본문에서 뽑았으므로 같은 기준으로 맞춘다.
               body = "\n".join(block.text for page in doc.pages for block in page.blocks
                                 if block.source_layer == "visible_text" and block.text).translate(SPACE_MAP)

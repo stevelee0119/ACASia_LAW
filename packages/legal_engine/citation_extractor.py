@@ -1611,18 +1611,35 @@ class _CitationBatch:
 
 
 def _heading_ends(reading) -> List[int]:
-    """여러 문단이 합쳐진 블록에서 제목 바로 다음 문단이 시작하는 본문 위치."""
-    from packages.document_facts.sections import is_heading, paragraph_spans
+    """제목 바로 다음 본문이 시작하는 위치. 법령명은 이 경계를 넘지 않는다.
+
+    (1) 여러 문단이 합쳐진 블록 안의 제목 문단, (2) 혼자 한 블록을 이루는 제목 줄 — 파서가 제목으로 떼어 둔
+    번호 제목('3. 관련 법령')과 아주 짧은 표지 줄('관련 법령'), (3) PDF에서 본문 블록에 섞여 합쳐진 표지 줄.
+    줄바꿈으로 갈라진 법령명을 잇는 전처리가 제목의 끝 낱말을 다음 문단의 법령명에 붙이지 않게 한다
+    ('법령 산업안전보건법').
+    """
+    from packages.document_engine.paragraph_reconstruction import is_short_heading
+    from packages.document_facts.sections import is_heading, is_label_line, label_line_ends, paragraph_spans
+
+    def label(line: str) -> bool:
+        return is_short_heading(line) or is_label_line(line)
 
     out: List[int] = []
-    for segment in reading.segments:
+    for segment, following in zip(reading.segments, list(reading.segments[1:]) + [None]):
+        part = reading.text[segment.start:segment.end]
+        if following is not None and label(part):
+            out.append(following.start)
         lines = (segment.block.attributes or {}).get("lines")
         if not lines:
             continue
-        part = reading.text[segment.start:segment.end]
+        for offset in label_line_ends(part, lines, label):
+            if offset < len(part):
+                out.append(segment.start + offset)
+            elif following is not None:
+                out.append(following.start)
         spans = paragraph_spans(part, lines)
         out += [segment.start + after[0] for before, after in zip(spans, spans[1:]) if is_heading(part[before[0]:before[1]])]
-    return out
+    return sorted(set(out))
 
 
 def extract_citations(doc: NormalizedDocument) -> List[Citation]:

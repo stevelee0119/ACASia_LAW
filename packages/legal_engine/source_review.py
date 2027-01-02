@@ -13,6 +13,7 @@ from packages.common.schemas import Evidence, Finding
 from packages.source_adapters.legal_history import legal_date, provision_number, select_provision, today_korea
 
 from . import public_authority
+from .norm_kind import OWNED_BY_BODY, generic_rule_name, rule_owner
 from .spec_mapping import relevance_review
 from .verification_labels import provision_label
 
@@ -689,10 +690,6 @@ def _law_absent(verdict, response, verifier=None):
 UNDECIDED_INFERENCE = ("AMBIGUOUS", "INCOMPLETE", "LOOKUP_FAILED", "ARTICLE_NOT_IN_CANDIDATE")
 
 
-_PRIVATE_OWNER_RE = re.compile(
-    r"(?:회사|법인|학교|대학|공단|공사|병원|은행|조합|재단|협회|센터|[가-힣]{2,6}(?:시|군|구|도|특별자치[시도]))(?:의|\s)*[「『]?\s*$")
-
-
 def _same_rule_name(written, official) -> bool:
     """행정규칙 이름 전체를 견준다. 법령명 정리는 '…에 필요한' 앞을 떼므로 뒷부분만 같은 다른 규칙이 같아진다."""
     left, right = (re.sub(r"[\s「」『』·ㆍ․.,]", "", str(n or "")) for n in (written, official))
@@ -716,9 +713,9 @@ def _admin_rule_lookup(verdict, verifier) -> bool:
     search = getattr(getattr(getattr(verifier, "registry", None), "law", None), "search_admin_rule", None)
     if search is None or not (rule_like or _is_internal_or_admin_rule(citation.law_name)) or _is_ordinance_form(citation.law_name):
         return False
-    if len(re.sub(r"(?:규칙|규정|지침|훈령|예규|고시|준칙|요령)$", "", name)) <= 4:
+    if generic_rule_name(name):
         return False
-    if _PRIVATE_OWNER_RE.search((citation.context or "").split(citation.raw_text)[0][-40:]):
+    if rule_owner(citation) == OWNED_BY_BODY:
         return False  # 회사·학교·지방자치단체의 규정이다. 같은 이름의 부처 훈령으로 확인하지 않는다.
 
     listed = search(citation.law_name)
