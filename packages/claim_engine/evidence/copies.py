@@ -236,7 +236,7 @@ class _Bundle:
 
 
 def _pairs_with_others(bundle: _Bundle, owner: NormalizedDocument) -> Dict[str, List[Pair]]:
-    """owner의 문장마다 다른 문서에 같은 문장이 있는지 — 다른 문서별 (문장, 그 문장, 겹침) 목록."""
+    """owner의 문장마다 나머지 문서에서 겹치는 문장을 찾는다 — 상대 문서별 (문장, 상대 문장, 겹침) 목록."""
     owner_id = owner.document_id
     owner_kind, start = bundle.kinds[owner_id]
     text = bundle.texts[owner_id]
