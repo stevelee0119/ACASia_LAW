@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from packages.common.config import get_settings  # noqa: E402
+from scripts.path_guard import runner_file  # noqa: E402
 from packages.common.enums import AdapterStatus
 from packages.legal_engine.normalize import same_case_number  # noqa: E402
 
@@ -822,7 +823,7 @@ def main() -> int:
     markdown = render_markdown(groups)
     print(markdown)
 
-    summary_path = os.getenv("GITHUB_STEP_SUMMARY")
+    summary_path = runner_file("GITHUB_STEP_SUMMARY")   # 러너 임시 폴더 안일 때만 쓴다
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as handle:
             handle.write(markdown + "\n")

@@ -45,6 +45,19 @@ INPUT_ROOTS = tuple(dict.fromkeys(r for r in (*WORK_ROOTS, Path.home(), MAIN_CHE
 TESSDATA_ROOTS = ("/usr/share", "/usr/local/share", "/opt", ROOT)
 
 
+def runner_file(env_name: str) -> Optional[Path]:
+    """러너가 환경 값으로 알려 주는 파일(작업 요약·출력·환경 파일)의 경로. 러너 임시 폴더나 시스템 임시 폴더
+    안일 때만 돌려주고, 값이 없거나 그 밖이면 None이다(쓰지 않고 넘어간다)."""
+    raw = os.environ.get(env_name)
+    if not raw:
+        return None
+    roots = [r for r in (os.environ.get("RUNNER_TEMP"), tempfile.gettempdir()) if r]
+    try:
+        return contained_path(raw, *roots)
+    except ValueError:
+        return None
+
+
 def contained_path(path, *roots) -> Path:
     """path를 실제 경로로 펴서 roots(기본 WORK_ROOTS) 중 하나의 안(그 폴더 자신은 제외)이면 돌려준다. 밖이면 ValueError."""
     full = os.path.realpath(os.fspath(path))
