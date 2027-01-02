@@ -20,7 +20,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -46,30 +46,62 @@ def _rows(payload: Any) -> Iterable[Dict[str, Any]]:
     return rows or []
 
 
+# 검색어 없이 전체를 주지 않으면 이름 끝말로 나눠 받아 합친다(법률·시행령·시행규칙·규칙·규정이 거의 전부다).
+FALLBACK_QUERIES = ("법", "령", "규칙", "규정")
+
+
+def _page(adapter: Any, url: str, query: Optional[str], page: int) -> Dict[str, Any]:
+    params = {"OC": adapter.api_key, "target": "law", "type": "JSON", "display": PAGE, "page": page}
+    if query:
+        params["query"] = query
+    failure = "알 수 없음"
+    for attempt in range(4):  # 실행기가 법령정보센터에 닿지 않는 때가 있다(TK-286). 몇 번 다시 해 본다.
+        try:
+            response = adapter._http_get(url, params=params)
+        except Exception as exc:  # 연결 실패의 종류만 남긴다(주소·인증값은 적지 않는다)
+            failure = type(exc).__name__
+            time.sleep(5 * (attempt + 1))
+            continue
+        if response.status_code >= 400:
+            raise SystemExit(f"목록 조회 실패: HTTP {response.status_code} (쪽 {page})")
+        try:
+            payload = response.json()
+        except ValueError:
+            raise SystemExit(f"목록 조회 실패: 응답이 JSON이 아니다(쪽 {page})")
+        return payload if isinstance(payload, dict) else {}
+    raise SystemExit(f"목록 조회 실패: 연결 오류({failure}) (쪽 {page})")
+
+
+def _names_for(adapter: Any, url: str, query: Optional[str], max_pages: int) -> List[str]:
+    names: List[str] = []
+    total = 0
+    for page in range(1, max_pages + 1):
+        payload = _page(adapter, url, query, page)
+        rows = list(_rows(payload))
+        if page == 1:
+            try:
+                total = int((payload.get("LawSearch") or {}).get("totalCnt") or 0)
+            except (TypeError, ValueError, AttributeError):
+                total = 0
+            if not rows:  # 응답의 꼴만 적는다(값은 적지 않는다)
+                print(f"  (검색어 {'없음' if not query else repr(query)}: 줄 0, 응답 열쇠 {sorted(payload)[:4]}, 전체 {total})")
+        names += [str(row.get("법령명한글") or "").strip() for row in rows if isinstance(row, dict)]
+        if not rows or (total and page * PAGE >= total):
+            break
+        time.sleep(0.3)
+    return names
+
+
 def official_names(max_pages: int) -> List[str]:
     from packages.source_adapters.law_go_kr import SEARCH_URL, LawGoKrAdapter
 
     adapter = LawGoKrAdapter()
     if not adapter.api_key:
         raise SystemExit("LV_LAW_GO_KR_OC가 없다")
-    names: List[str] = []
-    total = None
-    for page in range(1, max_pages + 1):
-        response = adapter._http_get(SEARCH_URL, params={"OC": adapter.api_key, "target": "law", "type": "JSON",
-                                                         "display": PAGE, "page": page})
-        if response.status_code >= 400:
-            raise SystemExit(f"목록 조회 실패: HTTP {response.status_code} (쪽 {page})")
-        payload = response.json()
-        rows = list(_rows(payload))
-        if total is None:
-            try:
-                total = int((payload.get("LawSearch") or {}).get("totalCnt") or 0)
-            except (TypeError, ValueError):
-                total = 0
-        names += [str(row.get("법령명한글") or "").strip() for row in rows]
-        if not rows or (total and page * PAGE >= total):
-            break
-        time.sleep(0.3)
+    names = _names_for(adapter, SEARCH_URL, None, max_pages)
+    if not names:
+        for query in FALLBACK_QUERIES:
+            names += _names_for(adapter, SEARCH_URL, query, max_pages)
     return sorted({name for name in names if name})
 
 
@@ -119,10 +151,21 @@ def main(argv=None) -> int:
     parser.add_argument("--max-pages", type=int, default=120)
     parser.add_argument("--names-file", help="목록 API 대신 쓸 이름 파일(한 줄에 하나, 시험용)")
     args = parser.parse_args(argv)
-    if args.names_file:
-        names = sorted({line.strip() for line in Path(args.names_file).read_text(encoding="utf-8").splitlines() if line.strip()})
-    else:
-        names = official_names(args.max_pages)
+    # 요약은 표준 출력으로만 나간다(작업 기록에는 표준 오류를 남기지 않는다). 못 잰 까닭도 여기에 적는다.
+    try:
+        if args.names_file:
+            names = sorted({line.strip() for line in Path(args.names_file).read_text(encoding="utf-8").splitlines() if line.strip()})
+        else:
+            names = official_names(args.max_pages)
+    except SystemExit as exc:
+        print(f"NOT_MEASURED — {exc}")
+        return 3
+    except Exception as exc:
+        print(f"NOT_MEASURED — 목록을 읽지 못했다({type(exc).__name__})")
+        return 3
+    if not names:
+        print("NOT_MEASURED — 목록이 비어 있다(목록 API가 검색어 없이 전체를 주지 않는 것일 수 있다)")
+        return 3
     result = measure(names)
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     by_name = result["by_name"]

@@ -19,7 +19,7 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -47,8 +47,9 @@ def rule_of(finding: Dict[str, Any]) -> str:
     return str(finding.get("rule_id") or features.get("rule_id") or f"(없음):{finding.get('type')}")
 
 
-def classify(result: Dict[str, Any], testset: Path) -> Dict[str, Dict[str, int]]:
-    """지적마다 채점기와 같은 순서로 갈래를 정한다: 채점 제외 → 비주장 → 대조 문서 오탐 → 득점 → 함정 오탐 → 정답지 밖."""
+def categorized(result: Dict[str, Any], testset: Path) -> Iterable[Tuple[Dict[str, Any], str, str]]:
+    """지적마다 (지적, 갈래, 오탐의 자리)를 낸다. 채점기와 같은 순서로 갈래를 정한다:
+    채점 제외 → 비주장 → 대조 문서 오탐 → 득점 → 함정 오탐 → 정답지 밖. 오탐의 자리는 '대조 문서'·'함정'·''."""
     from scripts import eval_testset as E
 
     truth = json.loads((testset / "ground_truth.json").read_text(encoding="utf-8"))
@@ -61,36 +62,84 @@ def classify(result: Dict[str, Any], testset: Path) -> Dict[str, Dict[str, int]]
                       if d.get("document_id") == finding.get("document_id")), None)
         if owner:
             by_doc[owner].append(finding)
-    out: Dict[str, Dict[str, int]] = defaultdict(lambda: {column: 0 for column in COLUMNS})
     for doc, meta in truth["documents"].items():
         items, groups_list = meta["items"], spec[doc]
         control = str(meta.get("expected") or "").upper() == "PASS"
         for finding in by_doc.get(doc, []):
-            row = out[rule_of(finding)]
-            row["지적"] += 1
             if str(finding.get("type") or "").split(".")[-1] in E.NOT_EVALUATED_TYPES:
-                row["채점 제외"] += 1
+                yield finding, "채점 제외", ""
                 continue
             if not E.is_defect_claim(finding):
-                row["비주장"] += 1
+                yield finding, "비주장", ""
                 continue
             text = E.finding_text(finding)
             full = [(E.matches(text, groups), index) for index, groups in enumerate(groups_list)
                     if groups and E.type_allowed(items[index][0], finding) and E.matches(text, groups) == len(groups)]
             target = max(full, key=lambda pair: (pair[0], items[pair[1]][0] != "FP-TRAP"))[1] if full else -1
-            grade_a = int(str(finding.get("evidence_grade")) == "A")
             trap = target >= 0 and items[target][0] == "FP-TRAP"
             if control and E.is_control_false_positive(finding) and not trap:
-                row["확인 오탐"] += 1
-                row["A 오탐"] += grade_a
+                yield finding, "확인 오탐", "대조 문서"
             elif target >= 0 and not trap:
-                row["득점"] += 1
+                yield finding, "득점", ""
             elif trap:
-                row["확인 오탐"] += 1
-                row["A 오탐"] += grade_a
+                yield finding, "확인 오탐", "함정"
             else:
-                row["정답지 밖"] += 1
+                yield finding, "정답지 밖", ""
+
+
+def classify(result: Dict[str, Any], testset: Path) -> Dict[str, Dict[str, int]]:
+    """규칙마다 갈래별 지적 수."""
+    out: Dict[str, Dict[str, int]] = defaultdict(lambda: {column: 0 for column in COLUMNS})
+    for finding, column, _ in categorized(result, testset):
+        row = out[rule_of(finding)]
+        row["지적"] += 1
+        row[column] += 1
+        if column == "확인 오탐":
+            row["A 오탐"] += int(str(finding.get("evidence_grade")) == "A")
     return {rule: dict(row) for rule, row in out.items()}
+
+
+# 값이 엔진이 붙인 이름표인 칸(문서의 글이 아니다). 이 칸만 값째로 센다.
+LABEL_FEATURES = frozenset({"verdict_label", "closest", "holding_direction", "claim_direction"})
+
+
+def _flat_features(features: Any, prefix: str = "") -> Iterable[Tuple[str, Any]]:
+    if not isinstance(features, dict):
+        return
+    for key, value in features.items():
+        if isinstance(value, dict):
+            yield from _flat_features(value, f"{prefix}{key}.")
+        else:
+            yield f"{prefix}{key}", value
+
+
+def false_positive_profile(result: Dict[str, Any], testset: Path) -> List[str]:
+    """확인 오탐을 낸 규칙마다 그 지적들의 집계: 자리·등급·상태와, 참·거짓·수·이름표 칸의 분포.
+    글이 든 칸은 세지 않는다(봉인 세트의 글을 기록에 남기지 않는다)."""
+    groups: Dict[str, List[Tuple[Dict[str, Any], str]]] = defaultdict(list)
+    for finding, column, place in categorized(result, testset):
+        if column == "확인 오탐":
+            groups[rule_of(finding)].append((finding, place))
+    lines = []
+    for rule, rows in sorted(groups.items()):
+        counts: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        numbers: Dict[str, List[float]] = defaultdict(list)
+        for finding, place in rows:
+            counts["자리"][place] += 1
+            counts["등급"][str(finding.get("evidence_grade"))] += 1
+            counts["상태"][str(finding.get("status")).split(".")[-1]] += 1
+            for key, value in _flat_features(finding.get("confidence_features")):
+                if isinstance(value, bool) or value is None:
+                    counts[key][str(value)] += 1
+                elif isinstance(value, (int, float)):
+                    numbers[key].append(float(value))
+                elif isinstance(value, str) and key.split(".")[-1] in LABEL_FEATURES and len(value) <= 40:
+                    counts[key][value] += 1
+        parts = [f"{key} " + "·".join(f"{name} {count}" for name, count in sorted(values.items()))
+                 for key, values in counts.items()]
+        parts += [f"{key} {min(values):.2f}~{max(values):.2f}" for key, values in sorted(numbers.items())]
+        lines.append(f"  - {rule} {len(rows)}건의 집계: " + " | ".join(parts))
+    return lines
 
 
 def false_positive_line(result: Dict[str, Any], testset: Path) -> str:
