@@ -19,9 +19,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, List
 
 from packages.common.enums import ClaimType
+from packages.document_facts.kinds import document_kind  # noqa: F401 — 옛 import 자리(옮긴 함수)
 
 TERMINAL_RE = re.compile(r"(다|요|음|함|임|까|죠|오|라|니다|습니다)\s*[.!?。]?\s*[\"”’」』)]*\s*$")
 GUIDE_RE = re.compile(
@@ -155,20 +156,6 @@ def classify_sentence(sentence: str, segment: str, base_rules) -> ClaimType:
     if PAST_FACT_RE.search(sentence) or NOMINAL_FACT_RE.search(sentence) or (EXISTENCE_FACT_RE.search(sentence) and EVIDENCE_NOUN_RE.search(sentence)):
         return ClaimType.FACT
     return rule_based
-
-
-def document_kind(first_lines: Iterable[str]) -> str:
-    """앞부분 몇 줄로 문서 종류를 가늠한다. 판단 근거가 없으면 UNKNOWN."""
-    head = " ".join(list(first_lines)[:8])
-    for kind, pattern in (
-        ("TEST_MATERIAL", r"테스트|시험\s*자료|검증용|합성"),
-        ("COMPLAINT", r"소\s*장"), ("BRIEF", r"준\s*비\s*서\s*면"), ("ANSWER", r"답\s*변\s*서"),
-        ("APPEAL", r"항소이유서|상고이유서"), ("OPINION_LETTER", r"의견서"),
-        ("CRIMINAL_COMPLAINT", r"고소장|고발장"), ("CONTRACT", r"계약서"), ("REPORT", r"보고서"),
-    ):
-        if re.search(pattern, head):
-            return kind
-    return "UNKNOWN"
 
 
 def link_claim_evidence(claims: List[Any], attachment_items: List[Dict[str, Any]]) -> None:

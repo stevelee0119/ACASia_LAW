@@ -16,7 +16,7 @@ from packages.common.enums import EvidenceGrade, FindingType, Severity, Verifica
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, sentence_bounds
 
-from .polarity import asserted
+from packages.document_facts.polarity import asserted
 
 ENGINE_NAME = "legal_engine.legal_rules"
 RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "legal_rules" / "rules.json"
@@ -128,7 +128,7 @@ def _calculate_dynamic_deadline(doc: NormalizedDocument, claim: str) -> str:
             return None
 
     # DATE_RE는 named group (?P<y>\d{4}), (?P<m>\d{1,2}), (?P<d>\d{1,2})
-    from packages.claim_engine.evidence_consistency import DATE_RE
+    from packages.document_facts.dates import FULL_DATE_RE as DATE_RE
 
     # 1. 처분일 탐지
     disp_dates = set()
@@ -265,7 +265,7 @@ ADMIN_ACT_36_EXCLUDED_RE = re.compile(r"징계|국가인권위원회|노동위�
 def _admin_objection_premise(doc: NormalizedDocument, claim: str) -> Tuple[str, Optional[Any]]:
     """이의신청 결과 통지일 기산 주장의 법적 전제: (EXCLUDED|PRE_2023|POST_2023|UNKNOWN, 처분일)."""
     from datetime import date
-    from packages.claim_engine.evidence_consistency import DATE_RE
+    from packages.document_facts.dates import FULL_DATE_RE as DATE_RE
     scope_text = claim + "\n" + (getattr(doc, "full_text", "") or "")
     if ADMIN_ACT_36_EXCLUDED_RE.search(scope_text):
         return "EXCLUDED", None

@@ -107,7 +107,7 @@ DOCUMENT_LABELS = {"COMPLAINT": "소장", "BRIEF": "준비서면", "ANSWER": "�
 
 def _document_label(doc: NormalizedDocument) -> str:
     """보고서 문구에 쓸 문서 종류. 종류를 모르면 '제출·체결 문서'."""
-    from packages.claim_engine.classification import document_kind
+    from packages.document_facts.kinds import document_kind
     # 제목 줄로 판단한다. 바닥글·고지문의 '테스트용' 표기가 문서 종류를 가리지 않게 한다.
     for block in doc.prose_blocks()[:3]:
         label = DOCUMENT_LABELS.get(document_kind([block.text]))

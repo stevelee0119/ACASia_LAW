@@ -23,13 +23,14 @@ from packages.common.config import rule_switch
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, join_separator, sentence_bounds
+from packages.document_facts.dates import FULL_DATE_RE
+from packages.document_facts.exhibits import exhibit_keys, parse_exhibits, split_items
 
-from .exhibits import exhibit_keys, parse_exhibits, split_items
 
 ENGINE_NAME = "claim_engine.evidence_consistency"
 
 
-DATE_RE = re.compile(r"(?P<y>(?:19|20)\d{2})\s*[.\-년]\s*(?P<m>\d{1,2})\s*[.\-월]\s*(?P<d>\d{1,2})\s*[.일]?")
+DATE_RE = FULL_DATE_RE   # 옮긴 꼴의 옛 이름(packages.document_facts.dates)
 STANDALONE_DATE_RE = re.compile(r"^\s*(?:19|20)\d{2}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}\s*\.?\s*$")
 HEADER_KEYS = {
     "id": ("호증", "증거번호", "증번", "번호", "순번"),

@@ -25,7 +25,7 @@ from packages.common.schemas import Evidence, Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, sentence_bounds
 
 from .legal_rules import load_rules
-from .polarity import ASSERTED, NEGATED, polarity
+from packages.document_facts.polarity import ASSERTED, NEGATED, polarity
 from .statutory_exclusion import exclusion_clauses
 
 ENGINE_NAME = "legal_engine.claim_review"

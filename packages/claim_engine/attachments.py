@@ -24,7 +24,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Evidence, Finding, NormalizedDocument
 
-from .exhibits import parse_exhibit_label
+from packages.document_facts.exhibits import parse_exhibit_label
 
 ENGINE_NAME = "claim_engine.attachments"
 

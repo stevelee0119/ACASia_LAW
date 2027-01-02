@@ -95,7 +95,7 @@ PLANNED_RE = re.compile(r"(?:할|될|하게\s*될)\s*(?:예정|계획)|예정(?:
 
 def modality(sentence: str, position: int) -> str:
     """sentence에서 position(사실 표기 끝) 뒤 절과 문장 앞머리로 양태를 정한다."""
-    from packages.legal_engine.polarity import CONDITIONAL_LEAD_RE, CONDITIONAL_TAIL_RE, OPPONENT_REPORT_RE, _clause_after
+    from packages.document_facts.polarity import CONDITIONAL_LEAD_RE, CONDITIONAL_TAIL_RE, OPPONENT_REPORT_RE, _clause_after
 
     clause = _clause_after(sentence, position)
     if PLANNED_RE.search(clause) or PLANNED_RE.search(sentence[max(0, position - 30):position]):

@@ -120,7 +120,7 @@ def clause_source_eligible(document: NormalizedDocument, *, role: Optional[str] 
     """
     if role == SOURCE_ROLE:
         return True
-    from packages.claim_engine.classification import document_kind
+    from packages.document_facts.kinds import document_kind
     kind = document_kind(b.text for b in document.prose_blocks()[:8])
     return kind not in NON_SOURCE_KINDS
 

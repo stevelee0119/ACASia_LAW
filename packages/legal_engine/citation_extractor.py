@@ -975,7 +975,7 @@ def extract_from_text(
 
     # 5-1) 외부 보고서·백서·연보·통계조사 인용 (저자 없는 간행물 및 비공개 통계 자료 식별)
     if any(q in text for q in ("「", "『")):
-        from packages.claim_engine.exhibits import parse_exhibits
+        from packages.document_facts.exhibits import parse_exhibits
         for m in REPORT_CITATION_RE.finditer(text):
             g_start, g_end = m.span()
             if overlaps(g_start, g_end):
@@ -1612,7 +1612,7 @@ class _CitationBatch:
 
 def _heading_ends(reading) -> List[int]:
     """여러 문단이 합쳐진 블록에서 제목 바로 다음 문단이 시작하는 본문 위치."""
-    from packages.claim_engine.chronology import is_heading, paragraph_spans
+    from packages.document_facts.sections import is_heading, paragraph_spans
 
     out: List[int] = []
     for segment in reading.segments:

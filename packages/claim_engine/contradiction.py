@@ -240,7 +240,7 @@ def _format_timeline_date(d: date) -> str:
 
 
 def _format_timeline_evidence(event: Event) -> str:
-    from .exhibits import parse_exhibits
+    from packages.document_facts.exhibits import parse_exhibits
 
     found: list[str] = []
     for ref in event.evidence_references or []:

@@ -25,7 +25,7 @@ from packages.common.schemas import Block, Evidence, Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, sentence_bounds
 
 from .calculation import parse_amounts
-from .exhibits import parse_exhibits
+from packages.document_facts.exhibits import parse_exhibits
 from .korean_amount import parse_korean_amount
 
 ENGINE_NAME = "claim_engine.exhibit_values"
