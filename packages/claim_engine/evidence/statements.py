@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Dict, List, Optional, Sequence
+from packages.document_facts.attribution import about_third_parties, cut_to_sentence
 from packages.common.enums import EvidenceGrade, FindingType, Severity, VerificationStatus
 from packages.common.schemas import Finding, NormalizedDocument
 from packages.document_engine.reading_text import build_reading_text, sentence_bounds
@@ -206,11 +207,14 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
         if has_limit and not has_cert_or_perc and not is_opp_quote:
             prev_limit_idx = sent_idx
             prev_limit_shown = shown
+        inner = _INNER_STATE_RE.search(sentence)
         if (
             (statement_start is None or start >= statement_start)
-            and _INNER_STATE_RE.search(sentence)
+            and inner
             and not _ATTR_QUOTE_RE.search(sentence)
-            and not _POSITION_CELL_RE.search(text[max(0, start - 600):start + _INNER_STATE_RE.search(sentence).start()])
+            and not _POSITION_CELL_RE.search(text[max(0, start - 600):start + inner.start()])
+            # 펴낸 자료를 옮기거나 셈한 집단을 말한 문장은 상대방의 내심을 단정한 것이 아니다
+            and not about_third_parties(sentence, inner.start())
         ):
             inner_kind = (
                 FindingType.OVERCLAIM
@@ -221,7 +225,7 @@ def check_statements(doc: NormalizedDocument, exhibits: Sequence[Dict[str, Any]]
                                 "일방 진술서의 상대방 내심·의도 단정",
                                 "진술서 등 일방 작성 문서에서 객관적 외형 사실에 대한 설명 없이 상대방의 내심이나 "
                                 "고의·의도를 직접 단정하고 있다. 증명력 범위는 사람이 확인한다.",
-                                shown, status=VerificationStatus.SUSPICIOUS,
+                                cut_to_sentence(shown, sent_stripped), status=VerificationStatus.SUSPICIOUS,
                                 rule_id="EVI.INNER_STATE_OVERCLAIM",
                                 features={"human_review": True, "rule_id": "EVI.INNER_STATE_OVERCLAIM"}))
         sent_idx += 1
