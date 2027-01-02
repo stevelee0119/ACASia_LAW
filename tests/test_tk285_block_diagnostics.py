@@ -64,6 +64,17 @@ def test_probe_follows_the_proxy_setting_the_product_lookup_follows(monkeypatch)
     assert source_probe.proxy_target() == ("127.0.0.1", 40315)
 
 
+def test_probe_neither_uses_nor_bypasses_a_proxy_it_does_not_handle(monkeypatch, capsys):
+    monkeypatch.setenv("LV_LAW_GO_KR_OC", "secret-key-value")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setattr(source_probe, "attempt", lambda *a, **k: (_ for _ in ()).throw(AssertionError("보내면 안 된다")))
+    assert source_probe.main(["--quick"]) == 1 and source_probe.main([]) == 0
+    out = capsys.readouterr().out
+    assert "NOT_MEASURED" in out and "proxy.example.com" not in out and "secret-key-value" not in out
+
+
 def test_probe_opens_a_tunnel_through_the_proxy_and_does_not_connect_directly(monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:40315")
     monkeypatch.delenv("NO_PROXY", raising=False)

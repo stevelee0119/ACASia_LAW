@@ -33,14 +33,29 @@ def _path(index: int) -> str:
         {"OC": os.getenv("LV_LAW_GO_KR_OC", ""), "target": target, "type": "XML", "query": query, "display": "1"})
 
 
+class UnsupportedProxy(Exception):
+    """프록시가 설정돼 있으나 이 도구가 다루지 않는 주소다. 그 길을 우회해 직접 붙지 않는다."""
+
+
 def proxy_target() -> tuple[str, int] | None:
-    """HTTPS 프록시가 설정된 환경이면 그 주소. 제품의 조회(httpx)는 이 설정을 따르므로 진단도 같은 길로 보낸다."""
+    """HTTPS 프록시가 설정된 환경이면 그 주소. 제품의 조회(httpx)는 이 설정을 따르므로 진단도 같은 길로 보낸다.
+
+    세션 안의 로컬 프록시만 다룬다. 붙는 주소는 설정 값을 그대로 쓰지 않고 정해진 두 값 가운데 하나로만 정한다.
+    """
     value = os.getenv("HTTPS_PROXY") or os.getenv("https_proxy") or ""
     skip = [item.strip().lstrip(".") for item in (os.getenv("NO_PROXY") or os.getenv("no_proxy") or "").split(",") if item.strip()]
     if not value or any(HOST == item or HOST.endswith("." + item) for item in skip):
         return None
     parsed = urllib.parse.urlsplit(value if "://" in value else "http://" + value)
-    return (parsed.hostname, parsed.port or 8080) if parsed.hostname else None
+    try:
+        port = int(parsed.port or 8080)
+    except ValueError:
+        raise UnsupportedProxy() from None
+    if parsed.hostname == "127.0.0.1":
+        return "127.0.0.1", port
+    if parsed.hostname == "localhost":
+        return "localhost", port
+    raise UnsupportedProxy()
 
 
 def _connection(connect_timeout: float) -> http.client.HTTPSConnection:
@@ -111,6 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not os.getenv("LV_LAW_GO_KR_OC"):
         print("NOT_MEASURED: LV_LAW_GO_KR_OC 없음")
+        return 1 if "--quick" in argv else 0
+    try:
+        proxy_target()
+    except UnsupportedProxy:
+        print("NOT_MEASURED: 로컬이 아닌 HTTPS 프록시가 설정돼 있다(이 도구는 그 길로 붙지 못하고, 우회해 직접 붙지도 않는다)")
         return 1 if "--quick" in argv else 0
     if "--quick" in argv:
         return quick()
